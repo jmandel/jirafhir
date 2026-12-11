@@ -11,6 +11,8 @@ const TYPE_STYLE: Record<IssueType, { bg: string; path: string }> = {
   bug: { bg: "#E5493A", path: "M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" },
   improvement: { bg: "#63BA3C", path: "M8 3.5 12 8H9.5v4.5h-3V8H4z" },
   subtask: { bg: "#4BADE8", path: "M4.5 4.5h4v4h-4zM7.5 7.5h4v4h-4z" },
+  // A decision: a flowchart diamond (dark orange, told apart from the other types by lightness and shape too).
+  decision: { bg: "#A54800", path: "M8 2.6 13.4 8 8 13.4 2.6 8zM8 5.4 5.4 8 8 10.6 10.6 8z" },
   // A form request: a clipboard (dark, so it is told apart from the light-blue task by lightness too).
   "fill-form": { bg: "#5E4DB2", path: "M6 2.5h4v1.5H6zM4.5 3.5h1v1h5v-1h1v10h-7zM6 7h4v1H6zm0 2.5h4v1H6z" },
 };
@@ -21,7 +23,7 @@ export function TypeIcon({ type, size = 16 }: { type: IssueType; size?: number }
     <svg width={size} height={size} viewBox="0 0 16 16" className="type-icon" role="img" aria-label={ISSUE_TYPES.find((t) => t.id === type)?.name}>
       <title>{ISSUE_TYPES.find((t) => t.id === type)?.name}</title>
       <rect width="16" height="16" rx="3" fill={s.bg} />
-      <path d={s.path} fill={stroke ? "none" : "#fff"} stroke={stroke ? "#fff" : "none"} strokeWidth={stroke ? 1.8 : 0} strokeLinecap="round" strokeLinejoin="round" />
+      <path d={s.path} fillRule="evenodd" fill={stroke ? "none" : "#fff"} stroke={stroke ? "#fff" : "none"} strokeWidth={stroke ? 1.8 : 0} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

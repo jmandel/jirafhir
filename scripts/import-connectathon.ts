@@ -1,7 +1,7 @@
 // Import Connectathon 44 and the candidate SMART Imaging Access event into a FHIR server
 // (docs/connectathon-design.md, "Data import"), straight to HAPI (not through the app's proxy).
 //
-//   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--validate-all] [--data <dir>]
+//   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--validate-all] [--overwrite-edits] [--data <dir>]
 //   bun scripts/import-connectathon.ts https://… --yes      (anything not on localhost needs --yes)
 //
 // Reads data/connectathon/{event,tracks,templates,smart-imaging}.json (gitignored; --data, or the
@@ -178,9 +178,9 @@ for (const e of exampleResults()) responses.push(example(siaQResult, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
 const issues: Issue[] = [];
-const issue = (n: number, f: Omit<Partial<Issue>, "type"> & { summary: string; description: string; type: IssueType | "decision"; column: ColumnId; source?: string }): Issue => ({
+const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: IssueType; column: ColumnId; source?: string }): Issue => ({
   id: `sia-${n}`, key: `SIA-${n}`, space: "SIA", priority: "urgent", labels: [], links: [], rank: n, created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`,
-  reporter: IMPORTER, modifiedBy: IMPORTER, ...f, type: f.type as IssueType,
+  reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];
 const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
@@ -231,16 +231,26 @@ function clean(v: any): any {
   return v === "" || v === null ? undefined : v;
 }
 const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "meta" && k !== "text").sort().map((k) => [k, canon(v[k])])) : v);
+const kept: string[] = [];
 const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 
-/** Keep what the app may have changed since the last import: a space's issue counter and its non-lead members. */
+/**
+ * Keep what the app may have changed since the last import: a space's issue counter and its non-lead members;
+ * a page edited in the app (status amended) and an issue last saved by someone else are left as they are,
+ * unless --overwrite-edits is given.
+ */
+const OVERWRITE = args.includes("--overwrite-edits");
 function merge(r: any, cur: any) {
-  if (r.resourceType !== "Group" || !cur) return r;
+  if (!cur) return r;
+  if (!OVERWRITE && r.resourceType === "QuestionnaireResponse" && cur.status === "amended") { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  const by = cur.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference;
+  if (!OVERWRITE && r.resourceType === "Task" && by && by !== `Practitioner/${IMPORTER}`) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  if (r.resourceType !== "Group") return r;
   const counter = (g: any) => g.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
   const c = Math.max(counter(r), counter(cur));
   const ours = new Set((r.member || []).map((m: any) => m.entity.reference));
-  const kept = (cur.member || []).filter((m: any) => !ours.has(m.entity?.reference) && !(m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole));
-  return { ...r, extension: r.extension.map((e: any) => (e.url === EXT.issueCounter ? { ...e, valueInteger: c } : e)), member: [...(r.member || []), ...kept] };
+  const others = (cur.member || []).filter((m: any) => !ours.has(m.entity?.reference) && !(m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole));
+  return { ...r, extension: r.extension.map((e: any) => (e.url === EXT.issueCounter ? { ...e, valueInteger: c } : e)), member: [...(r.member || []), ...others] };
 }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -310,5 +320,5 @@ Imported (source ${DATA}, import date ${IMPORTED}) into ${BASE}:
   QuestionnaireResponses ${count("QuestionnaireResponse")} (2 event pages, ${tracksJson.tracks.length + 1} track pages, ${exampleParticipation().length} example sign-ups, ${exampleResults().length} example results)
   Tasks ${count("Task")} (${(smart.decisionItems || []).length} decisions, ${gh.length} GitHub issues, ${gh.length} Dec 17 proposals)
   writes: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged${DRY ? " (dry run: would be)" : ""}
-  ${Object.entries(byType).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}`).join(", ")}  (created/updated/unchanged)`);
+  ${Object.entries(byType).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}`).join(", ")}  (created/updated/unchanged)${kept.length ? `\n  kept as edited in the app (--overwrite-edits to replace): ${kept.join(", ")}` : ""}`);
 process.exit(problems ? 1 : 0);

@@ -5,9 +5,11 @@
 // Safe to re-run: everything is a PUT with a fixed id.
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
 import {
-  COLUMNS, CS_COLUMN, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_SPRINT_STATE, EXT, ISSUE_TYPES, NS,
-  PROFILE_ISSUE, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_SOURCE,
+  COLUMNS, CS_COLUMN, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_SPRINT_STATE, EXT, ISSUE_TYPES, NS,
+  PROFILE_ISSUE, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_SOURCE,
 } from "../src/model";
+import { CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
+import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
@@ -15,6 +17,9 @@ import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGE
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
 const CS_ISSUE_FIELD = `${NS}/CodeSystem/issue-field`;
+/** Connectathon: a Group member's role in the space (member-role), and what a connectathon form is (connectathon-form). */
+const CS_MEMBER_ROLE = `${NS}/CodeSystem/member-role`;
+const CS_FORM_ROLE = `${NS}/CodeSystem/connectathon-form`;
 const DATE = "2026-12-11";
 const PUBLISHER = "JiraFHIR";
 
@@ -66,8 +71,27 @@ const codeSystems = [
   codeSystem(CS_ISSUE_TYPE, "Issue type", "Jira issue types, carried in Task.code.",
     ISSUE_TYPES.map((t) => ({
       code: t.id, display: t.name,
+      ...(t.id === "decision" ? { definition: "An open question to settle (a connectathon decision item): the question in Task.description, options, decision, rationale and source evidence in the note. Done means decided." } : {}),
       ...(t.id === "fill-form" ? { definition: "A request for someone to fill in a form (SDC's Task-based form request): Task.input (type questionnaire) holds the form's canonical url|version, Task.owner the person asked. A submitted QuestionnaireResponse whose form-request extension points at the Task moves it to Done and is added as Task.output." } : {}),
     }))),
+  codeSystem(CS_RESOLUTION, "Resolution", "How a Done issue ended, in Task.statusReason. done goes with Task.status = completed, the others with cancelled.",
+    RESOLUTIONS.map((r) => ({ code: r.id, display: r.name, property: [{ code: "task-status", valueCode: r.taskStatus }] })),
+    { property: [{ code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written with this resolution", type: "code" }] }),
+  // Connectathon (docs/connectathon-design.md).
+  codeSystem(CS_SPACE_KIND, "Space kind", "What kind of space a Group is, in Group.code. A space without this code is an ordinary project space.", [
+    { code: "event", display: "Connectathon event", definition: "A connectathon event: its landing page is a response to the Event page form (subject = the Group); its tracks point at it with part-of-event." },
+    { code: "track", display: "Connectathon track", definition: "A connectathon track: part-of-event names its event; its landing page is a response to the Track page form (subject = the Group)." },
+  ]),
+  codeSystem(CS_MEMBER_ROLE, "Space member role", "A member's role in a space, in the member-role extension on Group.member.", [
+    { code: "lead", display: "Lead", definition: "Leads the space (a connectathon track lead)." },
+  ]),
+  codeSystem(CS_FORM_ROLE, "Connectathon form", "What a Questionnaire is in the connectathon model, in the connectathon-form extension. The JiraFHIR proxy applies per-role rules to their responses.", [
+    { code: "event-page", display: "Event page", definition: "An event's landing page (key dates, links, checklists). A shared page: one response per event Group, any account may amend it." },
+    { code: "track-page", display: "Track page", definition: "A track's landing page, built from the Propose a Track template. A shared page: one response per track Group, any account may amend it." },
+    { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it." },
+    { code: "result", display: "Result", definition: "A track's test result form: one response per recorded outcome (scenario, systems, pass / partial / fail / not tested); only its author may change it." },
+    { code: "report-out", display: "Report-out", definition: "The FMG Connectathon Track Report. A shared page: one response per track Group, any account may amend it." },
+  ]),
   codeSystem(CS_ISSUE_FIELD, "Issue field", "Issue fields a form's answers can fill (the target part of the form-creates-issue extension).",
     ISSUE_FIELDS.map((f) => ({ code: f.id, display: f.name }))),
   codeSystem(CS_COLUMN, "Workflow column", "The board column an issue is in, carried in Task.businessStatus. The task-status property is the Task.status it is mirrored into.",
@@ -98,8 +122,8 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Group" | "Practitioner" | "Questionnaire" | "QuestionnaireResponse";
-interface ExtDef { url: string; title: string; description: string; context: Ctx; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
+type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse";
+interface ExtDef { url: string; title: string; description: string; context: Ctx | Ctx[]; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
   { url: EXT.points, title: "Story points", description: "Estimate in story points.", context: "Task", max: "1", type: "decimal" },
@@ -122,6 +146,12 @@ const defs: ExtDef[] = [
   { url: EXT_FORM.public, title: "Public form", description: "true: anyone with the link may submit a response without an account. The proxy records such responses with author \"Anonymous\" and a Provenance.", context: "Questionnaire", max: "1", type: "boolean" },
   { url: EXT_FORM.responseIssue, title: "Issue created from this response", description: "The issue (Task) that submitting this response created, for a form with the form-creates-issue mapping. Written only by the JiraFHIR proxy, in the same transaction that creates the Task.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
   { url: EXT_FORM.request, title: "Form request answered", description: "The form request (a Task with code fill-form) this response answers. R4 QuestionnaireResponse.basedOn allows only CarePlan and ServiceRequest, so the link to the Task is this extension. Submitting the response moves the Task to Done.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
+  // Connectathon (docs/connectathon-design.md).
+  { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
+  { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
+  { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },
+  { url: CAT_EXT.fmm2, title: "FMM 2 evidence", description: "On a report-out form item: this field is evidence for FMM 2 (at least three independent systems interoperated). The FMM 2 check lists these fields while they are empty and a target FMM is 2 or higher.", context: "Questionnaire.item", max: "1", type: "boolean" },
+  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: event-page, track-page, participation, result or report-out. Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
 
@@ -161,7 +191,7 @@ function extensionSD(d: ExtDef) {
     { id: "Extension.value[x].system", path: "Extension.value[x].system", min: 1, fixedUri: CS_LABEL },
     { id: "Extension.value[x].code", path: "Extension.value[x].code", min: 1 },
   );
-  return sd(d.url, d.title, d.description, [{ type: "element", expression: d.context }], element);
+  return sd(d.url, d.title, d.description, [d.context].flat().map((expression) => ({ type: "element", expression })), element);
 }
 
 function sd(url: string, title: string, description: string, context: any[], element: any[]) {
@@ -213,10 +243,27 @@ const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a 
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
 
+// import-source: where an imported record came from (src/connectathon/model.ts importSourceExt).
+const importSourceSD = sd(CAT_EXT_GROUP.importSource, "Import source", "On an imported record: the source page it was copied from (Confluence page id or URL, title, last edit) and the import date.",
+  ["Group", "Practitioner", "Questionnaire", "QuestionnaireResponse", "Task"].map((expression) => ({ type: "element", expression })), [
+    { id: "Extension", path: "Extension", short: "Import source", definition: "Where an imported record came from, and when it was imported.", min: 0, max: "1" },
+    ...partsElements("Extension", "Extension", [
+      { name: "url", short: "Source page URL", min: 0, max: "1", type: "uri" },
+      { name: "page-id", short: "Source page id (Confluence)", min: 0, max: "1", type: "string" },
+      { name: "title", short: "Source page title", min: 0, max: "1", type: "string" },
+      { name: "last-edited-by", short: "Who last edited the source page", min: 0, max: "1", type: "string" },
+      { name: "last-edited", short: "When the source page was last edited", min: 0, max: "1", type: "dateTime" },
+      { name: "imported", short: "Import date", min: 1, max: "1", type: "date" },
+      { name: "note", short: "Anything else about the source", min: 0, max: "1", type: "string" },
+    ]),
+    { id: "Extension.url", path: "Extension.url", fixedUri: CAT_EXT_GROUP.importSource },
+    { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+  ]);
+
 // ---- the issue profile on Task ----
 const taskExts: [string, string, string][] = [
   ["sprint", EXT.sprint, "1"], ["storyPoints", EXT.points, "1"], ["rank", EXT.rank, "1"], ["label", EXT.label, "*"],
-  ["issueLink", EXT.link, "*"], ["modifiedBy", EXT.modifiedBy, "1"],
+  ["issueLink", EXT.link, "*"], ["modifiedBy", EXT.modifiedBy, "1"], ["importSource", CAT_EXT_GROUP.importSource, "1"],
 ];
 const issueProfile = {
   resourceType: "StructureDefinition",
@@ -237,6 +284,7 @@ const issueProfile = {
     { id: "Task.groupIdentifier.system", path: "Task.groupIdentifier.system", min: 1, fixedUri: SYS_SPACE_KEY },
     { id: "Task.groupIdentifier.value", path: "Task.groupIdentifier.value", min: 1 },
     { id: "Task.partOf", path: "Task.partOf", short: "Epic or parent issue", max: "1" },
+    { id: "Task.statusReason", path: "Task.statusReason", short: "Resolution of a Done issue", binding: { strength: "extensible", valueSet: vsOf(CS_RESOLUTION) } },
     { id: "Task.businessStatus", path: "Task.businessStatus", short: "Board column", min: 1, binding: { strength: "required", valueSet: vsOf(CS_COLUMN) } },
     { id: "Task.priority", path: "Task.priority", short: "stat, asap, urgent, routine = Highest, High, Medium, Low", min: 1 },
     { id: "Task.code", path: "Task.code", short: "Issue type", min: 1, binding: { strength: "required", valueSet: vsOf(CS_ISSUE_TYPE) } },
@@ -250,7 +298,7 @@ const issueProfile = {
 const resources: any[] = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
-  ...defs.map(extensionSD), linkSD, createsIssueSD, issueProfile,
+  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, issueProfile,
 ];
 // ---- agent pivots (docs/agent-pivots.md): agent tokens, agent Devices, "via agent", auth method ----
 // Kept in one block so it merges cleanly with other additions above.

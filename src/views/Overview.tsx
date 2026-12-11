@@ -1,14 +1,26 @@
 // A space's landing page, /s/<KEY>: who and what the space is, and a way into each app.
-// For now the body is the space's description (Markdown, from the Group's description
-// extension). A later step replaces it with a form-backed page; this component is the slot.
+// An ordinary space shows its description (Markdown, from the Group's description extension);
+// a connectathon event or track space (Group.code space-kind) shows its form-backed page
+// (src/connectathon/EventView.tsx, TrackViews.tsx).
 import React, { useEffect, useState } from "react";
 import { fhir } from "../fhir";
 import { Link } from "../router";
 import { Avatar, Icon, Markdown, UserName } from "../ui";
 import { SPACE_VIEWS, spaceUrl, useSpaceData } from "./common";
 import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
+import { kindOfSpace } from "../connectathon/data";
+import { EventOverview } from "../connectathon/EventView";
+import { TrackOverview } from "../connectathon/TrackViews";
 
 export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
+  const { space } = useSpaceData(spaceKey);
+  const kind = kindOfSpace(space);
+  if (space && kind === "event") return <EventOverview space={space} />;
+  if (space && kind === "track") return <TrackOverview space={space} />;
+  return <PlainOverview spaceKey={spaceKey} />;
+}
+
+function PlainOverview({ spaceKey }: { spaceKey: string }) {
   const { space } = useSpaceData(spaceKey);
   const [counts, setCounts] = useState<{ open: number; total: number } | null>(null);
   useEffect(() => {
