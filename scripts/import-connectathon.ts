@@ -1,0 +1,314 @@
+// Import Connectathon 44 and the candidate SMART Imaging Access event into a FHIR server
+// (docs/connectathon-design.md, "Data import"), straight to HAPI (not through the app's proxy).
+//
+//   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--validate-all] [--data <dir>]
+//   bun scripts/import-connectathon.ts https://… --yes      (anything not on localhost needs --yes)
+//
+// Reads data/connectathon/{event,tracks,templates,smart-imaging}.json (gitignored; --data, or the
+// nearest data/connectathon above this script). Writes, with fixed ids and PUT:
+//   - forms: Event page, Track page, Report-out, and a Participation and a Result form per track
+//   - Group/cat44 (event) + its event page response; 26 track Groups (cat44-<slug>) + their track page responses
+//   - leads as Practitioners (cat-<name>; an existing gh-* Practitioner is reused only on an exact name match),
+//     added to their track Group as members with role lead
+//   - Group/smart-imaging-2027-01 (candidate event) + Group/smart-imaging-2027-01-track, the drafted track page,
+//     decision items D1-D10, GitHub issues #13/#22/#23 and their Dec 17 proposals as issues, and example
+//     participation and results from the demo accounts (u-joshbot, u-lloydbot, u-you)
+// Every record carries the import-source extension (source page, import date). A resource is written only if
+// it differs from what the server has; each write goes in a transaction with a Provenance by u-importer, so
+// running the import twice writes nothing the second time. Excluded as credentials: PIQI's API keys and the
+// Track Support page's client secret (the extraction never copied them; assertNoCredentials double-checks).
+// Finally every written Questionnaire and QuestionnaireResponse is checked with HAPI's $validate.
+
+import { existsSync, readFileSync } from "fs";
+import { dirname, join, resolve } from "path";
+import { EXT, issueToTask, SYS_SPACE_KEY, type ColumnId, type Issue, type IssueLink, type IssueType } from "../src/model";
+import { responseFrom, slug, type Questionnaire, type QuestionnaireResponse } from "../src/forms/model";
+import {
+  CAT_EXT_GROUP, eventResponse, importSourceExt, leadMember, spaceKindCode, trackResponse, type ImportSource, type Lead, type Track,
+} from "../src/connectathon/model";
+import {
+  eventPageQuestionnaire, participationQuestionnaire, reportOutQuestionnaire, resultQuestionnaire, trackPageQuestionnaire,
+} from "../src/connectathon/questionnaires";
+import { assertNoCredentials, eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
+import { exampleParticipation, exampleResults } from "../src/connectathon/examples";
+
+// ---------- arguments ----------
+const args = process.argv.slice(2);
+const BASE = (args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--data") ?? "").replace(/\/$/, "");
+const DRY = args.includes("--dry-run");
+if (!BASE) { console.error("usage: bun scripts/import-connectathon.ts <fhir-base> [--dry-run] [--data <dir>] [--yes]"); process.exit(2); }
+if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(BASE) && !args.includes("--yes")) { console.error(`${BASE} is not on localhost; pass --yes to write to it.`); process.exit(2); }
+function findData(): string {
+  const given = args.includes("--data") ? args[args.indexOf("--data") + 1] : undefined;
+  if (given) return resolve(given);
+  for (let d = dirname(new URL(import.meta.url).pathname); d !== "/"; d = dirname(d)) if (existsSync(join(d, "data/connectathon/tracks.json"))) return join(d, "data/connectathon");
+  throw new Error("data/connectathon not found; pass --data <dir>");
+}
+const DATA = findData();
+const load = (f: string) => JSON.parse(readFileSync(join(DATA, f), "utf8"));
+const eventJson = load("event.json"), tracksJson = load("tracks.json"), templates = load("templates.json"), smart = load("smart-imaging.json");
+const IMPORTED = tracksJson.importedAt ?? eventJson.importedAt ?? "2026-12-11";
+const IMPORTER = "u-importer";
+
+// ---------- HTTP ----------
+async function req(method: string, path: string, body?: any) {
+  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text();
+  const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
+  return { status: r.status, ok: r.ok, json };
+}
+async function searchAll(path: string) {
+  const out: any[] = [];
+  let b = (await req("GET", path)).json;
+  for (;;) {
+    for (const e of b?.entry || []) out.push(e.resource);
+    const next = b?.link?.find((l: any) => l.relation === "next")?.url;
+    if (!next) break;
+    b = (await req("GET", next.replace(/^.*?\/fhir\/?/, ""))).json;
+  }
+  return out;
+}
+
+// ---------- building ----------
+const out: any[] = [];
+const add = <T>(r: T) => { out.push(r); return r; };
+const src = (s: Partial<ImportSource>) => importSourceExt({ imported: IMPORTED, ...s });
+const withSource = (r: any, s: Partial<ImportSource>) => ({ ...r, extension: [...(r.extension || []).filter((e: any) => e.url !== CAT_EXT_GROUP.importSource), src(s)] });
+
+// Practitioners: existing gh-* reused on an exact name match; otherwise cat-<name>.
+const existingByName = new Map<string, string>();
+for (const p of await searchAll("Practitioner?_count=500&_elements=id,name")) {
+  const n = p.name?.[0]?.text;
+  if (n && p.id.startsWith("gh-")) existingByName.set(n.trim(), p.id);
+}
+const people = new Map<string, any>();
+const leadTracks = new Map<string, string[]>();
+function practitionerFor(l: Lead, track: string, page: { url: string; pageId: string }): string {
+  const name = l.name.trim();
+  const reuse = existingByName.get(name);
+  const id = reuse ?? `cat-${slug(name, 56)}`;
+  leadTracks.set(id, [...(leadTracks.get(id) || []), track]);
+  if (reuse) return id; // never rewrite someone else's record
+  const p = people.get(id) ?? { resourceType: "Practitioner", id, active: true, name: [{ text: name }], telecom: [] as any[], extension: [] as any[] };
+  if (l.email && !p.telecom.some((t: any) => t.value.toLowerCase() === l.email!.toLowerCase())) p.telecom.push({ system: "email", value: l.email, use: "work" });
+  if (l.org && !p.extension.some((e: any) => e.url === CAT_EXT_GROUP.organizationName)) p.extension.push({ url: CAT_EXT_GROUP.organizationName, valueString: l.org });
+  if (!p._source) p._source = page;
+  people.set(id, p);
+  return id;
+}
+
+const COLORS = { event: "#6E5DC6", track: "#1F845A" };
+function eventGroup(id: string, key: string, name: string, description: string, sourceUrl: string | undefined, s: Partial<ImportSource>) {
+  return {
+    resourceType: "Group", id,
+    extension: [
+      { url: EXT.projectDesc, valueMarkdown: description }, { url: EXT.projectColor, valueString: COLORS.event },
+      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []), { url: EXT.issueCounter, valueInteger: 0 }, src(s),
+    ],
+    identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("event"), name, member: [] as any[],
+  };
+}
+function trackGroup(id: string, key: string, name: string, eventId: string, t: Track, leads: string[], counter: number, sourceUrl: string | undefined, s: Partial<ImportSource>) {
+  return {
+    resourceType: "Group", id,
+    extension: [
+      ...(t.shortDescription ? [{ url: EXT.projectDesc, valueMarkdown: t.shortDescription }] : []), { url: EXT.projectColor, valueString: COLORS.track },
+      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []),
+      ...(leads[0] ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${leads[0]}` } }] : []),
+      { url: EXT.issueCounter, valueInteger: counter },
+      { url: CAT_EXT_GROUP.partOfEvent, valueReference: { reference: `Group/${eventId}` } }, src(s),
+    ],
+    identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("track"), name,
+    member: [...new Set(leads)].map(leadMember),
+  };
+}
+
+// --- shared forms ---
+const CAT = "cat44", SIA_EVENT = "smart-imaging-2027-01", SIA_TRACK = "smart-imaging-2027-01-track";
+const tplSource = { url: "https://confluence.hl7.org/spaces/FHIR/pages/498537691", note: `Built from templates.json (sources ${(templates.trackTemplate?.sources || []).join(", ")})` };
+const qEvent = add(withSource(eventPageQuestionnaire([CAT, SIA_EVENT]), { ...tplSource, note: "Event page form (fields as on 498537691)" }));
+const qTrack = add(withSource(trackPageQuestionnaire(templates.trackTemplate, [CAT, SIA_EVENT]), tplSource));
+const qReport = add(withSource(reportOutQuestionnaire(templates.reportOutTemplate, [CAT, SIA_EVENT]), {
+  url: "https://confluence.hl7.org/spaces/FMG/pages/474745406/Connectathon+Track+Report", pageId: "474745406", title: templates.reportOutTemplate?.title,
+}));
+
+// --- Connectathon 44 ---
+assertNoCredentials(eventJson, "event.json");
+const cat44 = eventFromSource(eventJson);
+const catSrc = { url: eventJson.url, pageId: eventJson.confluencePageId, title: eventJson.confluenceTitle, lastEditedBy: eventJson.lastEditedBy, lastEdited: eventJson.lastEditedAt };
+const groups: any[] = [];
+groups.push(eventGroup(CAT, "CATXLIV", cat44.name, `${eventJson.dates?.asWritten}, ${eventJson.format}. Track index, key dates and dashboard for the ${tracksJson.tracks.length} tracks.`, eventJson.url, catSrc));
+const responses: QuestionnaireResponse[] = [];
+const qrFields = (id: string, authored: string, author = IMPORTER) => ({ id, status: "completed" as const, authored, author: { reference: `Practitioner/${author}` } });
+responses.push(withSource(eventResponse(qEvent, cat44, CAT, qrFields(`${CAT}-event-page`, `${IMPORTED}T00:00:00Z`)), catSrc));
+
+const perTrackForms: Questionnaire[] = [];
+const keys = new Set<string>();
+for (const x of tracksJson.tracks) {
+  assertNoCredentials(x, `track ${x.confluencePageId}`);
+  const [key, s] = trackKey(x);
+  if (keys.has(key)) throw new Error(`duplicate space key ${key}`);
+  keys.add(key);
+  const id = `${CAT}-${s}`;
+  const t = trackFromSource(x, templates);
+  const page = { url: x.url, pageId: x.confluencePageId };
+  const leads = t.leads.filter((l) => l.name.trim()).map((l) => practitionerFor(l, trackName(t.title), page));
+  const s0 = { url: x.url, pageId: x.confluencePageId, title: x.title, lastEditedBy: x.lastEditedBy, lastEdited: x.lastEditedAt };
+  groups.push(trackGroup(id, key, trackName(t.title), CAT, t, leads, 0, x.url, s0));
+  responses.push(withSource(trackResponse(qTrack, t, id, qrFields(`${id}-page`, x.lastEditedAt ?? `${IMPORTED}T00:00:00Z`)), s0));
+  perTrackForms.push(withSource(participationQuestionnaire(id, t), { ...s0, note: "Generated from the track page's roles and scenarios" }));
+  perTrackForms.push(withSource(resultQuestionnaire(id, t), { ...s0, note: "Generated from the track page's scenarios" }));
+}
+
+// --- SMART Imaging Access (candidate standalone event) ---
+assertNoCredentials(smart, "smart-imaging.json");
+const siaSrc = { url: "https://confluence.hl7.org/spaces/FHIRI/pages/513540505", pageId: "513540505", title: smart.name, note: "Drafted from smart-imaging.json (IG proposal 506659034, call notes 504660578-515408544)" };
+const siaEvent = smartImagingEvent(smart);
+const siaTrack = smartImagingTrack(smart);
+groups.push(eventGroup(SIA_EVENT, "SIAJAN", "SMART Imaging Access Virtual Connectathon (candidate, Jan 21 2027)", `Candidate standalone virtual Connectathon on ${smart.event?.date?.value}, proposed by ${smart.event?.proposedBy?.value}; details to be circulated. One track: SMART Imaging Access.`, undefined, siaSrc));
+responses.push(withSource(eventResponse(qEvent, siaEvent, SIA_EVENT, qrFields(`${SIA_EVENT}-event-page`, `${IMPORTED}T00:00:00Z`)), siaSrc));
+const siaQPart = withSource(participationQuestionnaire(SIA_TRACK, siaTrack), { ...siaSrc, note: "Generated from the drafted (proposed) roles and scenarios" });
+const siaQResult = withSource(resultQuestionnaire(SIA_TRACK, siaTrack), { ...siaSrc, note: "Generated from the drafted (proposed) scenarios" });
+perTrackForms.push(siaQPart, siaQResult);
+responses.push(withSource(trackResponse(qTrack, siaTrack, SIA_TRACK, qrFields(`${SIA_TRACK}-page`, `${IMPORTED}T00:00:00Z`)), siaSrc));
+const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
+  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Group/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up or result)" });
+for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
+for (const e of exampleResults()) responses.push(example(siaQResult, e));
+
+// Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
+const issues: Issue[] = [];
+const issue = (n: number, f: Omit<Partial<Issue>, "type"> & { summary: string; description: string; type: IssueType | "decision"; column: ColumnId; source?: string }): Issue => ({
+  id: `sia-${n}`, key: `SIA-${n}`, space: "SIA", priority: "urgent", labels: [], links: [], rank: n, created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`,
+  reporter: IMPORTER, modifiedBy: IMPORTER, ...f, type: f.type as IssueType,
+});
+const gh: any[] = smart.openTechnicalIssues?.github || [];
+const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
+(smart.decisionItems || []).forEach((d: any, i: number) => {
+  const inferred = /inferred/i.test(d.basis ?? "") && !/stated/i.test(d.basis ?? "");
+  const decided = /decided/i.test(d.status ?? "");
+  issues.push(issue(i + 1, {
+    summary: `${d.id}: ${d.decision}`, type: "decision", column: decided ? "review" : "todo",
+    labels: ["decision", inferred ? "inferred" : "stated"],
+    description: [
+      `**Question:** ${d.decision}`, `**Status:** ${d.status}`, `**Basis:** ${d.basis}`, `**Evidence:** ${d.evidence}`,
+      "**Options:** (to be listed)", "**Decision:** (open)", "**Rationale:** (open)",
+      `Imported ${IMPORTED} from smart-imaging.json, decision item ${d.id}.`,
+    ].join("\n\n"),
+    links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
+  }));
+});
+gh.forEach((g: any, i: number) => {
+  issues.push(issue(ghN(i), {
+    summary: `#${g.number} ${g.title}`, type: "task", column: "todo", labels: ["github"], source: g.url,
+    description: [`GitHub issue [argonautproject/smart-imaging#${g.number}](${g.url}) (${g.state} on ${IMPORTED}).`, g.relatedPR ? `Related PR #${g.relatedPR.number}: ${g.relatedPR.title} (${g.relatedPR.state}).` : "", `Proposal for the Dec 17 call: SIA-${propN(i)}.`].filter(Boolean).join("\n\n"),
+  }));
+  const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
+  issues.push(issue(propN(i), {
+    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", column: "review", labels: ["dec-17-proposal"], source: commit,
+    description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17. ${smart.openTechnicalIssues?.status?.value ?? ""}`, `Sources: ${smart.openTechnicalIssues?.status?.source}.`].join("\n\n"),
+    links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
+  }));
+});
+const tasks = issues.map((i) => withSource(issueToTask(i), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
+groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", SIA_EVENT, siaTrack, [], issues.length, undefined, siaSrc));
+
+// Practitioners last-minute: source = first track page they lead; note lists their tracks.
+const practitioners = [...people.values()].map(({ _source, ...p }) => withSource({ ...p, telecom: p.telecom.length ? p.telecom : undefined, extension: p.extension }, { ..._source, note: `Track lead of: ${leadTracks.get(p.id)!.join(", ")}` }));
+
+// Order matters for referential integrity: people, spaces, forms, responses, issues.
+const all = [...practitioners, ...groups, ...out, ...perTrackForms, ...responses, ...tasks].map(clean);
+
+// ---------- writing ----------
+/** Drop empty strings, arrays and objects (FHIR does not allow them). */
+function clean(v: any): any {
+  if (Array.isArray(v)) { const a = v.map(clean).filter((x) => x !== undefined); return a.length ? a : undefined; }
+  if (v && typeof v === "object") {
+    const o: any = {};
+    for (const [k, x] of Object.entries(v)) { const w = clean(x); if (w !== undefined) o[k] = w; }
+    return Object.keys(o).length ? o : undefined;
+  }
+  return v === "" || v === null ? undefined : v;
+}
+const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "meta" && k !== "text").sort().map((k) => [k, canon(v[k])])) : v);
+const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+
+/** Keep what the app may have changed since the last import: a space's issue counter and its non-lead members. */
+function merge(r: any, cur: any) {
+  if (r.resourceType !== "Group" || !cur) return r;
+  const counter = (g: any) => g.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
+  const c = Math.max(counter(r), counter(cur));
+  const ours = new Set((r.member || []).map((m: any) => m.entity.reference));
+  const kept = (cur.member || []).filter((m: any) => !ours.has(m.entity?.reference) && !(m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole));
+  return { ...r, extension: r.extension.map((e: any) => (e.url === EXT.issueCounter ? { ...e, valueInteger: c } : e)), member: [...(r.member || []), ...kept] };
+}
+
+const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
+const provenance = (target: string, activity: "CREATE" | "UPDATE") => ({
+  resourceType: "Provenance",
+  meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
+  target: [{ reference: target }], recorded: new Date().toISOString(),
+  activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+  agent: [{ type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: `Practitioner/${IMPORTER}` } }],
+});
+
+const tally = { created: 0, updated: 0, unchanged: 0 };
+const byType: Record<string, { created: number; updated: number; unchanged: number }> = {};
+const pending: { r: any; activity: "CREATE" | "UPDATE" }[] = [];
+for (const r0 of all) {
+  const cur = (await req("GET", `${r0.resourceType}/${r0.id}`));
+  const current = cur.ok ? cur.json : undefined;
+  const r = clean(merge(r0, current));
+  const t = (byType[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0 });
+  if (current && same(current, r)) { tally.unchanged++; t.unchanged++; continue; }
+  const activity = current ? "UPDATE" : "CREATE";
+  if (activity === "CREATE") { tally.created++; t.created++; } else { tally.updated++; t.updated++; }
+  pending.push({ r, activity });
+}
+
+let problems = 0;
+if (DRY) {
+  console.log(`dry run: nothing written to ${BASE}`);
+} else {
+  // One transaction per resource type (in dependency order), at most 100 resources each; links between
+  // issues stay within one transaction.
+  const chunks: typeof pending[] = [];
+  for (const type of [...new Set(pending.map((p) => p.r.resourceType))]) {
+    const ofType = pending.filter((p) => p.r.resourceType === type);
+    for (let i = 0; i < ofType.length; i += 100) chunks.push(ofType.slice(i, i + 100));
+  }
+  for (const chunk of chunks) {
+    const res = await req("POST", "", {
+      resourceType: "Bundle", type: "transaction",
+      entry: chunk.flatMap(({ r, activity }) => [
+        { resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}` } },
+        { resource: provenance(`${r.resourceType}/${r.id}`, activity), request: { method: "POST", url: "Provenance" } },
+      ]),
+    });
+    if (!res.ok) throw new Error(`transaction failed (HTTP ${res.status}): ${JSON.stringify(res.json?.issue ?? res.json).slice(0, 1500)}`);
+  }
+  // $validate every form and response that was written (forms first, so responses resolve their canonical).
+  const toCheck = (args.includes("--validate-all") ? all : pending.map((p) => p.r)).filter((r) => r.resourceType === "Questionnaire" || r.resourceType === "QuestionnaireResponse");
+  for (const r of toCheck) {
+    const { meta: _m, ...body } = r;
+    const oo = (await req("POST", `${r.resourceType}/$validate`, body)).json;
+    const issues = (oo?.issue || []).filter((i: any) => (i.severity === "error" || i.severity === "fatal") && !/dom-6/.test(i.diagnostics ?? ""));
+    const warn = (oo?.issue || []).filter((i: any) => i.severity === "warning" && !/dom-6/.test(i.diagnostics ?? ""));
+    problems += issues.length;
+    if (issues.length || warn.length) console.log(`${r.resourceType}/${r.id}: ${issues.length} errors, ${warn.length} warnings`);
+    for (const i of [...issues, ...warn].slice(0, 6)) console.log(`   ${i.severity}: ${i.diagnostics} ${(i.expression ?? i.location ?? [])[0] ?? ""}`);
+  }
+  console.log(`$validate: ${toCheck.length} forms and responses checked, ${problems} errors`);
+}
+
+const count = (type: string, pred: (r: any) => boolean = () => true) => all.filter((r) => r.resourceType === type && pred(r)).length;
+console.log(`
+Imported (source ${DATA}, import date ${IMPORTED}) into ${BASE}:
+  event Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "event")}, track Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "track")}
+  Practitioners ${count("Practitioner")} new (${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).length} existing gh-* reused: ${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).join(", ")})
+  Questionnaires ${count("Questionnaire")} (event page, track page, report-out, ${perTrackForms.length / 2} participation + ${perTrackForms.length / 2} result)
+  QuestionnaireResponses ${count("QuestionnaireResponse")} (2 event pages, ${tracksJson.tracks.length + 1} track pages, ${exampleParticipation().length} example sign-ups, ${exampleResults().length} example results)
+  Tasks ${count("Task")} (${(smart.decisionItems || []).length} decisions, ${gh.length} GitHub issues, ${gh.length} Dec 17 proposals)
+  writes: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged${DRY ? " (dry run: would be)" : ""}
+  ${Object.entries(byType).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}`).join(", ")}  (created/updated/unchanged)`);
+process.exit(problems ? 1 : 0);
