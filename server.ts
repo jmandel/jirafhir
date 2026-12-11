@@ -166,6 +166,7 @@ const RULES: Record<string, Rule> = {
     const bump = same && counterOf(r) === counterOf(cur) + 1 && membersOf(r) === membersOf(cur);
     const members = same && counterOf(r) === counterOf(cur);
     if (!bump && !members) throw new Denied(403, "Spaces are read-only, apart from bumping the issue counter by one or changing the members");
+    if ((r.member || []).some((m: any) => !/^Practitioner\/[^/]+$/.test(m.entity?.reference ?? "") || Object.keys(m).some((k) => k !== "entity"))) throw new Denied(403, "A space's members are Practitioner references, nothing else");
   },
 };
 

@@ -148,6 +148,7 @@ expect("change a space's colour", (await req(B, "PUT", "Group/proj-sig", ext2(pr
 expect("bump the counter by 2", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
 expect("reset the counter", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
 expect("bump the counter and add a member at once", (await req(B, "PUT", "Group/proj-sig", { ...ext2(proj2, EXT.issueCounter, { valueInteger: n + 1 }), member: [...(proj2.member || []), { entity: { reference: "Practitioner/u-you" } }] })).status, 403);
+expect("add a non-Practitioner member", (await req(B, "PUT", "Group/proj-sig", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sig-1" } }] })).status, 403);
 expect("delete a space", (await req(B, "DELETE", "Group/proj-sig")).status, 403);
 expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
