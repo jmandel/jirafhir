@@ -60,22 +60,15 @@ export function EventOverview({ space }: { space: Space }) {
 
       {dates.length > 0 && (
         <section className="cat-prose" aria-label="Key dates">
-          {next && (
-            <p className="cat-next">
-              <b>Next:</b> {next.start!.slice(0, 10) === today ? "Today" : dateRange(next)} — <InlineLinks text={next.text} />
-            </p>
-          )}
-          <details className="cat-disclosure">
-            <summary>All key dates</summary>
-            <ul className="cat-dates">
-              {dates.map((d, i) => (
-                <li key={i}>
-                  <span className="cat-date">{d.start ? dateRange(d) : "Not dated"}</span>
-                  <span><InlineLinks text={d.text} /></span>
-                </li>
-              ))}
-            </ul>
-          </details>
+          <h2 className="cat-h2">Key dates</h2>
+          <ul className="cat-dates">
+            {dates.map((d, i) => (
+              <li key={i} className={d === next ? "cat-date-next" : undefined}>
+                <span className="cat-date">{d.start ? (d.start.slice(0, 10) === today ? "Today" : dateRange(d)) : "Not dated"}{d === next && <span className="lozenge cat-next-tag">Next</span>}</span>
+                <span><InlineLinks text={d.text} /></span>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
@@ -103,12 +96,7 @@ export function EventOverview({ space }: { space: Space }) {
 
       {page && (
         <section className="cat-prose" aria-label="More about the event">
-          {v?.details && (
-            <details className="cat-disclosure cat-details">
-              <summary>{v.details.title || "Event details"}</summary>
-              <Markdown text={stripHints(v.details.markdown)} space={space.key} />
-            </details>
-          )}
+          {v?.others.map((x, i) => <React.Fragment key={i}><h2 className="cat-h2">{x.title}</h2><Markdown text={stripHints(x.markdown)} space={space.key} /></React.Fragment>)}
           <p className="cat-footnote"><Link to={`${pageHref(page)}?activity=history`}>Page history</Link></p>
         </section>
       )}

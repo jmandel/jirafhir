@@ -991,7 +991,8 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-h2 { font-size: 18px; line-height: 24px; font-weight: 600; margin: 32px 0 12px; display: flex; gap: 8px; align-items: baseline; }
 .cat-prose > .cat-h2:first-child { margin-top: 0; }
 .cat-count { font-size: 14px; font-weight: 400; }
-.cat-next { margin: 0 0 8px; }
+.cat-date-next { font-weight: 600; }
+.cat-next-tag { margin-left: 8px; }
 .cat-disclosure { margin: 4px 0 0; }
 .cat-disclosure > summary { cursor: pointer; color: var(--blue); font-size: 14px; width: fit-content; }
 .cat-disclosure > summary:hover { text-decoration: underline; }
