@@ -178,9 +178,9 @@ for (const e of exampleResults()) responses.push(example(siaQResult, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
 const issues: Issue[] = [];
-const issue = (n: number, f: Omit<Partial<Issue>, "type"> & { summary: string; description: string; type: IssueType | "decision"; column: ColumnId; source?: string }): Issue => ({
+const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: IssueType; column: ColumnId; source?: string }): Issue => ({
   id: `sia-${n}`, key: `SIA-${n}`, space: "SIA", priority: "urgent", labels: [], links: [], rank: n, created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`,
-  reporter: IMPORTER, modifiedBy: IMPORTER, ...f, type: f.type as IssueType,
+  reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];
 const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
