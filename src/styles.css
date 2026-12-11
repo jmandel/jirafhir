@@ -1016,9 +1016,20 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-footnote { margin-top: 40px !important; font-size: 13px; color: var(--text-subtlest); }
 .cat-footnote a { color: var(--text-subtle); }
 .cat-edit { max-width: 960px; }
-.cat-participants .cat-item-line .link-btn { font-size: 14px; }
-.cat-participant { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; align-items: start; }
-.cat-participant .cat-org { font-weight: 400; color: var(--text-subtle); }
+.cat-role-filter { font-size: 14px; margin: 12px 0 4px; }
+.cat-role-filter .link-btn { font-size: 14px; }
+.cat-role-filter .link-btn.on { font-weight: 700; color: var(--text); }
+.cat-people { list-style: none; padding: 0; margin: 8px 0 0; }
+.cat-person { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.cat-person-name { font-weight: 600; }
+.cat-person-name .cat-org { font-weight: 400; color: var(--text-subtle); }
+.cat-person .cat-example { margin-left: 8px; }
+.cat-system { font-size: 14px; line-height: 21px; }
+.cat-system .link-btn { font-size: 14px; }
+.cat-org-group { padding-top: 14px; border-bottom: 1px solid var(--border); }
+.cat-org-h { font-weight: 600; font-size: 14px; }
+.cat-org-group .cat-people { margin: 0 0 0 16px; }
+.cat-org-group .cat-person:last-child { border-bottom: 0; }
 .side-event { color: var(--text); border-radius: var(--radius); margin-bottom: 4px; }
 .side-event:hover { background: var(--bg-hover); text-decoration: none; }
 .side-event.active { background: var(--blue-subtle); }

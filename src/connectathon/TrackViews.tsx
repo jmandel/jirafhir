@@ -10,7 +10,7 @@ import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import { splitFirstSentence } from "./model";
+import { groupPeople, splitFirstSentence, type PersonEntry } from "./model";
 import { trackPageView } from "./pages";
 import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
 import { stripHints, type Section } from "../wiki/model";
@@ -158,9 +158,16 @@ export function TrackParticipants({ space }: { space: Space }) {
   return <WithTrack space={space}>{(t, reload) => <Participants space={space} t={t} reload={reload} />}</WithTrack>;
 }
 
+/**
+ * Who is coming and what they bring, for finding test partners: one row per person (their systems
+ * and the roles each plays underneath), people from the same organization grouped under it, and
+ * a "Testing as" filter ("who brings an Imaging FHIR Server?").
+ */
 function Participants({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const me = useStore((s) => s.me);
+  const users = useStore((s) => s.users);
   const [dialog, setDialog] = useState<{ response?: QuestionnaireResponse } | null>(null);
+  const [role, setRole] = useState<string>("");
   const list = t.participants;
   const withdraw = async (id: string) => {
     if (!confirm("Withdraw this sign-up?")) return;
@@ -168,38 +175,52 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     if (qr && (await attempt("Could not withdraw the sign-up", () => deleteResponse(qr).then(() => true)))) { toast("Sign-up withdrawn", "success"); reload(); }
   };
   const signUp = async () => { if (await requireAccount()) setDialog({}); };
+
+  const roleCounts = new Map<string, number>();
+  for (const p of list) for (const r of new Set(p.roles.map((x) => x.label))) roleCounts.set(r, (roleCounts.get(r) ?? 0) + 1);
+  const shown = role ? list.filter((p) => p.roles.some((r) => r.label === role)) : list;
+  const people = groupPeople(shown, (id) => users.get(id ?? "")?.name ?? "");
+  const nPeople = new Set(list.map((p) => p.author ?? p.id)).size;
+
+  const person = (x: PersonEntry, showOrg: boolean) => (
+    <li key={x.key} className="cat-person">
+      <Avatar id={x.author} size={32} />
+      <div className="min0">
+        <div className="cat-person-name"><UserName id={x.author} />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
+          {x.systems.every((p) => p.example) && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}</div>
+        {x.systems.map((p) => (
+          <div key={p.id} className="cat-system">
+            <Link to={`/responses/${p.id}`} title="Open the sign-up">{p.system}{p.version ? ` ${p.version}` : ""}</Link>
+            {p.roles.length > 0 && <span className="muted"> — {p.roles.map((r) => r.label).join(", ")}</span>}
+            {p.author === me && <> <span aria-hidden>·</span> <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((q) => q.id === p.id) })}>Edit</button> <span aria-hidden>·</span> <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button></>}
+          </div>
+        ))}
+      </div>
+    </li>
+  );
+
   return (
     <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-          <span>{list.length ? `${plural(list.length, "system")} signed up` : "No systems signed up yet"}</span>
+          <span>{list.length ? `${plural(nPeople, "participant")} · ${plural(list.length, "system")}` : "No one has signed up yet"}</span>
         </div>
-        {list.length > 0 && (
-          <ul className="cat-items cat-participants">
-            {list.map((p) => (
-              <li key={p.id} className="cat-participant">
-                <Avatar id={p.author} size={32} />
-                <div className="min0">
-                  <div className="cat-item-name">
-                    <UserName id={p.author} />{p.org ? <span className="cat-org"> · {p.org}</span> : null}
-                    {p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}
-                  </div>
-                  <div className="cat-item-line">
-                    <Link to={`/responses/${p.id}`}>{p.system}{p.version ? ` ${p.version}` : ""}</Link>
-                    {p.roles.length ? ` · ${p.roles.map((r) => r.label).join(", ")}` : ""}
-                  </div>
-                {p.author === me && (
-                  <div className="cat-item-line">
-                    <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((x) => x.id === p.id) })}>Edit</button>
-                    <span aria-hidden> · </span>
-                    <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button>
-                  </div>
-                )}
-                </div>
-              </li>
+        {roleCounts.size > 1 && (
+          <p className="cat-role-filter"><span className="muted">Testing as: </span>
+            {[["", "Any role", list.length] as const, ...[...roleCounts].sort((x, y) => x[0].localeCompare(y[0])).map(([r, n]) => [r, r, n] as const)].map(([value, label, n], i) => (
+              <React.Fragment key={value}>{i > 0 && <span aria-hidden> · </span>}
+                <button className={`link-btn ${role === value ? "on" : ""}`} aria-pressed={role === value} onClick={() => setRole(value)}>{label} ({n})</button>
+              </React.Fragment>
             ))}
+          </p>
+        )}
+        {people.length > 0 && (
+          <ul className="cat-people">
+            {people.map((g) => g.kind === "org"
+              ? <li key={g.org} className="cat-org-group"><div className="cat-org-h">{g.org} <span className="muted">· {plural(g.people.length, "person")}</span></div><ul className="cat-people">{g.people.map((x) => person(x, false))}</ul></li>
+              : person(g.person, true))}
           </ul>
         )}
       </div>
@@ -207,3 +228,4 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     </div>
   );
 }
+

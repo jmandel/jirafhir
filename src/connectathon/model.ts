@@ -113,6 +113,31 @@ export function participantFromResponse(qr: QuestionnaireResponse): Participant 
   };
 }
 
+export interface PersonEntry { key: string; author?: string; org: string; systems: Participant[] }
+export type PeopleRow = { kind: "org"; org: string; people: PersonEntry[] } | { kind: "person"; person: PersonEntry };
+/** One entry per person (their sign-ups together), people sharing an organization grouped, sorted by organization then name. */
+export function groupPeople(list: Participant[], nameOf: (id?: string) => string): PeopleRow[] {
+  const byPerson = new Map<string, PersonEntry>();
+  for (const p of list) {
+    const key = p.author ?? p.id;
+    const e = byPerson.get(key) ?? { key, author: p.author, org: p.org, systems: [] };
+    e.systems.push(p);
+    if (!e.org && p.org) e.org = p.org;
+    byPerson.set(key, e);
+  }
+  const orgKey = (o: string) => o.trim().toLowerCase();
+  const byOrg = new Map<string, PersonEntry[]>();
+  for (const e of byPerson.values()) { const k = orgKey(e.org); byOrg.set(k, [...(byOrg.get(k) ?? []), e]); }
+  const rows: PeopleRow[] = [];
+  for (const [k, ps] of byOrg) {
+    ps.sort((a, b) => nameOf(a.author).localeCompare(nameOf(b.author)));
+    if (k && ps.length > 1) rows.push({ kind: "org", org: ps[0].org, people: ps });
+    else for (const p of ps) rows.push({ kind: "person", person: p });
+  }
+  const sortKey = (r: PeopleRow) => (r.kind === "org" ? r.org : r.person.org || "\uffff" + nameOf(r.person.author)).toLowerCase();
+  return rows.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+}
+
 // ---------- text ----------
 const ABBREV = /(?:^|[\s(])(?:Dr|Mr|Mrs|Ms|St|vs|etc|e\.g|i\.e|approx|Inc|No|Fig)\.$/i;
 /**
