@@ -47,7 +47,7 @@ export const EXT_SUB = {
   client: `${NS}/StructureDefinition/subscription-client`,
 };
 
-export type Kind = "issue" | "comment" | "sprint" | "filter" | "space" | "form" | "response" | "account" | "other";
+export type Kind = "issue" | "comment" | "sprint" | "filter" | "space" | "form" | "response" | "page" | "account" | "other";
 export type TopicSource = "write" | "computed" | "message";
 export interface TopicFilter { name: string; description: string; resource?: string }
 export interface TopicDef {
@@ -61,25 +61,25 @@ export interface TopicDef {
 
 const f = (name: string, description: string, resource?: string): TopicFilter => ({ name, description, ...(resource ? { resource } : {}) });
 const ANY = ["create", "update", "delete"] as ("create" | "update" | "delete")[];
-const WRITABLE = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Practitioner"];
+const WRITABLE = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Composition", "Practitioner"];
 
 export const TOPICS: TopicDef[] = [
   {
     code: "site-activity", title: "Site activity", source: "write",
     description: "Any committed write anywhere in the workspace.",
     triggers: WRITABLE.map((resource) => ({ resource, interactions: ANY, description: `Any change to a ${resource}` })),
-    filters: [f("kind", "What changed: issue, comment, sprint, filter, space, form, response, account")],
+    filters: [f("kind", "What changed: issue, comment, sprint, filter, space, form, response, page, account")],
   },
   {
     code: "space-activity", title: "Space activity", source: "write",
-    description: "Writes in one space: its issues, comments on them, sprints, the space itself, its forms and their responses.",
-    triggers: ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse"].map((resource) => ({ resource, interactions: ANY, description: `A ${resource} in the space changed` })),
-    filters: [f("space", "Space key, e.g. SIG"), f("kind", "issue, comment, sprint, space, form, response")],
+    description: "Writes in one space: its issues, comments on them, sprints, the space itself, its forms and their responses, its pages and their drafts.",
+    triggers: ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Composition"].map((resource) => ({ resource, interactions: ANY, description: `A ${resource} in the space changed` })),
+    filters: [f("space", "Space key, e.g. SIG"), f("kind", "issue, comment, sprint, space, form, response, page")],
   },
   {
     code: "object-activity", title: "Object activity", source: "write",
-    description: "Writes to one resource, and to the comments and responses about it (Communication.partOf, QuestionnaireResponse.subject, responses to a form).",
-    triggers: ["Task", "Communication", "Group", "Questionnaire", "QuestionnaireResponse", "Basic"].map((resource) => ({ resource, interactions: ANY, description: `The resource, or a ${resource} about it, changed` })),
+    description: "Writes to one resource, and to the comments and responses about it (Communication.partOf, QuestionnaireResponse.subject, responses to a form, a page's draft).",
+    triggers: ["Task", "Communication", "Group", "Questionnaire", "QuestionnaireResponse", "Basic", "Composition"].map((resource) => ({ resource, interactions: ANY, description: `The resource, or a ${resource} about it, changed` })),
     filters: [f("focus", "The resource, e.g. Task/abc (required)")],
   },
   {

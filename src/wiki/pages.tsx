@@ -1,0 +1,307 @@
+// Wiki screens: a space's pages (/s/<KEY>/pages and the sidebar tree), a page (/pages/<id>), the
+// editor (/pages/<id>/edit) and "New page". See src/wiki/model.ts for the model.
+import React, { useEffect, useState } from "react";
+import type { Space } from "../model";
+import { Link, navigate, useLocation } from "../router";
+import { attempt, canWrite, requireAccount, toast, useStore } from "../store";
+import { Icon, Markdown, Modal, Spinner, fmtDate } from "../ui";
+import { DetailLayout } from "../views/kit/Detail";
+import { Activity } from "../views/kit/Activity";
+import { LinkedItems } from "../views/kit/Links";
+import { spaceHome } from "../views/common";
+import { usePageSpace } from "../forms/pages";
+import { useLive } from "../live/client";
+import { pageTarget } from "../agent/targets";
+import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
+import { MarkdownSource } from "./Editor";
+import { PAGE_KIND } from "./kinds";
+import { createPage, deletePage, editHref, fromTemplate, getPage, listPages, pageHref, pageTree } from "./api";
+import { getDraft, useDraft, type DraftStatus } from "./draft";
+import { sectionsToMarkdown, stripHints, type Page, type PageType } from "./model";
+
+export const spacePagesUrl = (key: string) => `/s/${key}/pages`;
+
+// ---------- a space's pages, cached for the sidebar and the lists ----------
+const cache = new Map<string, Page[]>();
+const loading = new Set<string>();
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((f) => f());
+/** Forget the cached page lists (after a create, publish or delete). */
+export function refreshPages() { cache.clear(); notify(); }
+/** The published pages and templates of a space (Group id). */
+export function useSpacePages(groupId?: string): Page[] | undefined {
+  const [, force] = useState(0);
+  useEffect(() => { const f = () => force((x) => x + 1); listeners.add(f); return () => { listeners.delete(f); }; }, []);
+  const have = groupId ? cache.has(groupId) : true;
+  useEffect(() => {
+    if (!groupId || have || loading.has(groupId)) return;
+    loading.add(groupId);
+    listPages([groupId]).then((ps) => cache.set(groupId, ps), () => cache.set(groupId, [])).finally(() => { loading.delete(groupId); notify(); });
+  }, [groupId, have]);
+  return groupId ? cache.get(groupId) : undefined;
+}
+
+function useNames() {
+  const users = useStore((s) => s.users);
+  return (ids: string[]) => {
+    const ns = ids.map((id) => users.get(id)?.name ?? id);
+    return ns.length <= 1 ? ns.join("") : `${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}`;
+  };
+}
+
+// ---------- sidebar ----------
+/** The space's page tree for the sidebar (no templates; they are on the Pages list). */
+export function PagesNav({ space, path, item }: { space: Space; path: string; item: (to: string, icon: string, label: string) => React.ReactNode }) {
+  const pages = useSpacePages(space.id)?.filter((p) => p.type === "wiki-page" && !p.home);
+  const tree = pageTree(pages ?? []);
+  const rows: React.ReactNode[] = [];
+  const walk = (ps: Page[], depth: number) => {
+    for (const p of ps) {
+      const to = pageHref(p), on = path === to || path === `${to}/edit`;
+      rows.push(<Link key={p.id} to={to} className={`side-item side-page d${depth} ${on ? "active" : ""}`}>{p.title}</Link>);
+      if (depth < 4) walk(tree.children(p.id), depth + 1);
+    }
+  };
+  walk(tree.roots, 0);
+  return <>{item(spacePagesUrl(space.key), "list", "All pages")}{rows}</>;
+}
+
+// ---------- /s/<KEY>/pages ----------
+export function SpacePages({ spaceKey }: { spaceKey: string }) {
+  const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey));
+  const pages = useSpacePages(space?.id);
+  const [dialog, setDialog] = useState<PageType | null>(null);
+  const open = async (t: PageType) => { if (await requireAccount()) setDialog(t); };
+  if (!space) return null;
+  if (!pages) return <div className="center-fill"><Spinner /></div>;
+  const tree = pageTree(pages.filter((p) => p.type === "wiki-page"));
+  const templates = pages.filter((p) => p.type === "wiki-template").sort((a, b) => a.title.localeCompare(b.title));
+  const list = (ps: Page[], depth = 0): React.ReactNode => ps.length > 0 && (
+    <ul className={depth ? "wiki-tree sub" : "wiki-tree"}>
+      {ps.map((p) => <li key={p.id}><Link to={p.home ? spaceHome(space.key) : pageHref(p)}>{p.title}</Link>{p.home && <span className="muted small"> · home page</span>}{list(tree.children(p.id), depth + 1)}</li>)}
+    </ul>
+  );
+  return (
+    <div className="page wiki-index">
+      <div className="page-head">
+        <div className="crumbs"><Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Pages</span></div>
+        <div className="row wrap"><h1>Pages</h1><div className="grow" /><button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button></div>
+      </div>
+      <div className="wiki-prose">
+        {tree.roots.length ? list(tree.roots) : <p className="muted">No pages yet.</p>}
+        <h2 className="cat-h2">Templates</h2>
+        {templates.length > 0 ? (
+          <ul className="wiki-tree">{templates.map((t) => <li key={t.id}><Link to={pageHref(t)}>{t.title}</Link></li>)}</ul>
+        ) : <p className="muted">No templates. A template is a page that new pages start from (a copy).</p>}
+        <p><button className="link-btn" onClick={() => open("wiki-template")}>New template</button></p>
+      </div>
+      {dialog && <NewPageDialog space={space} type={dialog} onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+// ---------- New page ----------
+/** Templates offered in a space: its own, and for a track its event's. */
+function useTemplates(space: Space) {
+  const spaces = useStore((s) => s.spaces);
+  const event = kindOfSpace(space) === "track" ? eventSpaceOf(spaces, space) : undefined;
+  const own = useSpacePages(space.id), ev = useSpacePages(event?.id);
+  return [...(own ?? []), ...(ev ?? [])].filter((p) => p.type === "wiki-template");
+}
+
+export function NewPageDialog({ space, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
+  const me = useStore((s) => s.me);
+  const pages = (useSpacePages(space.id) ?? []).filter((p) => p.type === "wiki-page");
+  const templates = useTemplates(space);
+  const [title, setTitle] = useState("");
+  const [tpl, setTpl] = useState(initial?.id ?? "");
+  const [parent, setParent] = useState(initialParent ?? "");
+  const [busy, setBusy] = useState(false);
+  const noun = type === "wiki-template" ? "template" : "page";
+  const submit = async () => {
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    const t = templates.find((x) => x.id === tpl) ?? (initial?.id === tpl ? initial : undefined);
+    const p = await attempt(`Could not create the ${noun}`, () => createPage({
+      title: title.trim(), space: space.id, type, author: me, parent: parent || undefined,
+      ...(t ? fromTemplate(t) : { sections: [] }),
+    }));
+    setBusy(false);
+    if (p) { refreshPages(); onClose(); navigate(editHref(p)); }
+  };
+  return (
+    <Modal onClose={onClose} label={`New ${noun}`} width={560}>
+      <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <div className="modal-head"><h2>New {noun}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+        <div className="modal-body">
+          <div className="form-grid">
+            <label htmlFor="np-title">Title <span className="req">*</span></label>
+            <input id="np-title" autoFocus className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <label htmlFor="np-tpl">Start from</label>
+            <select id="np-tpl" className="input" value={tpl} onChange={(e) => setTpl(e.target.value)}>
+              <option value="">Blank page</option>
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.title}{t.space !== space.id ? ` (${t.space})` : ""}</option>)}
+              {initial && !templates.some((t) => t.id === initial.id) && <option value={initial.id}>{initial.title}</option>}
+            </select>
+            {type === "wiki-page" && <>
+              <label htmlFor="np-parent">Under</label>
+              <select id="np-parent" className="input" value={parent} onChange={(e) => setParent(e.target.value)}>
+                <option value="">Top level</option>
+                {pages.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+              </select>
+            </>}
+          </div>
+          <p className="muted small">A template is copied into the new {noun}; later changes to the template don't change it.</p>
+        </div>
+        <div className="modal-foot">
+          <div className="grow" />
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={!title.trim() || busy}>{busy ? "Creating…" : "Create and edit"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------- /pages/<id> ----------
+export function PageView({ id }: { id: string }) {
+  const [page, setPage] = useState<Page | null>();
+  const [draft, setDraft] = useState<Page>();
+  const [newFrom, setNewFrom] = useState(false);
+  const writable = useStore(canWrite);
+  const spaces = useStore((s) => s.spaces);
+  const names = useNames();
+  const space = spaces.find((s) => s.id === page?.space);
+  usePageSpace(space?.key);
+  const siblings = useSpacePages(page?.space);
+  const load = () => {
+    getPage(id).then((p) => {
+      if (p.draftOf) { navigate(editHref({ id: p.draftOf }), true); return; }
+      setPage(p);
+    }, () => setPage(null));
+    getDraft(id).then(setDraft, () => setDraft(undefined));
+  };
+  useEffect(load, [id]);
+  useLive({ object: `Composition/${id}` }, load, load);
+  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (!page) return <div className="center-fill"><Spinner /></div>;
+  const template = page.type === "wiki-template";
+  const children = siblings ? pageTree(siblings.filter((p) => p.type === "wiki-page")).children(page.id) : [];
+  const ancestors: Page[] = [];
+  for (let at = page.parent; at && ancestors.length < 6;) { const p = siblings?.find((x) => x.id === at); if (!p) break; ancestors.unshift(p); at = p.parent; }
+  const edit = async () => { if (await requireAccount()) navigate(editHref(page)); };
+  const remove = async () => {
+    if (!confirm(`Delete “${page.title}”, its draft and its comments? Its history is kept by the server.`)) return;
+    if (await attempt("Could not delete the page", () => deletePage(page).then(() => true))) {
+      toast("Page deleted", "success"); refreshPages(); navigate(space ? spacePagesUrl(space.key) : "/");
+    }
+  };
+  const crumbs = <>
+    {space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link> / </>}
+    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link> / </React.Fragment>)}
+    <span>{page.title}</span>
+  </>;
+  const main = (
+    <article className="wiki-page">
+      <div className="row wrap wiki-title-row">
+        <h1 className="wiki-title">{page.title}</h1>
+        <div className="grow" />
+        <button className="btn btn-sm" onClick={edit}><Icon name="edit" size={14} /> Edit</button>
+      </div>
+      <p className="wiki-meta">
+        {template && <>Template · </>}
+        {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
+        {page.home && space && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
+      </p>
+      {draft && <p className="wiki-meta wiki-draft-note">Unpublished changes by {names(draft.authors)} · <Link to={editHref(page)}>Open the draft</Link></p>}
+      {template && <p><button className="btn btn-sm" onClick={async () => { if (await requireAccount()) setNewFrom(true); }}>New page from this template</button></p>}
+      <Markdown text={stripHints(sectionsToMarkdown(page.sections))} space={space?.key} className="wiki-prose" />
+      {children.length > 0 && (
+        <nav className="wiki-children" aria-label="Pages under this one">
+          <h2 className="cat-h2">Pages under this one</h2>
+          <ul className="wiki-tree">{children.map((c) => <li key={c.id}><Link to={pageHref(c)}>{c.title}</Link></li>)}</ul>
+        </nav>
+      )}
+      <LinkedItems target={`Composition/${page.id}`} writable={writable} />
+      <Activity kind={PAGE_KIND} target={`Composition/${page.id}`} version={page.versionId} space={space?.key} writable={writable} />
+    </article>
+  );
+  return (
+    <div className="page issue-page">
+      <DetailLayout kind={PAGE_KIND} item={page} crumbs={crumbs} main={main} onDelete={writable && !page.home && !children.length ? remove : undefined}
+        agent={pageTarget({ page, draft, space: space ? { key: space.key, name: space.name } : undefined })} />
+      {newFrom && space && <NewPageDialog space={space} template={page} onClose={() => setNewFrom(false)} />}
+    </div>
+  );
+}
+
+// ---------- /pages/<id>/edit ----------
+const STATUS_TEXT: Record<DraftStatus, string> = {
+  loading: "Loading…", clean: "", unsaved: "Unsaved", saving: "Saving…", saved: "Draft saved", conflict: "Someone else changed the draft", error: "Not saved",
+};
+
+export function PageEditor({ id }: { id: string }) {
+  const { query } = useLocation();
+  const me = useStore((s) => s.me);
+  const spaces = useStore((s) => s.spaces);
+  const names = useNames();
+  const [page, setPage] = useState<Page | null>();
+  const [tab, setTab] = useState<"write" | "preview">("write");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { getPage(id).then(setPage, () => setPage(null)); }, [id]);
+  useEffect(() => { if (!me) requireAccount(); }, [me]);
+  const d = useDraft(me ? page ?? undefined : undefined);
+  const space = spaces.find((s) => s.id === page?.space);
+  usePageSpace(space?.key);
+  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (!me) return <div className="empty-state"><h2>Choose an account to edit</h2><p className="muted">Edits are saved as a shared draft with your name on it.</p><button className="btn btn-primary" onClick={() => requireAccount()}>Choose account</button></div>;
+  if (!page || d.status === "loading") return <div className="center-fill"><Spinner /></div>;
+  const back = query.get("return") ?? pageHref(page);
+  const close = async () => { await d.save(); navigate(back); };
+  const publish = async () => {
+    setBusy(true);
+    const p = await attempt("Could not publish", d.publish);
+    setBusy(false);
+    if (p) { toast("Published", "success"); refreshPages(); navigate(back); }
+  };
+  const discard = async () => {
+    if (!confirm("Discard the draft? Everyone's unpublished changes to this page are lost.")) return;
+    if (await attempt("Could not discard the draft", () => d.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
+  };
+  const status = d.status === "clean" && d.draft ? "Draft saved" : d.status === "error" ? `Not saved: ${d.error}` : STATUS_TEXT[d.status];
+  return (
+    <div className="page wiki-edit">
+      <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}<Link to={pageHref(page)}>{page.title}</Link> / <span>Edit</span></div>
+      <div className="wiki-edit-head">
+        <input className="input wiki-title-input" value={d.text.title} onChange={(e) => d.setText({ title: e.target.value })} aria-label="Page title" />
+        <div className="wiki-edit-actions">
+          <span className={`small ${d.status === "error" || d.status === "conflict" ? "error-text" : "muted"}`} role="status">{status}</span>
+          <button className="btn" onClick={close}>Close</button>
+          <button className="btn btn-primary" onClick={publish} disabled={!d.changed || busy || d.status === "conflict"}>{busy ? "Publishing…" : "Publish"}</button>
+        </div>
+      </div>
+      {d.draft && (
+        <p className="muted small wiki-edit-note">
+          Draft by {names(d.draft.authors)}. Readers see the published page until someone publishes. <button className="link-btn" onClick={discard}>Discard draft</button>
+        </p>
+      )}
+      {d.status === "conflict" && (
+        <div className="ff-notice error wiki-conflict" role="alert">
+          {d.theirs ? `${names(d.theirs.authors.slice(-1))} saved the draft while you were typing.` : "The draft was published or discarded while you were typing."}{" "}
+          <button className="link-btn" onClick={() => d.resolve("theirs")}>Load their version</button> · <button className="link-btn" onClick={() => d.resolve("mine")}>Keep mine</button>
+        </div>
+      )}
+      <div className="wiki-tabs" role="tablist" aria-label="Editor view">
+        <button role="tab" aria-selected={tab === "write"} className={`tab ${tab === "write" ? "on" : ""}`} onClick={() => setTab("write")}>Write</button>
+        <button role="tab" aria-selected={tab === "preview"} className={`tab ${tab === "preview" ? "on" : ""}`} onClick={() => setTab("preview")}>Preview</button>
+      </div>
+      <div className={`wiki-split show-${tab}`}>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource value={d.text.markdown} onChange={(markdown) => d.setText({ markdown })} label={`${page.title}: Markdown`} onSave={() => d.save()} /></div>
+        <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(d.text.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
+      </div>
+      <p className="muted small wiki-help">
+        <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Changes save as a shared draft; publishing makes them the page's next version.
+      </p>
+    </div>
+  );
+}

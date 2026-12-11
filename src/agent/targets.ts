@@ -3,7 +3,7 @@
 // Pure; pages build one of these and pass it to <AgentMenu target={…} />.
 import type { Compiled } from "../jql";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
+import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
 import type { LlmsSection } from "./llms-sections";
 
 export interface AgentTarget {
@@ -83,6 +83,18 @@ export function issueTargetFor(i: { task: any; key: string; summary: string; spa
   }
   if (type.includes("decision")) return issueTarget({ ...i, goalExtra: "This issue is a decision: summarize the options and the arguments made in the comments, say what is still unresolved, and post that summary as a comment. Record the outcome (status, resolution) only when I tell you what was decided." });
   return issueTarget(i);
+}
+
+/** A wiki page (and its draft, when it has one). */
+export function pageTarget(x: PagePromptInput): AgentTarget {
+  return {
+    what: `page “${x.page.title}”`,
+    scopes: x.page.space ? [`space:${x.page.space}`] : [],
+    prompt: (c) => pagePrompt(c, x),
+    curl: (o) => curlFor("GET", `${F(o)}/Composition/${x.page.id}`),
+    section: "pages",
+    subscribe: true,
+  };
 }
 
 /** A JQL search's results. `spaceId`: when the search is within one space. */

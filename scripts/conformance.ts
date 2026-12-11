@@ -11,6 +11,7 @@ import {
 import { CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
 import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
+import { CS_WIKI, EXT_PAGE, SECTION_CODES } from "../src/wiki/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
 import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics";
@@ -87,9 +88,13 @@ const codeSystems = [
     { code: "lead", display: "Lead", definition: "Leads the space (a connectathon track lead)." },
   ]),
   codeSystem(CS_FORM_ROLE, "Connectathon form", "What a Questionnaire is in the connectathon model, in the connectathon-form extension. The JiraFHIR proxy applies per-role rules to their responses.", [
-    { code: "event-page", display: "Event page", definition: "An event's landing page (key dates, links, checklists). A shared page: one response per event Group, any account may amend it." },
-    { code: "track-page", display: "Track page", definition: "A track's landing page, built from the Propose a Track template. A shared page: one response per track Group, any account may amend it." },
-    { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it." },
+    { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it. Its choices are the roles and scenarios on the track page, and the proxy rewrites it when that page is published." },
+  ]),
+  codeSystem(CS_WIKI, "Wiki page codes", "Codes for wiki pages (Composition): the page type (Composition.type), the home-page category (Composition.category) and the coded sections (Composition.section.code).", [
+    { code: "wiki-page", display: "Wiki page", definition: "Composition.type: a page in a space (subject = the space Group)." },
+    { code: "wiki-template", display: "Wiki page template", definition: "Composition.type: a page that new pages in the space start from (a copy; the new page's from-template names the version)." },
+    { code: "home", display: "Space home page", definition: "Composition.category: the landing page of its space (a Connectathon event or track)." },
+    ...(Object.entries(SECTION_CODES) as [string, string][]).map(([code, display]) => ({ code, display, definition: `Composition.section.code: ${display}.` })),
   ]),
   codeSystem(CS_ISSUE_FIELD, "Issue field", "Issue fields a form's answers can fill (the target part of the form-creates-issue extension).",
     ISSUE_FIELDS.map((f) => ({ code: f.id, display: f.name }))),
@@ -121,7 +126,7 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse";
+type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section";
 interface ExtDef { url: string; title: string; description: string; context: Ctx | Ctx[]; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
@@ -149,7 +154,13 @@ const defs: ExtDef[] = [
   { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
   { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
   { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },
-  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: event-page, track-page or participation. Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
+  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: participation (a track's sign-up form). Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
+  // wiki pages (src/wiki/model.ts)
+  { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
+  { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
+  { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
+  { url: EXT_PAGE.draftOf, title: "Draft of", description: "On a page's shared draft (status preliminary, id <page id>-draft): the page it is a draft of. Publishing copies the draft into the page and deletes the draft.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
+  { url: EXT_PAGE.fromTemplate, title: "From template", description: "The template version a page was copied from, as Composition/<id>/_history/<version> (a uri, because HAPI drops the version from stored references). Later template edits do not change the page.", context: "Composition", max: "1", type: "uri" },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
 
@@ -243,7 +254,7 @@ const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a 
 
 // import-source: where an imported record came from (src/connectathon/model.ts importSourceExt).
 const importSourceSD = sd(CAT_EXT_GROUP.importSource, "Import source", "On an imported record: the source page it was copied from (Confluence page id or URL, title, last edit) and the import date.",
-  ["Group", "Practitioner", "Questionnaire", "QuestionnaireResponse", "Task"].map((expression) => ({ type: "element", expression })), [
+  ["Group", "Practitioner", "Questionnaire", "QuestionnaireResponse", "Task", "Composition"].map((expression) => ({ type: "element", expression })), [
     { id: "Extension", path: "Extension", short: "Import source", definition: "Where an imported record came from, and when it was imported.", min: 0, max: "1" },
     ...partsElements("Extension", "Extension", [
       { name: "url", short: "Source page URL", min: 0, max: "1", type: "uri" },

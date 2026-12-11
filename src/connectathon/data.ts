@@ -2,17 +2,20 @@
 // and sign-ups. Everything is read through the app's FHIR client (the proxy, logged in the inspector).
 //
 // Reads per screen:
-//   track: QuestionnaireResponse?subject=Group/<track>  (page and sign-ups in one search)
-//          Questionnaire?url=<track page>,<participation>
-//   event: QuestionnaireResponse?subject=Group/<t1>,Group/<t2>,…  (every track's responses)
-//          plus the event page and its form
+//   track: Composition?subject=Group/<track>&category=home  (its page and the page's draft)
+//          QuestionnaireResponse?subject=Group/<track>       (sign-ups)
+//          Questionnaire?url=<participation>
+//   event: Composition?subject=Group/<event>&category=home, and the same for every track (published only),
+//          plus every track's sign-ups
 import { useCallback, useEffect, useState } from "react";
 import { searchAll } from "../fhir";
 import type { Space } from "../model";
-import { useStore } from "../store";
+import { getState, useStore } from "../store";
 import type { Questionnaire, QuestionnaireResponse } from "../forms/model";
-import { eventFromResponse, eventOfTrack, importSourceOf, participantFromResponse, spaceKindOf, trackFromResponse, emptyTrack, type EventPage, type ImportSource, type Participant, type Track } from "./model";
-import { Q_URL, participationUrl } from "./questionnaires";
+import { CS_WIKI, compositionToPage, type Page } from "../wiki/model";
+import { eventOfTrack, importSourceOf, participantFromResponse, spaceKindOf, CAT_EXT_GROUP, type ImportSource, type Participant } from "./model";
+import { participationUrl } from "./questionnaires";
+import { kickoffOf } from "./pages";
 
 // ---------- spaces ----------
 export const kindOfSpace = (s?: Space) => spaceKindOf(s?.raw);
@@ -25,25 +28,42 @@ export const eventSpaceOf = (spaces: Space[], track?: Space) => {
 export const tracksOfEvent = (spaces: Space[], event?: Space) =>
   event ? spaces.filter((s) => kindOfSpace(s) === "track" && eventOfTrack(s.raw) === event.id).sort((a, b) => a.name.localeCompare(b.name)) : [];
 
+export interface Lead { id: string; name: string; email?: string }
+/** A space's leads: its Group members with member-role lead, named from their Practitioner. */
+export function leadsOf(group: any): Lead[] {
+  const users = getState().users;
+  const ids = (group?.member || [])
+    .filter((m: any) => (m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole && e.valueCode === "lead"))
+    .map((m: any) => m.entity?.reference?.replace(/^Practitioner\//, "")).filter(Boolean) as string[];
+  return [...new Set(ids)].map((id) => ({ id, name: users.get(id)?.name ?? id, email: users.get(id)?.email }));
+}
+
+// ---------- pages ----------
+const homeQuery = (groups: string[], publishedOnly = false) =>
+  `Composition?subject=${groups.map((g) => `Group/${g}`).join(",")}&category=${encodeURIComponent(`${CS_WIKI}|home`)}${publishedOnly ? "&status=final,amended" : ""}&_count=200`;
+/** A Group's home page and its draft, from the Compositions found for it. */
+function homeOf(cs: any[], groupId: string) {
+  const mine = cs.filter((c) => c.subject?.reference === `Group/${groupId}`).map(compositionToPage);
+  const page = mine.find((p) => !p.draftOf);
+  return { page, draft: page ? mine.find((p) => p.draftOf === page.id) : undefined };
+}
+
 // ---------- responses ----------
 const live = (qr: QuestionnaireResponse) => qr.status !== "entered-in-error" && qr.status !== "stopped";
 const urlOf = (canonical?: string) => (canonical ?? "").split("|")[0];
 const latestFirst = (a: QuestionnaireResponse, b: QuestionnaireResponse) => (b.authored ?? "").localeCompare(a.authored ?? "");
-/** The newest live response to `url` among `qrs`. */
-const pick = (qrs: QuestionnaireResponse[], url: string) => qrs.filter((q) => urlOf(q.questionnaire) === url && live(q)).sort(latestFirst)[0];
 const latestVersion = (qs: Questionnaire[], url: string) =>
   qs.filter((q) => q.url === url).sort((a, b) => (parseInt(b.version ?? "1", 10) || 1) - (parseInt(a.version ?? "1", 10) || 1))[0];
 
 /** Everything the screens compute for one track. */
 export interface TrackData {
-  group: any; track: Track; page?: QuestionnaireResponse; source?: ImportSource;
+  group: any; page?: Page; draft?: Page; source?: ImportSource; leads: Lead[]; kickoff?: string;
   participationQrs: QuestionnaireResponse[]; participants: Participant[];
 }
-export function computeTrack(group: any, qrs: QuestionnaireResponse[]): TrackData {
-  const page = pick(qrs, Q_URL.trackPage);
+function computeTrack(group: any, home: { page?: Page; draft?: Page }, qrs: QuestionnaireResponse[]): TrackData {
   const participationQrs = qrs.filter((q) => urlOf(q.questionnaire) === participationUrl(group.id) && live(q)).sort(latestFirst);
   return {
-    group, track: page ? trackFromResponse(page) : emptyTrack(group.name ?? group.id), page, source: importSourceOf(page) ?? importSourceOf(group),
+    group, ...home, source: importSourceOf(home.page?.raw) ?? importSourceOf(group), leads: leadsOf(group), kickoff: kickoffOf(home.page),
     participationQrs, participants: participationQrs.map(participantFromResponse),
   };
 }
@@ -62,58 +82,46 @@ function useLoader<T>(key: string | undefined, load: () => Promise<T>) {
   return { data: state.key === key ? state.data : undefined, error: state.key === key ? state.error : undefined, reload };
 }
 
-async function loadEventPage(eventId?: string) {
-  if (!eventId) return {};
-  const [qrs, forms] = await Promise.all([
-    searchAll(`QuestionnaireResponse?questionnaire=${encodeURIComponent(Q_URL.eventPage)}&subject=Group/${eventId}&_count=10`, true),
-    searchAll(`Questionnaire?url=${encodeURIComponent(Q_URL.eventPage)}`, true),
-  ]);
-  const page: QuestionnaireResponse | undefined = qrs.filter(live).sort(latestFirst)[0];
-  return { eventPageQr: page, eventPageForm: latestVersion(forms, Q_URL.eventPage), eventPage: page ? eventFromResponse(page) : undefined };
-}
-
 // ---------- one track ----------
 export interface TrackBundle extends TrackData {
-  event?: Space; eventPage?: EventPage;
-  forms: { page?: Questionnaire; participation?: Questionnaire };
+  event?: Space;
+  forms: { participation?: Questionnaire };
 }
 export function useTrack(space?: Space) {
   const spaces = useStore((s) => s.spaces);
+  const users = useStore((s) => s.users);
   const event = eventSpaceOf(spaces, space);
-  return useLoader<TrackBundle>(space?.id, async () => {
+  return useLoader<TrackBundle>(space ? `${space.id}:${space.versionId}:${users.size}` : undefined, async () => {
     const g = space!.raw;
-    const urls = [Q_URL.trackPage, participationUrl(g.id)];
-    const [qrs, forms, ev] = await Promise.all([
+    const [cs, qrs, forms] = await Promise.all([
+      searchAll(homeQuery([g.id]), true),
       searchAll(`QuestionnaireResponse?subject=Group/${g.id}&_count=500`, true),
-      searchAll(`Questionnaire?url=${urls.map(encodeURIComponent).join(",")}&_count=50`, true),
-      loadEventPage(event?.id),
+      searchAll(`Questionnaire?url=${encodeURIComponent(participationUrl(g.id))}&_count=50`, true),
     ]);
-    return {
-      ...computeTrack(g, qrs), event, eventPage: ev.eventPage,
-      forms: { page: latestVersion(forms, urls[0]), participation: latestVersion(forms, urls[1]) },
-    };
+    return { ...computeTrack(g, homeOf(cs, g.id), qrs), event, forms: { participation: latestVersion(forms, participationUrl(g.id)) } };
   });
 }
 
 // ---------- an event ----------
 export interface EventBundle {
-  eventPage?: EventPage; eventPageQr?: QuestionnaireResponse; eventPageForm?: Questionnaire;
+  page?: Page; draft?: Page;
   tracks: { space: Space; data: TrackData }[];
 }
 export function useEvent(space?: Space) {
   const spaces = useStore((s) => s.spaces);
+  const users = useStore((s) => s.users);
   const tracks = tracksOfEvent(spaces, space);
-  return useLoader<EventBundle>(space ? `${space.id}:${tracks.length}` : undefined, async () => {
-    const [ev, ...chunks] = await Promise.all([
-      loadEventPage(space!.id),
-      // Every track's responses; subject is an OR list, chunked to keep URLs short.
-      ...Array.from({ length: Math.ceil(tracks.length / 15) }, (_, i) =>
-        searchAll(`QuestionnaireResponse?subject=${tracks.slice(i * 15, i * 15 + 15).map((t) => `Group/${t.id}`).join(",")}&_count=1000`, true)),
+  return useLoader<EventBundle>(space ? `${space.id}:${tracks.length}:${users.size}` : undefined, async () => {
+    // Track pages and sign-ups: subject is an OR list, chunked to keep URLs short.
+    const chunks = Array.from({ length: Math.ceil(tracks.length / 15) }, (_, i) => tracks.slice(i * 15, i * 15 + 15).map((t) => t.id));
+    const [own, pages, qrs] = await Promise.all([
+      searchAll(homeQuery([space!.id]), true),
+      Promise.all(chunks.map((ids) => searchAll(homeQuery(ids, true), true))).then((x) => x.flat()),
+      Promise.all(chunks.map((ids) => searchAll(`QuestionnaireResponse?subject=${ids.map((id) => `Group/${id}`).join(",")}&_count=1000`, true))).then((x) => x.flat()),
     ]);
-    const qrs = (chunks as QuestionnaireResponse[][]).flat();
     return {
-      ...ev,
-      tracks: tracks.map((t) => ({ space: t, data: computeTrack(t.raw, qrs.filter((q) => q.subject?.reference === `Group/${t.id}`)) })),
+      ...homeOf(own, space!.id),
+      tracks: tracks.map((t) => ({ space: t, data: computeTrack(t.raw, homeOf(pages, t.id), (qrs as QuestionnaireResponse[]).filter((q) => q.subject?.reference === `Group/${t.id}`)) })),
     };
   });
 }

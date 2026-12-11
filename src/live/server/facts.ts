@@ -4,6 +4,7 @@
 import { CS_ISSUE_TYPE, CS_KIND, CS_COLUMN, SYS_SPACE_KEY } from "../../model";
 import { spaceOf } from "../../forms/model";
 import { CAT_EXT_GROUP, spaceKindOf } from "../../connectathon/model";
+import { EXT_PAGE } from "../../wiki/model";
 import { formRoleOf } from "../../connectathon/questionnaires";
 import type { Facts, Kind } from "../topics";
 
@@ -81,6 +82,14 @@ export function factsBuilder(read: Read) {
           break;
         }
         case "Group": await groupFacts(cur, x); break;
+        case "Composition": {
+          // A wiki page (or its draft): in its space; a draft is also about its page.
+          const subj = cur.subject?.reference as string | undefined;
+          if (subj?.startsWith("Group/")) { x.about.push(subj); await groupFacts(await cached(subj), x); }
+          const page = cur.extension?.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference;
+          if (page) x.about.push(page);
+          break;
+        }
         case "Questionnaire": {
           const g = spaceOf(cur);
           if (g) { x.about.push(`Group/${g}`); await groupFacts(await cached(`Group/${g}`), x); }
@@ -130,6 +139,7 @@ export function kindOf(type: string, r: any): Kind {
     case "Questionnaire": return "form";
     case "QuestionnaireResponse": return "response";
     case "Practitioner": return "account";
+    case "Composition": return "page";
     case "Basic": {
       const k = r?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code;
       return k === "sprint" ? "sprint" : k === "filter" ? "filter" : "other";

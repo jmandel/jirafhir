@@ -136,7 +136,7 @@ export interface Issue {
 
 export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; counter: number; members: string[]; raw?: any }
 export interface Sprint { id: string; versionId?: string; space: string /* Group id */; name: string; goal?: string; state: "future" | "active" | "closed"; start?: string; end?: string; raw?: any }
-export interface User { id: string; name: string; login?: string; avatar?: string }
+export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }
 /** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
 export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
 
@@ -292,6 +292,7 @@ export function practitionerToUser(p: any): User {
     name: n?.text ?? [n?.given?.join(" "), n?.family].filter(Boolean).join(" ") ?? p.id,
     login: ext(p, EXT.githubLogin)?.valueString,
     avatar: p.photo?.[0]?.url,
+    email: p.telecom?.find((t: any) => t.system === "email")?.value,
   };
 }
 

@@ -25,6 +25,7 @@ import { formTitle } from "./forms/model";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
+import { PageEditor, PageView, PagesNav, SpacePages, spacePagesUrl } from "./wiki/pages";
 
 // ---------- shell ----------
 function App() {
@@ -45,8 +46,9 @@ function App() {
   const issuesView = match("/s/:key/issues/:view", path);
   const reports = match("/s/:key/reports", path);
   const spaceForms = match("/s/:key/forms", path);
+  const spacePages = match("/s/:key/pages", path);
   const overview = match("/s/:key", path);
-  const proj = issuesView ?? reports ?? spaceForms ?? match("/s/:key/:app", path) ?? overview;
+  const proj = issuesView ?? reports ?? spaceForms ?? spacePages ?? match("/s/:key/:app", path) ?? overview;
   // A form's fill page is what people are sent as a link: no sidebar, so it reads as a page of its own.
   const fillPage = match("/forms/:id/fill", path);
   const view: SpaceView | undefined = reports ? "reports" : (issuesView?.view as SpaceView | undefined);
@@ -106,10 +108,13 @@ function App() {
   else if (fillPage) page = <FormFillPage id={fillPage.id} />;
   else if (match("/forms/:id", path)) page = <FormPage id={match("/forms/:id", path)!.id} />;
   else if (match("/responses/:id", path)) page = <ResponsePage id={match("/responses/:id", path)!.id} />;
+  else if (match("/pages/:id/edit", path)) page = <PageEditor id={match("/pages/:id/edit", path)!.id} />;
+  else if (match("/pages/:id", path)) page = <PageView id={match("/pages/:id", path)!.id} />;
   else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No <code>Group</code> has that space key.</p><Link to="/">See all spaces</Link></div>;
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
+  else if (spacePages) page = <SpacePages spaceKey={spacePages.key} />;
   else if (trackApp && trackSpace) page = <TrackParticipants space={trackSpace} />;
   else if (proj && view && SPACE_VIEWS.some((v) => v.id === view)) {
     page = view === "backlog" ? <Backlog spaceKey={proj.key} /> : view === "reports" ? <Reports spaceKey={proj.key} /> : view === "list" ? <SearchView spaceKey={proj.key} /> : <Board spaceKey={proj.key} />;
@@ -195,6 +200,9 @@ function canonicalUrl(path: string): string | undefined {
   // Form pages have short global URLs; /s/<KEY>/forms/<id> is an alias.
   const form = match("/s/:key/forms/:id", path);
   if (form) return `/forms/${encodeURIComponent(form.id)}`;
+  // Pages too: /s/<KEY>/pages/<id> is an alias of /pages/<id>.
+  const pg = match("/s/:key/pages/:id", path);
+  if (pg) return `/pages/${encodeURIComponent(pg.id)}`;
 }
 
 /**
@@ -239,6 +247,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
           <span className="proj-avatar" style={{ background: event.color }}>{event.key.slice(0, 2)}</span>
           <div><div className="side-project-name">{event.name}</div><div className="muted small">{tracks.length} track{tracks.length === 1 ? "" : "s"}</div></div>
         </Link>
+        {item(spacePagesUrl(event.key), "list", "Pages")}
         {!onEvent && <nav className="side-tracks" aria-label="Tracks">
           {tracks.map((x) => {
             const on = x.key === spaceKey;
@@ -265,6 +274,8 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
               {sec.comingSoon && <span className="side-item disabled" aria-disabled="true"><Icon name="form" /> {sec.label} <span className="soon">coming soon</span></span>}
             </React.Fragment>
           ))}
+          <div className="side-section">Pages</div>
+          <PagesNav space={p} path={path} item={item} />
           <div className="side-section">Space</div>
           {item(spaceUrl(p.key, "reports"), "chart", "Reports")}
           {p.source && <a className="side-item" href={p.source} target="_blank" rel="noreferrer"><Icon name="external" /> Source tracker</a>}
