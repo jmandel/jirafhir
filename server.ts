@@ -16,6 +16,7 @@ import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
+import { localPath } from "./src/localPath";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -346,7 +347,9 @@ const RULES: Record<string, Rule> = {
   },
   Basic(w, who) {
     const r = w.resource, cur = w.current;
-    const kinds = new Set([kindOf(r), kindOf(cur)].filter(Boolean));
+    // Every version involved must be a sprint or a filter: a Basic of no kind (the stored
+    // SubscriptionTopic Basics, say) can't be overwritten by a sprint.
+    const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
     if (kinds.has("filter")) {
       if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
       const author = refId(cur?.author?.reference, "Practitioner");
@@ -548,6 +551,7 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
   }
+  if (w.ifNoneExist != null) await checkIfNoneExist(w);
   const cur = w.current;
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
@@ -556,6 +560,24 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   agents.guard(w);
   if (agent) await agents.checkScope(w, all, agent);
   await rule(w, who, all, extra);
+}
+
+/**
+ * If-None-Exist (a create that must not duplicate an issue key): only `identifier=<system>|<value>`
+ * naming one of the new resource's own identifiers, and only while nothing has it. HAPI answers a
+ * create whose condition matches with the existing resource, and the Provenance and live event
+ * written for this create would then land on that resource, crediting the caller with it.
+ */
+async function checkIfNoneExist(w: Write) {
+  const m = w.method === "POST" ? /^identifier=([^&]+)$/.exec(w.ifNoneExist ?? "") : null;
+  let id = "";
+  try { id = m ? decodeURIComponent(m[1]) : ""; } catch {}
+  const bar = id.indexOf("|");
+  const own = bar > 0 && (w.resource?.identifier || []).some((i: any) => i?.system === id.slice(0, bar) && i?.value === id.slice(bar + 1));
+  if (!own) throw new Denied(403, `If-None-Exist is only identifier=<system>|<value>, naming an identifier of the resource being created (got ${w.ifNoneExist || "nothing"} on ${w.method} ${w.type})`);
+  const found = await read(`${w.type}?identifier=${encodeURIComponent(id)}&_summary=count`);
+  if (found?.total !== 0) throw new Denied(409, `${w.type} with identifier ${id} already exists`, "duplicate");
+  w.ifNoneExist = `identifier=${encodeURIComponent(id)}`;
 }
 
 /**
@@ -912,7 +934,7 @@ async function githubCallback(req: Request): Promise<Response> {
     photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${gh.login}?s=96` }],
   });
   const s: Session = { login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
-  const headers = new Headers({ location: ret?.startsWith("/") ? ret : "/" });
+  const headers = new Headers({ location: localPath(ret) });
   headers.append("set-cookie", makeCookie(s));
   headers.append("set-cookie", "stoke_state=; Path=/; Max-Age=0");
   return new Response(null, { status: 302, headers });
@@ -1009,7 +1031,7 @@ const server = Bun.serve({
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");
-      const ret = new URL(req.url).searchParams.get("return") ?? "/";
+      const ret = localPath(new URL(req.url).searchParams.get("return"));
       const u = new URL("https://github.com/login/oauth/authorize");
       u.searchParams.set("client_id", GH_ID!);
       u.searchParams.set("redirect_uri", `${PUBLIC_URL}/auth/callback`);
