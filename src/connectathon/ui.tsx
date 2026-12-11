@@ -21,6 +21,8 @@ export const TRACK_PAGES: { id: TrackPage; name: string; icon: string }[] = [
   { id: "decisions", name: "Decisions", icon: "dots" },
 ];
 export const trackUrl = (key: string, page: TrackPage = "overview") => (page === "overview" ? spaceHome(key) : `/s/${key}/${page}`);
+/** The tabs a track shows; Results, Report-out and Decisions keep their routes but are not linked for now. */
+export const TRACK_TABS = TRACK_PAGES.filter((p) => p.id === "overview" || p.id === "participants");
 /** Pages under /s/<KEY>/<app> that belong to a track space. */
 export const isTrackApp = (app: string) => TRACK_PAGES.some((p) => p.id === app && p.id !== "overview");
 
@@ -28,8 +30,8 @@ export function TrackHead({ space, event, current, title, actions, children }: {
   const name = TRACK_PAGES.find((p) => p.id === current)!.name;
   return (
     <div className="page-head">
-      <div className="crumbs"><Link to="/">Spaces</Link> / {event && <><Link to={spaceHome(event.key)}>{event.name}</Link> / </>}<Link to={spaceHome(space.key)}>{space.name}</Link>{current !== "overview" && <> / <span>{name}</span></>}</div>
-      <div className="row wrap">
+      <div className="crumbs"><Link to="/">Spaces</Link>{event && <> / <Link to={spaceHome(event.key)}>{event.name}</Link></>}{current !== "overview" && <> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>{name}</span></>}</div>
+      <div className="row wrap cat-head-row">
         <h1>{title ?? (current === "overview" ? space.name : name)}</h1>
         <div className="grow" />
         {actions}
@@ -37,7 +39,7 @@ export function TrackHead({ space, event, current, title, actions, children }: {
       </div>
       {children}
       <nav className="view-tabs" aria-label="Track pages">
-        {TRACK_PAGES.map((p) => <Link key={p.id} to={trackUrl(space.key, p.id)} className={`view-tab ${current === p.id ? "on" : ""}`}>{p.name}</Link>)}
+        {TRACK_TABS.map((p) => <Link key={p.id} to={trackUrl(space.key, p.id)} className={`view-tab ${current === p.id ? "on" : ""}`}>{p.name}</Link>)}
       </nav>
     </div>
   );
@@ -157,6 +159,36 @@ export function Fmm2Panel({ fmm, missing }: { fmm: Fmm2Check; missing?: { requir
       )}
     </section>
   );
+}
+
+// ---------- text ----------
+const ABBREV = /(?:^|[\s(])(?:Dr|Mr|Mrs|Ms|St|vs|etc|e\.g|i\.e|approx|Inc|No|Fig)\.$/i;
+/**
+ * Splits imported text into its first sentence and the rest, without rewording anything: the first
+ * sentence ends at ". ", "! " or "? " (not after a common abbreviation such as "Dr.") or at a line break.
+ */
+export function splitFirstSentence(text?: string): [string, string] {
+  const t = (text ?? "").trim();
+  if (!t) return ["", ""];
+  const nl = t.indexOf("\n");
+  const re = /[.!?](?=\s)/g;
+  let m: RegExpExecArray | null;
+  let end = -1;
+  while ((m = re.exec(t))) {
+    if (nl >= 0 && m.index > nl) break;
+    if (m[0] === "." && ABBREV.test(t.slice(Math.max(0, m.index - 8), m.index + 1))) continue;
+    end = m.index + 1;
+    break;
+  }
+  if (end < 0) end = nl >= 0 ? nl : t.length;
+  return [t.slice(0, end).trim(), t.slice(end).trim()];
+}
+export const firstSentence = (text?: string) => splitFirstSentence(text)[0];
+
+/** "Dec 9" (and the year only when it is not this year's). */
+export function shortDay(iso: string, today: string) {
+  const d = parseDate(iso.slice(0, 10));
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(iso.slice(0, 4) !== today.slice(0, 4) ? { year: "numeric" } : {}) });
 }
 
 // ---------- dates ----------

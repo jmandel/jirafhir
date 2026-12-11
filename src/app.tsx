@@ -22,7 +22,7 @@ import { TokensPage } from "./agent/TokensPage";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFormSearch } from "./forms/pages";
 import { formTitle } from "./forms/model";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
-import { TRACK_PAGES, isTrackApp, trackUrl } from "./connectathon/ui";
+import { isTrackApp } from "./connectathon/ui";
 import { TrackDecisions, TrackParticipants } from "./connectathon/TrackViews";
 import { TrackReportOut, TrackResults } from "./connectathon/ResultsViews";
 
@@ -206,7 +206,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
   const spaces = useStore((s) => s.spaces);
   const p = spaces.find((x) => x.key === spaceKey);
   const kind = kindOfSpace(p);
-  // Connectathon: an event lists its tracks; a track shows its own pages and its event.
+  // Connectathon: an event and its tracks share one sidebar, the event's track list.
   const event = kind === "event" ? p : kind === "track" ? eventSpaceOf(spaces, p) : undefined;
   const tracks = tracksOfEvent(spaces, event);
   const item = (to: string, icon: string, label: string) => {
@@ -223,6 +223,25 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
       {item("/about", "list", "How it works")}
     </>
   );
+  // Inside a Connectathon event or track: only the event and its tracks (the current one highlighted).
+  if (event) {
+    const onEvent = p === event;
+    return (
+      <>
+        <Link to={spaceHome(event.key)} className={`side-project side-event ${onEvent ? "active" : ""}`} aria-current={onEvent && path === spaceHome(event.key) ? "page" : undefined}>
+          <span className="proj-avatar" style={{ background: event.color }}>{event.key.slice(0, 2)}</span>
+          <div><div className="side-project-name">{event.name}</div><div className="muted small">{tracks.length} track{tracks.length === 1 ? "" : "s"}</div></div>
+        </Link>
+        <nav className="side-tracks" aria-label="Tracks">
+          {tracks.map((x) => {
+            const on = x.key === spaceKey;
+            return <Link key={x.id} to={spaceHome(x.key)} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}>{x.name}</Link>;
+          })}
+        </nav>
+        {both && global}
+      </>
+    );
+  }
   return (
     <>
       {p ? (
@@ -231,14 +250,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
             <span className="proj-avatar" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
             <div><div className="side-project-name">{p.name}</div><div className="muted small">Space · {p.key} · {p.members.length} member{p.members.length === 1 ? "" : "s"}</div></div>
           </div>
-          {kind === "track" ? <>
-            {TRACK_PAGES.map((tp) => item(trackUrl(p.key, tp.id), tp.icon, tp.name))}
-            {event && <Link to={spaceHome(event.key)} className="side-item"><Icon name="right" /> {event.name}</Link>}
-          </> : item(spaceHome(p.key), "home", "Overview")}
-          {kind === "event" && <>
-            <div className="side-section">Tracks <span className="muted small">{tracks.length}</span></div>
-            <div className="side-tracks">{tracks.map((x) => item(spaceHome(x.key), "board", x.name))}</div>
-          </>}
+          {item(spaceHome(p.key), "home", "Overview")}
           {SPACE_SECTIONS.map((sec) => (
             <React.Fragment key={sec.id}>
               <div className="side-section">{sec.label}</div>

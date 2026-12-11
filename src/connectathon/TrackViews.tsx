@@ -1,18 +1,19 @@
-// A track space's pages: Overview (the track page, leads, kickoff, readiness, decisions, sign-up),
-// Participants (the roster) and Decisions. Results and Report-out are in ResultsViews.tsx.
+// A track space's pages: Overview (the track page as one readable page, with sign-up) and
+// Participants (who signed up). Decisions, Results and Report-out keep their routes but are not
+// linked for now (Results and Report-out are in ResultsViews.tsx).
 // docs/connectathon-design.md, "Features and FHIR model".
 import React, { useEffect, useState } from "react";
 import type { Issue, Space } from "../model";
 import { Link, setQuery } from "../router";
 import { attempt, createIssue, loadSpace, localDay, requireAccount, toast, useStore } from "../store";
-import { Icon, Modal, Spinner, StatusLozenge, TypeIcon, UserName } from "../ui";
-import { ResponseView } from "../forms/ResponseView";
+import { Icon, Markdown, Modal, Spinner, StatusLozenge, TypeIcon, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
-import { formTitle, type QuestionnaireResponse } from "../forms/model";
+import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import type { Check } from "./readiness";
-import { ExtLink, ReadinessPanel, TrackHead, fmtDay, relDay, trackUrl } from "./ui";
+import type { Scenario } from "./model";
+import { realRoles, realScenarios } from "./readiness";
+import { ExtLink, TrackHead, fmtDay, splitFirstSentence, trackUrl } from "./ui";
 
 /** Loading and error states shared by the track pages. */
 export function WithTrack({ space, children }: { space: Space; children: (t: TrackBundle, reload: () => void) => React.ReactNode }) {
@@ -45,115 +46,120 @@ export function TrackOverview({ space }: { space: Space }) {
   return <WithTrack space={space}>{(t, reload) => <Overview space={space} t={t} reload={reload} />}</WithTrack>;
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "12:00 PM ET" out of a kickoff time as written ("Wednesday, 12/9, at 12:00 PM ET (part of …)"). */
+function kickoffTime(time?: string) {
+  if (!time) return "";
+  const m = time.match(/\b\d{1,2}(?::\d{2})?\s*(?:[AaPp]\.?[Mm]\.?)(?:\s*(?:[A-Z]{2,4}T?|ET|CT|PT|UTC|GMT))?/);
+  return m ? m[0] : time.length <= 24 ? time : "";
+}
+/** Link label: the page's own label when it is short, otherwise a generic one. */
+const label = (l: { label?: string }, fallback: string) => (l.label && l.label.length <= 32 ? l.label : fallback);
+
+/** Imported text as its first sentence, with an inline "More" that shows the whole text. */
+function Brief({ text, space }: { text?: string; space: string }) {
+  const [open, setOpen] = useState(false);
+  const [first, rest] = splitFirstSentence(text);
+  if (!first) return null;
+  if (open || !rest) return <Markdown text={text!.trim()} space={space} />;
+  return (
+    <div className="cat-brief">
+      <Markdown text={first} space={space} />{" "}
+      <button className="link-btn" onClick={() => setOpen(true)} aria-expanded={false}>More</button>
+    </div>
+  );
+}
+
+function ScenarioItem({ s, space }: { s: Scenario; space: string }) {
+  const [first, rest] = splitFirstSentence(s.description);
+  const steps = s.steps.filter((st) => st.action || st.precondition || st.successCriteria || st.bonus || st.testScripts);
+  const field = (name: string, v?: string) => v ? <div className="cat-field"><div className="cat-field-name">{name}</div><Markdown text={v} space={space} /></div> : null;
+  return (
+    <li>
+      <div className="cat-item-name">{s.name || "Unnamed scenario"}</div>
+      {first && <Markdown text={first} space={space} />}
+      {(rest || steps.length > 0 || s.roles.length > 0) && (
+        <details className="cat-disclosure">
+          <summary>Details</summary>
+          {rest && <Markdown text={rest} space={space} />}
+          {s.roles.length > 0 && <p>Roles: {s.roles.join(", ")}</p>}
+          {steps.length === 1 ? <div className="cat-step">{field("Action", steps[0].action)}{field("Precondition", steps[0].precondition)}{field("Success criteria", steps[0].successCriteria)}{field("Bonus", steps[0].bonus)}{field("Test scripts", steps[0].testScripts)}</div>
+            : steps.length > 1 && <ol className="cat-steps">{steps.map((st, i) => <li key={i} className="cat-step">{field("Action", st.action)}{field("Precondition", st.precondition)}{field("Success criteria", st.successCriteria)}{field("Bonus", st.bonus)}{field("Test scripts", st.testScripts)}</li>)}</ol>}
+        </details>
+      )}
+    </li>
+  );
+}
+
 function Overview({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const me = useStore((s) => s.me);
   const issues = useStore((s) => s.data[space.key]?.issues);
   const [editing, setEditing] = useState(false);
   const [signup, setSignup] = useState(false);
-  const [creating, setCreating] = useState<string>();
-  const today = localDay();
   const tr = t.track, k = tr.kickoff;
-  const win = t.checks.find((c) => c.id === "kickoff-in-window");
-  const decisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").sort((a, b) => a.rank - b.rank);
-  const mine = t.participants.filter((p) => p.author === me);
-  const createTask = async (c: Check) => {
-    if (!(await requireAccount())) return;
-    setCreating(c.id);
-    const issue = await createIssue(space.key, {
-      type: "task", summary: `Track page: ${c.label.toLowerCase()}`, labels: ["readiness"],
-      description: [`The readiness check **${c.label}** fails on the track page.`, `**Found:** ${c.detail}`, c.field ? `**Field:** ${c.field}` : "", `Checked ${today}. Fix it with "Edit track page" on the [track overview](${location.origin}${trackUrl(space.key)}); the check passes as soon as the page does.`].filter(Boolean).join("\n\n"),
-    });
-    setCreating(undefined);
-    if (issue) toast(`Created ${issue.key}`, "success", { label: "Open", run: () => setQuery("selectedIssue", issue.key, false) });
-  };
+  const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
+  const signedUp = t.roster.participants.length;
   const edit = async () => { if (await requireAccount()) setEditing(true); };
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
+  const roles = realRoles(tr), scenarios = realScenarios(tr);
+  const links: React.ReactNode[] = [
+    ...tr.specifications.filter((x) => x.url).map((x, i) => <ExtLink key={`s${i}`} href={x.url}>{label(x, i ? `Spec ${i + 1}` : "Spec")}</ExtLink>),
+    ...tr.zulip.filter((x) => x.url).map((x, i) => <ExtLink key={`z${i}`} href={x.url}>{i ? `Zulip ${i + 1}` : "Zulip"}</ExtLink>),
+    ...(k.date ? [<span key="k">Kickoff {fmtDay(k.date)}{kickoffTime(k.time) ? `, ${kickoffTime(k.time)}` : ""}{k.link && <> (<ExtLink href={k.link}>Join</ExtLink>)</>}</span>] : []),
+    ...(t.source?.url ? [<ExtLink key="c" href={t.source.url}>Confluence page</ExtLink>] : []),
+  ];
+  const leads = tr.leads.filter((l) => l.name || l.email);
   return (
-    <div className="page cat-track">
+    <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" title={space.name}
-        actions={<>
-          <button className="btn btn-primary" onClick={signUp}><Icon name="plus" /> Sign up to participate</button>
-          {t.forms.page && <button className="btn" onClick={edit} aria-pressed={editing}><Icon name="edit" /> Edit track page</button>}
-        </>}>
+        actions={t.forms.page && !editing ? <button className="link-btn cat-quiet-link" onClick={edit}>Edit track page</button> : undefined}>
         {tr.shortDescription && <p className="cat-lede">{tr.shortDescription}</p>}
+        {leads.length > 0 && (
+          <p className="cat-meta">Led by {leads.map((l, i) => (
+            <React.Fragment key={i}>{i > 0 && (i === leads.length - 1 ? " and " : ", ")}{l.email ? <a href={`mailto:${l.email}`}>{l.name || l.email}</a> : l.name}</React.Fragment>
+          ))}</p>
+        )}
+        {links.length > 0 && <p className="cat-meta cat-links-row">{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}{x}</React.Fragment>)}</p>}
       </TrackHead>
 
-      <section className="cat-keyfacts" aria-label="Kickoff and links">
-        <div className="cat-fact">
-          <div className="cat-fact-h">Kickoff call</div>
-          {k.date ? <div className="cat-fact-v">{fmtDay(k.date)}{k.time ? `, ${k.time}` : ""} <span className="muted small">({relDay(k.date, today)})</span></div> : <div className="cat-fact-v"><span className="oc oc-fail"><span className="oc-mark" aria-hidden>✕</span> No date</span></div>}
-          {win && win.severity !== "info" && <div className={`small ${win.ok ? "muted" : "oc oc-fail"}`}>{win.ok ? "In the kickoff window" : <><span className="oc-mark" aria-hidden>✕</span> {win.detail}</>}</div>}
-          {!k.date && k.asWritten && <div className="muted small">As written: “{k.asWritten}”</div>}
-          <div className="row wrap gap-sm cat-fact-links">
-            {k.link ? <a className="btn btn-sm btn-primary-subtle" href={k.link} target="_blank" rel="noreferrer">Join kickoff <Icon name="external" size={12} /></a> : <span className="muted small">No join link</span>}
-            {k.recording && <a className="btn btn-sm" href={k.recording} target="_blank" rel="noreferrer">Recording <Icon name="external" size={12} /></a>}
-            {k.slides && /^https?:/.test(k.slides) && <a className="btn btn-sm" href={k.slides} target="_blank" rel="noreferrer">Slides <Icon name="external" size={12} /></a>}
-          </div>
-        </div>
-        <div className="cat-fact">
-          <div className="cat-fact-h">Zulip</div>
-          {tr.zulip.length ? tr.zulip.map((z, i) => <div key={i} className="cat-fact-v small"><ExtLink href={z.url}>{z.label || z.url}</ExtLink></div>) : <div className="muted small">No Zulip stream given</div>}
-        </div>
-        <div className="cat-fact">
-          <div className="cat-fact-h">Specification</div>
-          {tr.specifications.length ? tr.specifications.slice(0, 3).map((s, i) => <div key={i} className="cat-fact-v small"><ExtLink href={s.url}>{s.label || s.url}</ExtLink></div>) : <div className="muted small">None given</div>}
-          {tr.specifications.length > 3 && <div className="muted small">and {tr.specifications.length - 3} more below</div>}
-        </div>
-        <div className="cat-fact">
-          <div className="cat-fact-h">Participation</div>
-          <div className="cat-fact-v"><Link to={trackUrl(space.key, "participants")}>{t.roster.participants.length} system{t.roster.participants.length === 1 ? "" : "s"}</Link> <span className="muted small">· {t.roster.independentCount} independent · {t.roster.organizations.length} org{t.roster.organizations.length === 1 ? "" : "s"}</span></div>
-          {mine.length > 0 && <div className="small">You signed up {mine.map((p) => p.system).join(", ")}</div>}
-        </div>
-      </section>
-
-      {editing && t.forms.page && (
+      {editing && t.forms.page ? (
         <section className="cat-edit" aria-label="Edit track page">
-          <h2 className="section-h">Edit track page</h2>
-          <p className="muted small">The track page is shared: anyone with an account can amend it. The original author stays on the page; every edit is recorded with who made it (History).</p>
+          <h2 className="cat-h2">Edit track page</h2>
+          <p className="muted">The track page is shared: anyone with an account can amend it. Every edit is recorded with who made it.</p>
           <FormFill questionnaire={t.forms.page} response={t.page} author={me} subject={`Group/${t.group.id}`} hideHeader allowDraft={!t.page}
             onSaved={(qr) => { if (qr.status !== "in-progress") { toast("Track page saved", "success"); setEditing(false); reload(); } }} onCancel={() => setEditing(false)} />
         </section>
-      )}
+      ) : (
+        <div className="cat-prose">
+          <div className="cat-signup">
+            <button className="btn btn-primary" onClick={signUp}>Sign up</button>
+            <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "system")} signed up` : "No systems signed up yet"}</Link>
+          </div>
+          {openDecisions > 0 && <p><Link to={`/issues?jql=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
 
-      <div className="overview-cols cat-cols">
-        <div className="overview-main">
-          {!editing && (t.page
-            ? <ResponseView response={t.page} questionnaire={t.forms.page} showHeader={false} headingLevel={2} className="cat-trackpage" />
-            : <div className="empty-state small"><p>This track has no track page yet.</p>{t.forms.page && <button className="btn" onClick={edit}>Write the track page</button>}</div>)}
-        </div>
-        <aside className="overview-side">
-          <h3 className="section-h">Leads</h3>
-          {tr.leads.length ? <div className="cat-leads">
-            {tr.leads.map((l, i) => (
-              <div key={i} className="cat-lead">
-                <div className="cat-lead-name">{l.name || "Unnamed lead"}</div>
-                {l.org && <div className="muted small">{l.org}</div>}
-                {l.email ? <a className="small" href={`mailto:${l.email}`}>{l.email}</a> : <div className="small oc oc-fail"><span className="oc-mark" aria-hidden>✕</span> no email</div>}
-              </div>
-            ))}
-          </div> : <p className="muted small">No lead named.</p>}
+          {!t.page && <p className="muted">This track has no track page yet.{t.forms.page && <> <button className="link-btn" onClick={edit}>Write the track page</button></>}</p>}
+          {tr.longDescription && <Markdown text={tr.longDescription} space={space.key} className="cat-body" />}
 
-          <ReadinessPanel checks={t.checks} onCreateTask={createTask} creating={creating} />
+          {roles.length > 0 && <>
+            <h2 className="cat-h2">Roles</h2>
+            <ul className="cat-items">{roles.map((r, i) => <li key={i}><div className="cat-item-name">{r.name}</div><Brief text={r.description} space={space.key} /></li>)}</ul>
+          </>}
 
-          <h3 className="section-h">Open decisions <span className="muted small">{decisions.length}</span></h3>
-          {decisions.length ? <ul className="cat-decisions">
-            {decisions.slice(0, 8).map((d) => <li key={d.id}><button className="link-btn" onClick={() => setQuery("selectedIssue", d.key, false)}><TypeIcon type="decision" /> <span className="muted small">{d.key}</span> {d.summary}</button></li>)}
-          </ul> : <p className="muted small">None open.</p>}
-          <Link className="small" to={trackUrl(space.key, "decisions")}>All decisions</Link>
+          {scenarios.length > 0 && <>
+            <h2 className="cat-h2">Scenarios</h2>
+            <ul className="cat-items">{scenarios.map((s, i) => <ScenarioItem key={i} s={s} space={space.key} />)}</ul>
+          </>}
+
+          {tr.prerequisites && <><h2 className="cat-h2">Prerequisites</h2><Markdown text={tr.prerequisites} space={space.key} /></>}
+          {tr.callForParticipants && <><h2 className="cat-h2">Call for participants</h2><Markdown text={tr.callForParticipants} space={space.key} /></>}
 
           {t.source && (
-            <>
-              <h3 className="section-h">Imported</h3>
-              <p className="muted small cat-source">
-                Copied {t.source.imported ? `on ${fmtDay(t.source.imported)}` : ""} from {t.source.url ? <ExtLink href={t.source.url}>{t.source.title || "the Confluence page"}</ExtLink> : t.source.title || "a source page"}
-                {t.source.pageId ? ` (page ${t.source.pageId})` : ""}{t.source.lastEditedBy ? `, last edited by ${t.source.lastEditedBy}` : ""}{t.source.lastEdited ? ` on ${fmtDay(t.source.lastEdited)}` : ""}.
-                {t.source.note ? ` ${t.source.note}` : ""} Edits here are not written back to Confluence.
-              </p>
-            </>
+            <p className="cat-footnote">
+              {t.source.url ? <ExtLink href={t.source.url}>Imported from Confluence</ExtLink> : "Imported from Confluence"}{t.source.imported ? ` on ${fmtDay(t.source.imported)}` : ""}.
+            </p>
           )}
-          {t.page && t.forms.page && <p className="small"><Link to={`/responses/${t.page.id}`}>Track page history and comments</Link></p>}
-        </aside>
-      </div>
+        </div>
+      )}
       {signup && <SignUpDialog t={t} onClose={() => setSignup(false)} onDone={() => { setSignup(false); reload(); }} />}
     </div>
   );
@@ -167,71 +173,42 @@ export function TrackParticipants({ space }: { space: Space }) {
 function Participants({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const me = useStore((s) => s.me);
   const [dialog, setDialog] = useState<{ response?: QuestionnaireResponse } | null>(null);
-  const r = t.roster;
-  const groupLabel = (id: string) => r.groups.find((g) => g.id === r.groupOf[id]);
+  const list = t.roster.participants;
   const withdraw = async (id: string) => {
-    if (!confirm("Withdraw this sign-up? Its results stay, but no longer count for this system.")) return;
+    if (!confirm("Withdraw this sign-up?")) return;
     const qr = t.participationQrs.find((x) => x.id === id);
     if (qr && (await attempt("Could not withdraw the sign-up", () => deleteResponse(qr).then(() => true)))) { toast("Sign-up withdrawn", "success"); reload(); }
   };
   const signUp = async () => { if (await requireAccount()) setDialog({}); };
-  const examples = r.participants.filter((p) => p.example).length;
   return (
-    <div className="page cat-track">
-      <TrackHead space={space} event={t.event} current="participants" actions={<button className="btn btn-primary" onClick={signUp}><Icon name="plus" /> Sign up a system</button>}>
-        <p className="muted">{r.participants.length} system{r.participants.length === 1 ? "" : "s"} · {r.organizations.length} organization{r.organizations.length === 1 ? "" : "s"} · <b>{r.independentCount} independent</b> (counted toward FMM 2){examples ? ` · ${examples} example${examples === 1 ? "" : "s"}` : ""}</p>
-      </TrackHead>
-      {r.participants.length === 0 ? <div className="empty-state"><h3>No one has signed up yet</h3><p className="muted">Each participating system fills in the track's participation form once.</p><button className="btn btn-primary" onClick={signUp}>Sign up a system</button></div> : (
-        <>
-          <h2 className="section-h">Systems × roles</h2>
-          <div className="table-scroll"><table className="issue-table cat-roster">
-            <thead><tr><th>System</th><th>Organization</th>{r.roles.map((role) => <th key={role} className="cat-role-h">{role}</th>)}<th>Scenarios</th><th>Independence</th><th>Signed up by</th><th><span className="sr-only">Actions</span></th></tr></thead>
-            <tbody>
-              {r.participants.map((p) => {
-                const g = groupLabel(p.id);
-                return (
-                  <tr key={p.id}>
-                    <td><Link to={`/responses/${p.id}`}><b>{p.system}</b></Link>{p.version ? <span className="muted small"> {p.version}</span> : null}{p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}</td>
-                    <td>{p.org}</td>
-                    {r.roles.map((role) => <td key={role} className="center">{r.plays[p.id]?.includes(role) ? <span className="oc oc-pass"><span className="oc-mark" aria-hidden>✓</span><span className="sr-only">plays {role}</span></span> : <span className="muted" aria-label="does not play">·</span>}</td>)}
-                    <td className="small">{p.scenarios.map((s) => s.label).join(", ") || <span className="muted">none chosen</span>}</td>
-                    <td className="small">{g ? (g.counts ? (g.members.length > 1 ? <>Counted once with {g.members.filter((m) => m !== p.id).map((m) => r.participants.find((x) => x.id === m)?.system).join(", ")}</> : "Independent") : <span className="oc oc-fail">Not counted</span>) : "—"}</td>
-                    <td className="small"><UserName id={p.author} /></td>
-                    <td className="nowrap">{p.author === me && <>
-                      <button className="link-btn small" onClick={() => setDialog({ response: t.participationQrs.find((x) => x.id === p.id) })}>Edit</button>{" · "}
-                      <button className="link-btn small" onClick={() => withdraw(p.id)}>Withdraw</button>
-                    </>}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table></div>
-
-          <div className="cat-two">
-            <section>
-              <h2 className="section-h">Independence groups <span className="muted small">{r.independentCount} counted</span></h2>
-              <ul className="ck-list">
-                {r.groups.map((g) => (
-                  <li key={g.id} className={`ck ${g.counts ? "ck-ok" : "ck-fail"}`}>
-                    <span className="ck-mark" aria-hidden>{g.counts ? "✓" : "✕"}</span>
-                    <div className="ck-body"><div>{g.label} <span className="muted small">· {g.members.length} system{g.members.length === 1 ? "" : "s"} · {g.counts ? "counts once" : "not counted"}</span></div>
-                      <div className="muted small">{g.members.map((m) => r.participants.find((x) => x.id === m)?.system).join(", ")}{g.note ? ` · ${g.note}` : ""}</div></div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-            <section>
-              <h2 className="section-h">Organizations <span className="muted small">{r.organizations.length} distinct</span></h2>
-              <ul className="cat-orgs">{r.organizations.map((o) => <li key={o.key}>{o.names[0]}{o.names.length > 1 ? <span className="muted small"> (also written {o.names.slice(1).join(", ")})</span> : null} <span className="muted small">· {o.participants.length} system{o.participants.length === 1 ? "" : "s"}</span></li>)}</ul>
-              {r.flags.length > 0 && <>
-                <h3 className="section-h">To check</h3>
-                <ul className="small">{r.flags.map((f, i) => <li key={i}>{r.participants.find((p) => p.id === f.participant)?.system}: {f.message}</li>)}</ul>
-              </>}
-            </section>
-          </div>
-        </>
-      )}
-      {t.forms.participation && <p className="muted small">Sign-ups are responses to <Link to={`/forms/${t.forms.participation.id}`}>{formTitle(t.forms.participation)}</Link> (QuestionnaireResponse, subject Group/{t.group.id}).</p>}
+    <div className="page cat-page-simple">
+      <TrackHead space={space} event={t.event} current="participants" title={space.name} />
+      <div className="cat-prose">
+        <div className="cat-signup">
+          <button className="btn btn-primary" onClick={signUp}>Sign up</button>
+          <span>{list.length ? `${plural(list.length, "system")} signed up` : "No systems signed up yet"}</span>
+        </div>
+        {list.length > 0 && (
+          <ul className="cat-items cat-participants">
+            {list.map((p) => (
+              <li key={p.id}>
+                <div className="cat-item-name">
+                  <Link to={`/responses/${p.id}`}>{p.system}</Link>{p.version ? <span className="muted"> {p.version}</span> : null}
+                  {p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}
+                </div>
+                <div className="cat-item-line">{[p.org, p.roles.map((r) => r.label).join(", ")].filter(Boolean).join(" · ")}</div>
+                {p.author === me && (
+                  <div className="cat-item-line">
+                    <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((x) => x.id === p.id) })}>Edit</button>
+                    <span aria-hidden> · </span>
+                    <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       {dialog && <SignUpDialog t={t} response={dialog.response} onClose={() => setDialog(null)} onDone={() => { setDialog(null); reload(); }} />}
     </div>
   );
