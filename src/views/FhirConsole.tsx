@@ -39,7 +39,7 @@ export function FhirConsole() {
   const [path, setPath] = useState(query.get("q") ?? EXAMPLES[1][1]);
   const [res, setRes] = useState<{ status: number; ms: number; body: any } | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (query.get("q")) run(query.get("q")!); }, []);
+  useEffect(() => { run(query.get("q") ?? path); }, []); // run the preselected example too, so the page never opens empty
   const run = async (p = path) => {
     setPath(p);
     setQuery("q", p);
