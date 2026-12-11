@@ -1151,3 +1151,9 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .form-grid .input, .form-grid select, .form-grid .select { width: 100%; max-width: 100%; }
 .form-grid .muted, .form-grid .small { overflow-wrap: anywhere; }
 @media (max-width: 800px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Images in Markdown (src/binary): fit the column; an upload in progress shows as a status. */
+.markdown img { height: auto; }
+.markdown .md-uploading { color: var(--text-subtle); font-style: italic; }
+.wiki-pane-source { position: relative; }
+.wiki-upload { position: absolute; right: 10px; bottom: 10px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
