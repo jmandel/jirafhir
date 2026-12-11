@@ -376,7 +376,7 @@ const SIA = "smart-imaging-2027-01-track";
   expect("member-role with an unknown role", (await req(B, "PUT", `Group/${SIA}`, { ...g2, member: [...base, role("boss")] })).status, 403);
   expect("another extension on a member", (await req(B, "PUT", `Group/${SIA}`, { ...g2, member: [...base, role("lead", `${NS}/StructureDefinition/anything`)] })).status, 403);
   expect("member-role on a non-Practitioner member", (await req(B, "PUT", `Group/${SIA}`, { ...g2, member: [...base, { ...role("lead"), entity: { reference: "Group/cat44" } }] })).status, 403);
-  expect("change a track's event (part-of-event)", (await req(B, "PUT", `Group/${SIA}`, { ...g2, extension: g2.extension.map((e: any) => (e.url === CAT_EXT_GROUP.partOfEvent ? { url: e.url, valueReference: { reference: "Group/cat44" } } : e)) })).status, 403);
+  expect("change a track's event (part-of-event)", (await req(B, "PUT", `Group/${SIA}`, { ...g2, extension: g2.extension.map((e: any) => (e.url === CAT_EXT_GROUP.partOfEvent ? { url: e.url, valueReference: { reference: "Group/cat44-pct" } } : e)) })).status, 403);
   expect("create a track Group", (await req(B, "POST", "Group", { ...g2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
   r = await req(A, "PUT", `Group/${SIA}`, { ...g2, member: base }, { "if-match": `W/"${g2.meta.versionId}"` });
   expect("remove the lead member again", r.status, 200, r.json);
