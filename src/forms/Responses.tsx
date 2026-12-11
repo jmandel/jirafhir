@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { formVersions, listResponses, validateResponse, type ValidationIssue } from "./api";
 import { formTitle, type Questionnaire, type QuestionnaireResponse } from "./model";
 import { ResponseView } from "./ResponseView";
-import { cellText, columnTitle, columnsFor, rowsFor, summarize, toCsv, type Column, type Row, type Summary } from "./summary";
+import { cellText, columnsFor, rowsFor, summarize, toCsv, type Column, type Row, type Summary } from "./summary";
 
 export interface FormResponsesProps {
   /** Any version of the form; responses to every version with the same url are shown. */

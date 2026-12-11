@@ -72,8 +72,6 @@ export interface Kind<T = any> {
 
 const registry = new Map<KindId, Kind>();
 export function registerKind<T>(k: Kind<T>) { registry.set(k.id, k as Kind); }
-export const kindById = (id: KindId) => registry.get(id);
-export const allKinds = () => [...registry.values()];
 
 /** The kind a resource belongs to, or a plain fallback so any resource can still be shown and linked. */
 export function kindFor(r: any): Kind {

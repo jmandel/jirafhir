@@ -4,7 +4,7 @@ import { fhirLog, searchAll } from "./fhir";
 import { PICKABLE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
-  canWrite, closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
+  closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
 } from "./store";
 import { Avatar, Icon, Label, Modal, Picker, Popover, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { Board } from "./views/Board";
@@ -135,9 +135,6 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const live = useStore((s) => s.live);
-  const writable = useStore(canWrite);
-  const userOptions = useUserOptions().filter((o) => o.value);
-  const signIn = `/auth/github?return=${encodeURIComponent(location.pathname + location.search)}`;
   return (
     <header className="topbar">
       <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Open navigation" aria-haspopup="dialog"><Icon name="menu" size={20} /></button>

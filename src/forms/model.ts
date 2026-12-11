@@ -74,7 +74,6 @@ export interface QuestionnaireResponse {
 
 // ---------- form-level helpers ----------
 export const canonicalOf = (q: Questionnaire) => (q.version ? `${q.url}|${q.version}` : q.url ?? "");
-export const splitCanonical = (c: string) => { const [url, version] = c.split("|"); return { url, version: version || undefined }; };
 export const formTitle = (q?: Questionnaire) => q?.title || q?.name || q?.id || "Untitled form";
 const ext = (r: any, url: string) => (r?.extension || []).find((e: any) => e.url === url);
 /** Space (Group id, e.g. "proj-sig") the form belongs to. */

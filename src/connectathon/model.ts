@@ -32,16 +32,10 @@ export const CAT_EXT_GROUP = {
 
 // ---------- Group kinds ----------
 export const spaceKindOf = (g: any): SpaceKind | undefined => g?.code?.coding?.find((c: any) => c.system === CS_SPACE_KIND)?.code;
-export const isEventGroup = (g: any) => spaceKindOf(g) === "event";
-export const isTrackGroup = (g: any) => spaceKindOf(g) === "track";
 /** Group id of the event a track Group belongs to. */
 export const eventOfTrack = (g: any) =>
   (g?.extension || []).find((e: any) => e.url === CAT_EXT_GROUP.partOfEvent)?.valueReference?.reference?.replace(/^Group\//, "") as string | undefined;
 export const spaceKindCode = (kind: SpaceKind) => ({ coding: [{ system: CS_SPACE_KIND, code: kind, display: kind === "event" ? "Connectathon event" : "Connectathon track" }] });
-/** Practitioner ids of a Group's members with a given role (lead). */
-export const membersWithRole = (g: any, role = "lead") =>
-  (g?.member || []).filter((m: any) => (m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole && e.valueCode === role))
-    .map((m: any) => m.entity?.reference?.replace(/^Practitioner\//, "")).filter(Boolean) as string[];
 export const leadMember = (practitionerId: string) => ({
   extension: [{ url: CAT_EXT_GROUP.memberRole, valueCode: "lead" }], entity: { reference: `Practitioner/${practitionerId}` },
 });

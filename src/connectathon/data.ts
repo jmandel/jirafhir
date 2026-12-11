@@ -24,9 +24,6 @@ export const eventSpaceOf = (spaces: Space[], track?: Space) => {
 /** An event's track spaces, by name. */
 export const tracksOfEvent = (spaces: Space[], event?: Space) =>
   event ? spaces.filter((s) => kindOfSpace(s) === "track" && eventOfTrack(s.raw) === event.id).sort((a, b) => a.name.localeCompare(b.name)) : [];
-export function useSpaceKind(key?: string) {
-  return useStore((s) => kindOfSpace(s.spaces.find((x) => x.key === key)));
-}
 
 // ---------- responses ----------
 const live = (qr: QuestionnaireResponse) => qr.status !== "entered-in-error" && qr.status !== "stopped";
