@@ -485,8 +485,6 @@ export function ResponsePage({ id }: { id: string }) {
     <div className="details">
       <div className="details-head">Details</div>
       <Field label="Form">{form ? <Link to={`/forms/${form.id}`} className="field-static">{formTitle(form)} · v{form.version}</Link> : <span className="field-static mono small">{qr.questionnaire}</span>}</Field>
-      <Field label="Author"><span className="field-static"><Avatar id={author} size={24} /> {responseAuthorName(qr)}</span></Field>
-      <Field label="Submitted"><span className="field-static">{qr.authored ? new Date(qr.authored).toLocaleString() : "—"}</span></Field>
       {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge column={request.column} /></> : requestOf(qr)}</span></Field>}
       {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge column={issue.column} resolution={issue.resolution} /></> : issueOf(qr)}</span></Field>}
     </div>

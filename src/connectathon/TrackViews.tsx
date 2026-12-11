@@ -49,6 +49,8 @@ export function TrackOverview({ space }: { space: Space }) {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** A summary that only repeats the title ("Oral Health Interoperability Alliance-") says nothing. */
+const sameText = (a: string, b: string) => { const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ""); return n(a) === n(b); };
 
 /** Text as its first sentence, with an inline "More" that shows the whole text. */
 function Brief({ text, space }: { text?: string; space: string }) {
@@ -102,7 +104,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   return (
     <div className="page w-prose cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
-        {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
+        {v?.summary && !sameText(v.summary, space.name) && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
         {(leads.length > 0 || links.length > 0) && (
           <dl className="cat-facts">
             {leads.length > 0 && <>
