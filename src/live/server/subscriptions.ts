@@ -124,7 +124,16 @@ export function subscriptions(d: Deps) {
     };
   }
   const stripWild = (fs: Filters): Filters => Object.fromEntries(Object.entries(fs).filter(([, v]) => !v.includes("*")));
-  const keep = (s: Sub, prev?: Sub) => { if (prev) { s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams; s.lastStream = prev.lastStream; s.failures = prev.failures; } subs.set(s.id, s); return s; };
+  /** Store a freshly parsed Subscription, carrying over what this process knows about the previous version. */
+  const keep = (s: Sub, prev?: Sub) => {
+    if (prev) {
+      s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams; s.lastStream = prev.lastStream;
+      // A status change (e.g. re-activated after a suspension) starts delivery afresh.
+      if (prev.status === s.status) { s.failures = prev.failures; s.retryAt = prev.retryAt; s.queue = prev.queue; }
+    }
+    subs.set(s.id, s);
+    return s;
+  };
 
   /** Load every Subscription this proxy manages (owner extension) at boot. */
   async function load() {

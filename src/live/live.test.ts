@@ -222,6 +222,16 @@ describe("rest-hook", () => {
     for (let i = 0; i < 100 && subs.get(w.body.id)?.status !== "error"; i++) await tick(20);
     expect(subs.get(w.body.id)?.status).toBe("error");
     failHook = false;
+    // Its owner re-activates it: another handshake, then deliveries again.
+    const stored = store.get(w.body.id);
+    const before = received.length;
+    const back = await subs.write("PUT", w.body.id, { ...stored, status: "requested" }, you);
+    expect(back.body.status).toBe("active");
+    expect(subs.get(w.body.id)?.failures).toBe(0);
+    bus.publish(change({ id: "t7", space: "SIG" }));
+    for (let i = 0; i < 50 && !received.slice(before).some((r) => readNotification(r.body).type === "event-notification"); i++) await tick(20);
+    expect(received.slice(before).map((r) => readNotification(r.body).type)).toEqual(["handshake", "event-notification"]);
+    await expect(subs.write("PUT", w.body.id, { ...stored, status: "requested" }, { practitioner: "u-other" })).rejects.toThrow(/owner/);
   });
 
   test("an endpoint that fails the handshake is refused, and http is only for loopback", async () => {
