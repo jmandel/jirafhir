@@ -29,6 +29,8 @@ export interface FormFillProps {
   onCancel?: () => void;
   /** Hide the title and description (when the page around the form shows them). */
   hideHeader?: boolean;
+  /** Offer "Save draft" (default true; anonymous responses can only be submitted). */
+  allowDraft?: boolean;
 }
 
 /** An id attribute for an instance key such as "sec#1/q2". */
@@ -40,7 +42,7 @@ interface Ctx {
 }
 const FillCtx = createContext<Ctx>(null as any);
 
-export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader }: FormFillProps) {
+export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader, allowDraft = true }: FormFillProps) {
   const fresh = () => (prefill ? prefillState(q, prefill) : initialState(q));
   const [state, setState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : fresh()));
   const [saved, setSaved] = useState<QuestionnaireResponse | undefined>(response);
@@ -144,7 +146,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
         {!retired && (
           <div className="ff-actions">
             <button type="submit" className="btn btn-primary" disabled={!!busy}>{busy === "submit" ? "Submitting…" : mode === "preview" ? "Check answers" : saved?.status === "completed" || saved?.status === "amended" ? "Save changes" : "Submit"}</button>
-            {mode === "fill" && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
+            {mode === "fill" && allowDraft && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
             {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
           </div>
         )}

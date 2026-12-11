@@ -37,7 +37,7 @@ export const fillUrl = (q: Questionnaire, opts: { request?: string; response?: s
   if (opts.response) u.set("response", opts.response);
   return `/forms/${q.id}/fill${u.size ? `?${u}` : ""}`;
 };
-const firstPara = (s?: string) => (s ?? "").split(/\n\s*\n/)[0].replace(/[*_`#>[\]]/g, "").trim();
+const firstPara = (s?: string) => (s ?? "").split(/\n\s*\n/)[0].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").trim();
 const isDone = (qr: QuestionnaireResponse) => qr.status === "completed" || qr.status === "amended";
 
 /** Issue keys for "Task/<id>" references (the issues responses became, requests). */
@@ -302,7 +302,7 @@ export function FormPage({ id }: { id: string }) {
       {mapping && <Field label="Creates issues"><span className="field-static">in {mapping.space ?? spaceKey ?? "this space"} · {becameIssues} so far</span></Field>}
       <Field label="Public link">
         <span className="field-static">{isPublic(q) ? <>
-          Anyone can answer <button className="link-btn small" onClick={() => { navigator.clipboard.writeText(`${location.origin}${fillUrl(q)}`); toast("Fill link copied", "success"); }}>Copy link</button>
+          Yes · <button className="link-btn small" onClick={() => { navigator.clipboard.writeText(`${location.origin}${fillUrl(q)}`); toast("Fill link copied", "success"); }}>Copy link</button>
         </> : <span className="muted">Account needed</span>}</span>
       </Field>
       <Field label="Changed"><span className="field-static">{fmtDate(q.date ?? q.meta?.lastUpdated)}</span></Field>
@@ -405,7 +405,7 @@ function FillPanel({ q, request, response, onSubmitted, inline = false }: { q: Q
           <Link to={`/responses/${result.qr.id}`}>See your response</Link>
         </div>
       )}
-      <FormFill key={`${draft?.id ?? "new"}-${me}`} questionnaire={q} response={draft ?? undefined} author={me || undefined} basedOn={request ? `Task/${request}` : undefined} onSaved={submitted} hideHeader />
+      <FormFill key={`${draft?.id ?? "new"}-${me}`} questionnaire={q} response={draft ?? undefined} author={me || undefined} basedOn={request ? `Task/${request}` : undefined} onSaved={submitted} hideHeader allowDraft={Boolean(me)} />
     </div>
   );
 }
