@@ -24,10 +24,11 @@ import { authorOf, canonicalOf, formTitle, isPublic, issueOf, ownerOf, requestOf
 import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
+import { SHARED_FORM_ROLES, formRoleOf } from "../connectathon/questionnaires";
 
 export const spaceFormsUrl = (key: string) => `/s/${key}/forms`;
 /** While a form or response page is open, the sidebar shows its space. */
-function usePageSpace(key: string | undefined) {
+export function usePageSpace(key: string | undefined) {
   useEffect(() => { setPageSpace(key); }, [key]);
   useEffect(() => () => setPageSpace(undefined), []);
 }
@@ -383,7 +384,7 @@ function FillPanel({ q, request, response, onSubmitted, inline = false }: { q: Q
     <div className="empty-state small fill-closed"><p>Choose an account to fill in “{formTitle(q)}”.</p><p className="muted small">This form is not public, so answers carry the name of the person who gave them.</p>
       <button className="btn btn-primary" onClick={() => requireAccount()}><Icon name="user" /> Choose account</button></div>
   );
-  if (response && authorOf(response) !== me) return <p className="ff-notice error" role="alert">Only the person who wrote this response can change it.</p>;
+  if (response && authorOf(response) !== me && !SHARED_FORM_ROLES.includes(formRoleOf(q)!)) return <p className="ff-notice error" role="alert">Only the person who wrote this response can change it.</p>;
   if (draft === undefined) return <Spinner />;
   const submitted = async (qr: QuestionnaireResponse) => {
     onSubmitted?.(qr);
@@ -470,6 +471,8 @@ export function ResponsePage({ id }: { id: string }) {
   const space = form ? spaces.find((s) => s.id === spaceOf(form)) : undefined;
   const author = authorOf(qr);
   const mine = Boolean(me && author === me);
+  // A connectathon shared page (event page, track page, report-out) may be amended by any account.
+  const shared = Boolean(me && form && SHARED_FORM_ROLES.includes(formRoleOf(form)!));
   const canDelete = mine || Boolean(me && form && ownerOf(form) === me);
   const issue = issueOf(qr) ? links.get(issueOf(qr)!) : undefined;
   const request = requestOf(qr) ? links.get(requestOf(qr)!) : undefined;
@@ -493,7 +496,7 @@ export function ResponsePage({ id }: { id: string }) {
   const side = <>
     <div className="row wrap gap-sm side-status">
       {responseLozenge(qr.status)}
-      {mine && form && (qr.status === "in-progress" || form.status === "active") && <Link to={fillUrl(form, { response: qr.id })} className="btn btn-sm">{qr.status === "in-progress" ? "Continue draft" : "Amend"}</Link>}
+      {(mine || shared) && form && (qr.status === "in-progress" || form.status === "active") && <Link to={fillUrl(form, { response: qr.id })} className="btn btn-sm">{qr.status === "in-progress" ? "Continue draft" : "Amend"}</Link>}
     </div>
     <div className="details">
       <div className="details-head">Details</div>

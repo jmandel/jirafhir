@@ -23,6 +23,8 @@ export const CAT_EXT = {
   formRole: `${NS}/StructureDefinition/connectathon-form`,
 };
 export type FormRole = "event-page" | "track-page" | "participation" | "result" | "report-out";
+/** Shared pages: one response per subject (the event or track Group), and any account may amend it (server.ts). */
+export const SHARED_FORM_ROLES: FormRole[] = ["event-page", "track-page", "report-out"];
 
 export const Q_ID = { eventPage: "connectathon-event-page", trackPage: "connectathon-track-page", reportOut: "connectathon-report-out" };
 export const Q_URL = {

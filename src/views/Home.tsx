@@ -6,10 +6,13 @@ import { spaceHome } from "./common";
 import { requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
+import { kindOfSpace, tracksOfEvent } from "../connectathon/data";
 
 /** Home: every space, then your work. */
 export function Home() {
-  const spaces = useStore((s) => s.spaces);
+  // Connectathon tracks are listed on their event's page, not here.
+  const all = useStore((s) => s.spaces);
+  const spaces = all.filter((p) => kindOfSpace(p) !== "track");
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
@@ -21,7 +24,7 @@ export function Home() {
       ]);
       setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: all.total } }));
     });
-  }, [spaces]);
+  }, [spaces.length]);
   return (
     <div className="page home-page">
       <div className="page-head"><h1>Your work</h1>
@@ -33,7 +36,7 @@ export function Home() {
           <Link key={p.id} to={spaceHome(p.key)} className="project-card">
             <div className="row gap-sm">
               <span className="proj-avatar lg" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
-              <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key} · lead <UserName id={p.lead} /></div></div>
+              <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key}{kindOfSpace(p) === "event" ? ` · connectathon · ${tracksOfEvent(all, p).length} track${tracksOfEvent(all, p).length === 1 ? "" : "s"}` : <> · lead <UserName id={p.lead} /></>}</div></div>
             </div>
             <Markdown className="pc-desc" text={p.description.split("\n\n")[0]} />
             <div className="pc-stats">

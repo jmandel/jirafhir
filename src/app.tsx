@@ -20,6 +20,10 @@ import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFormSearch } from "./forms/pages";
 import { formTitle } from "./forms/model";
+import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
+import { TRACK_PAGES, isTrackApp, trackUrl } from "./connectathon/ui";
+import { TrackDecisions, TrackParticipants } from "./connectathon/TrackViews";
+import { TrackReportOut, TrackResults } from "./connectathon/ResultsViews";
 
 // ---------- shell ----------
 function App() {
@@ -82,6 +86,10 @@ function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [spaceKey]);
 
+  // A track space's own pages: /s/<KEY>/participants, /results, /report-out, /decisions.
+  const appMatch = match("/s/:key/:app", path);
+  const trackApp = appMatch && isTrackApp(appMatch.app) ? appMatch : null;
+  const trackSpace = useStore((s) => (trackApp ? s.spaces.find((x) => x.key === trackApp.key && kindOfSpace(x) === "track") : undefined));
   const selected = query.get("selectedIssue");
   let page: React.ReactNode;
   if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
@@ -98,6 +106,8 @@ function App() {
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
+  else if (trackApp && trackSpace) page = trackApp.app === "participants" ? <TrackParticipants space={trackSpace} /> : trackApp.app === "results" ? <TrackResults space={trackSpace} />
+    : trackApp.app === "report-out" ? <TrackReportOut space={trackSpace} /> : <TrackDecisions space={trackSpace} />;
   else if (proj && view && SPACE_VIEWS.some((v) => v.id === view)) {
     page = view === "backlog" ? <Backlog spaceKey={proj.key} /> : view === "reports" ? <Reports spaceKey={proj.key} /> : view === "list" ? <SearchView spaceKey={proj.key} /> : <Board spaceKey={proj.key} />;
   } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
@@ -193,6 +203,10 @@ const SPACE_SECTIONS: SpaceSection[] = [
 function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: string; both?: boolean }) {
   const spaces = useStore((s) => s.spaces);
   const p = spaces.find((x) => x.key === spaceKey);
+  const kind = kindOfSpace(p);
+  // Connectathon: an event lists its tracks; a track shows its own pages and its event.
+  const event = kind === "event" ? p : kind === "track" ? eventSpaceOf(spaces, p) : undefined;
+  const tracks = tracksOfEvent(spaces, event);
   const item = (to: string, icon: string, label: string) => {
     const on = path === to;
     return <Link key={to} to={to} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}><Icon name={icon} /> {label}</Link>;
@@ -215,7 +229,14 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
             <span className="proj-avatar" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
             <div><div className="side-project-name">{p.name}</div><div className="muted small">Space · {p.key} · {p.members.length} member{p.members.length === 1 ? "" : "s"}</div></div>
           </div>
-          {item(spaceHome(p.key), "home", "Overview")}
+          {kind === "track" ? <>
+            {TRACK_PAGES.map((tp) => item(trackUrl(p.key, tp.id), tp.icon, tp.name))}
+            {event && <Link to={spaceHome(event.key)} className="side-item"><Icon name="right" /> {event.name}</Link>}
+          </> : item(spaceHome(p.key), "home", "Overview")}
+          {kind === "event" && <>
+            <div className="side-section">Tracks <span className="muted small">{tracks.length}</span></div>
+            <div className="side-tracks">{tracks.map((x) => item(spaceHome(x.key), "board", x.name))}</div>
+          </>}
           {SPACE_SECTIONS.map((sec) => (
             <React.Fragment key={sec.id}>
               <div className="side-section">{sec.label}</div>
@@ -230,7 +251,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
         </>
       ) : global}
       <div className="side-section">Spaces</div>
-      {spaces.map((x) => (
+      {spaces.filter((x) => kindOfSpace(x) !== "track").map((x) => (
         <Link key={x.id} to={spaceHome(x.key)} className={`side-item ${x.key === spaceKey ? "current" : ""}`}>
           <span className="proj-avatar sm" style={{ background: x.color }}>{x.key.slice(0, 2)}</span> {x.name}
         </Link>
@@ -494,7 +515,13 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
       { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
       { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
       { id: "console", group: "Actions", label: <><Icon name="fhir" /> FHIR console</>, run: () => navigate("/fhir-console") },
-      ...spaces.flatMap((p) => [
+      // Connectathon events and tracks: straight to their landing pages.
+      ...spaces.filter((p) => kindOfSpace(p)).map((p) => {
+        const ev = kindOfSpace(p) === "track" ? eventSpaceOf(spaces, p) : undefined;
+        return { id: `cat-${p.key} ${p.name} ${ev?.name ?? ""}`, group: kindOfSpace(p) === "event" ? "Events" : "Tracks", hint: p.key,
+          label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> <span className="ellipsis">{p.name}{ev ? <span className="muted"> · {ev.name}</span> : null}</span></>, run: () => navigate(spaceHome(p.key)) };
+      }).filter((x) => ql.length > 0 || x.group === "Events"),
+      ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },
         { id: `l-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(spaceUrl(p.key, "backlog")) },
         { id: `f-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Forms</>, run: () => navigate(spaceFormsUrl(p.key)) },
