@@ -1,12 +1,17 @@
-// The Markdown source editor (CodeMirror 6): line wrapping, undo history, Markdown highlighting
+// The Markdown source editor (CodeMirror 6) bound to the page's shared Yjs text (src/wiki/coedit.ts)
+// with y-codemirror.next: everyone's typing appears live, others' cursors and selections show
+// with their names, and undo only undoes your own changes. Line wrapping, Markdown highlighting
 // (headings stand out, so the page's sections are easy to see) and the usual keyboard handling.
 // Tab is left to move focus (Esc then Tab, or Tab directly), so keyboard users are never trapped.
 import React, { useEffect, useRef } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap } from "@codemirror/commands";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
+import * as Y from "yjs";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import type { Awareness } from "y-protocols/awareness";
 
 const theme = EditorView.theme({
   "&": { fontSize: "14px", border: "1px solid var(--border-input, #8590a2)", borderRadius: "4px", background: "var(--bg, #fff)", height: "100%" },
@@ -14,45 +19,36 @@ const theme = EditorView.theme({
   ".cm-scroller": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", lineHeight: "21px", overflow: "auto" },
   ".cm-content": { padding: "10px 0", caretColor: "var(--text, #172b4d)" },
   ".cm-line": { padding: "0 12px" },
+  // Others' cursors: always labelled with the name (colour is only a hint).
+  ".cm-ySelectionInfo": { opacity: 1, fontFamily: "system-ui, sans-serif", fontSize: "11px", top: "-1.35em", borderRadius: "3px", padding: "0 4px", whiteSpace: "nowrap" },
+  ".cm-ySelectionCaret": { borderLeftWidth: "2px" },
 });
 
-export function MarkdownSource({ value, onChange, label, onSave }: { value: string; onChange: (v: string) => void; label: string; onSave?: () => void }) {
+export function MarkdownSource({ ytext, awareness, label, onSave }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const view = useRef<EditorView | null>(null);
-  const change = useRef(onChange);
-  change.current = onChange;
   const save = useRef(onSave);
   save.current = onSave;
 
   useEffect(() => {
+    const undoManager = new Y.UndoManager(ytext);
     const v = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: value,
+        doc: ytext.toString(),
         extensions: [
-          history(),
-          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, ...defaultKeymap, ...historyKeymap]),
+          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, ...yUndoManagerKeymap, ...defaultKeymap]),
           markdown(),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
           placeholderExt("Write the page in Markdown. ## headings make sections."),
           EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
           theme,
-          EditorView.updateListener.of((u) => { if (u.docChanged) change.current(u.state.doc.toString()); }),
+          yCollab(ytext, awareness, { undoManager }),
         ],
       }),
     });
-    view.current = v;
-    return () => v.destroy();
-  }, []);
-
-  // Text replaced from outside (another person's draft was taken): load it, keeping the cursor in range.
-  useEffect(() => {
-    const v = view.current;
-    if (!v || v.state.doc.toString() === value) return;
-    const head = Math.min(v.state.selection.main.head, value.length);
-    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value }, selection: { anchor: head } });
-  }, [value]);
+    return () => { v.destroy(); undoManager.destroy(); };
+  }, [ytext, awareness]);
 
   return <div className="wiki-source" ref={host} />;
 }

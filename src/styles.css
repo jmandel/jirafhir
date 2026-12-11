@@ -1066,7 +1066,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .wiki-title-input { flex: 1 1 320px; min-width: 0; font-size: 20px; font-weight: 600; height: 40px; }
 .wiki-edit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wiki-edit-note { margin: 0 0 8px; }
-.wiki-conflict { margin: 0 0 8px; }
 .wiki-tabs { display: none; margin-bottom: 8px; }
 .wiki-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; height: calc(100vh - var(--topbar) - 210px); min-height: 360px; }
 .wiki-pane { min-height: 0; min-width: 0; }

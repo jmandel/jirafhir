@@ -39,6 +39,12 @@ export const EXT_PAGE = {
   draftOf: `${NS}/StructureDefinition/draft-of`,
   /** On a page made from a template: valueUri Composition/<id>/_history/<version> (a uri: HAPI strips versions from references). */
   fromTemplate: `${NS}/StructureDefinition/from-template`,
+  /**
+   * On a draft: valueString, the co-editing lineage this version was saved from (src/wiki/coedit.ts).
+   * Stamped by the proxy from the X-JiraFHIR-Doc-Lineage header of a PUT, removed from any other
+   * write, so editors can tell their own session's saves from outside changes they must merge.
+   */
+  lineage: `${NS}/StructureDefinition/co-edit-lineage`,
 };
 
 export type PageType = "wiki-page" | "wiki-template";

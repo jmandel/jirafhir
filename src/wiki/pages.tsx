@@ -1,10 +1,10 @@
 // Wiki screens: a space's pages (/s/<KEY>/pages and the sidebar tree), a page (/pages/<id>), the
 // editor (/pages/<id>/edit) and "New page". See src/wiki/model.ts for the model.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { Space } from "../model";
 import { Link, navigate, useLocation } from "../router";
 import { attempt, canWrite, requireAccount, toast, useStore } from "../store";
-import { Icon, Markdown, Modal, Spinner, fmtDate } from "../ui";
+import { Icon, Markdown, Modal, Spinner, fmtDate, timeAgo } from "../ui";
 import { DetailLayout } from "../views/kit/Detail";
 import { Activity } from "../views/kit/Activity";
 import { LinkedItems } from "../views/kit/Links";
@@ -16,7 +16,10 @@ import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource } from "./Editor";
 import { PAGE_KIND } from "./kinds";
 import { createPage, deletePage, editHref, fromTemplate, getPage, listPages, pageHref, pageTree } from "./api";
-import { getDraft, useDraft, type DraftStatus } from "./draft";
+import { getDraft } from "./draft";
+import { useCoSession, type CoSession } from "./coedit";
+import { useEditing, useHere } from "../live/presenceClient";
+import { PresenceAvatars } from "../views/kit/Presence";
 import { sectionsToMarkdown, stripHints, type Page, type PageType } from "./model";
 
 export const spacePagesUrl = (key: string) => `/s/${key}/pages`;
@@ -231,71 +234,90 @@ export function PageView({ id }: { id: string }) {
 }
 
 // ---------- /pages/<id>/edit ----------
-const STATUS_TEXT: Record<DraftStatus, string> = {
-  loading: "Loading…", clean: "", unsaved: "Unsaved", saving: "Saving…", saved: "Draft saved", conflict: "Someone else changed the draft", error: "Not saved",
-};
+/** The shared text and title, for the preview and the title field (re-read at most once a frame). */
+function useShared(s?: CoSession, generation?: number) {
+  const [v, setV] = useState({ title: "", markdown: "" });
+  useEffect(() => {
+    if (!s?.ydoc) return;
+    let frame = 0;
+    const read = () => { frame = 0; setV({ title: s.title, markdown: s.text.toString() }); };
+    const later = () => { if (!frame) frame = requestAnimationFrame(read); };
+    read();
+    s.text.observe(later); s.meta.observe(later);
+    return () => { cancelAnimationFrame(frame); s.text.unobserve(later); s.meta.unobserve(later); };
+  }, [s, generation]);
+  return v;
+}
 
 export function PageEditor({ id }: { id: string }) {
   const { query } = useLocation();
   const me = useStore((s) => s.me);
+  const myName = useStore((s) => s.users.get(s.me)?.name ?? s.me);
   const spaces = useStore((s) => s.spaces);
-  const names = useNames();
   const [page, setPage] = useState<Page | null>();
   const [tab, setTab] = useState<"write" | "preview">("write");
   const [busy, setBusy] = useState(false);
   useEffect(() => { getPage(id).then(setPage, () => setPage(null)); }, [id]);
   useEffect(() => { if (!me) requireAccount(); }, [me]);
-  const d = useDraft(me ? page ?? undefined : undefined);
-  const space = spaces.find((s) => s.id === page?.space);
+  const who = useMemo(() => (me ? { id: me, name: myName } : undefined), [me, myName]);
+  const { session: s, state } = useCoSession(page ? id : undefined, who);
+  const shared = useShared(state?.ready ? s : undefined, state?.generation);
+  const space = spaces.find((x) => x.id === page?.space);
   usePageSpace(space?.key);
+  useHere(page ? `Composition/${id}` : undefined, space?.key);
+  useEditing(page && me ? `Composition/${id}` : undefined, "page", true);
   if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
   if (!me) return <div className="empty-state"><h2>Choose an account to edit</h2><p className="muted">Edits are saved as a shared draft with your name on it.</p><button className="btn btn-primary" onClick={() => requireAccount()}>Choose account</button></div>;
-  if (!page || d.status === "loading") return <div className="center-fill"><Spinner /></div>;
+  if (!page || !s || !state?.ready) return <div className="center-fill"><Spinner /></div>;
   const back = query.get("return") ?? pageHref(page);
-  const close = async () => { await d.save(); navigate(back); };
+  const close = async () => { await s.leave(); navigate(back); };
   const publish = async () => {
     setBusy(true);
-    const p = await attempt("Could not publish", d.publish);
+    const p = await attempt("Could not publish", () => s.publish());
     setBusy(false);
-    if (p) { toast("Published", "success"); refreshPages(); navigate(back); }
+    if (p) { toast("Published", "success"); refreshPages(); await s.leave(); navigate(back); }
   };
   const discard = async () => {
     if (!confirm("Discard the draft? Everyone's unpublished changes to this page are lost.")) return;
-    if (await attempt("Could not discard the draft", () => d.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
+    if (await attempt("Could not discard the draft", () => s.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
   };
-  const status = d.status === "clean" && d.draft ? "Draft saved" : d.status === "error" ? `Not saved: ${d.error}` : STATUS_TEXT[d.status];
+  const editing = state.editors > 1 ? ` · ${state.editors} editing` : "";
+  const status = !state.online ? "Offline — your changes are kept on this device"
+    : state.error ? `Not saved: ${state.error}`
+    : state.saving || state.dirty ? `Saving…${editing}` : `Saved${editing}`;
   return (
     <div className="page wiki-edit">
       <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}<Link to={pageHref(page)}>{page.title}</Link> / <span>Edit</span></div>
       <div className="wiki-edit-head">
-        <input className="input wiki-title-input" value={d.text.title} onChange={(e) => d.setText({ title: e.target.value })} aria-label="Page title" />
+        <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
         <div className="wiki-edit-actions">
-          <span className={`small ${d.status === "error" || d.status === "conflict" ? "error-text" : "muted"}`} role="status">{status}</span>
+          <PresenceAvatars subject={`Composition/${page.id}`} />
+          <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
           <button className="btn" onClick={close}>Close</button>
-          <button className="btn btn-primary" onClick={publish} disabled={!d.changed || busy || d.status === "conflict"}>{busy ? "Publishing…" : "Publish"}</button>
+          <button className="btn btn-primary" onClick={publish} disabled={!state.changed || busy}>{busy ? "Publishing…" : "Publish"}</button>
         </div>
       </div>
-      {d.draft && (
-        <p className="muted small wiki-edit-note">
-          Draft by {names(d.draft.authors)}. Readers see the published page until someone publishes. <button className="link-btn" onClick={discard}>Discard draft</button>
+      {state.note && <p className="muted small wiki-edit-note" role="status">{state.note}</p>}
+      {state.restore && (
+        <p className="muted small wiki-edit-note" role="status">
+          Unsaved text from this device ({timeAgo(new Date(state.restore.at).toISOString())}). <button className="link-btn" onClick={() => s.resolveCopy(true)}>Restore it</button> · <button className="link-btn" onClick={() => s.resolveCopy(false)}>Dismiss</button>
         </p>
       )}
-      {d.status === "conflict" && (
-        <div className="ff-notice error wiki-conflict" role="alert">
-          {d.theirs ? `${names(d.theirs.authors.slice(-1))} saved the draft while you were typing.` : "The draft was published or discarded while you were typing."}{" "}
-          <button className="link-btn" onClick={() => d.resolve("theirs")}>Load their version</button> · <button className="link-btn" onClick={() => d.resolve("mine")}>Keep mine</button>
-        </div>
+      {state.changed && (
+        <p className="muted small wiki-edit-note">
+          Readers see the published page until someone publishes. <button className="link-btn" onClick={discard}>Discard draft</button>
+        </p>
       )}
       <div className="wiki-tabs" role="tablist" aria-label="Editor view">
         <button role="tab" aria-selected={tab === "write"} className={`tab ${tab === "write" ? "on" : ""}`} onClick={() => setTab("write")}>Write</button>
         <button role="tab" aria-selected={tab === "preview"} className={`tab ${tab === "preview" ? "on" : ""}`} onClick={() => setTab("preview")}>Preview</button>
       </div>
       <div className={`wiki-split show-${tab}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource value={d.text.markdown} onChange={(markdown) => d.setText({ markdown })} label={`${page.title}: Markdown`} onSave={() => d.save()} /></div>
-        <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(d.text.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} /></div>
+        <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(shared.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
       </div>
       <p className="muted small wiki-help">
-        <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Changes save as a shared draft; publishing makes them the page's next version.
+        <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
       </p>
     </div>
   );

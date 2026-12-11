@@ -6,6 +6,7 @@ export const FHIR_BASE = "/fhir";
 let actingAs = "";
 /** Without GitHub sign-in the server attributes writes to the user picked in the UI. */
 export const setActingAs = (id: string) => { actingAs = id; };
+export const actingAsId = () => actingAs;
 
 export interface LogEntry { id: number; method: string; url: string; status?: number; ms?: number; at: number; summary?: string; body?: any; response?: any }
 

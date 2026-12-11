@@ -23,7 +23,9 @@ import { subscriptions, outcome, type LivePrincipal } from "./subscriptions";
 import { streams } from "./stream";
 import { backstop, SILENT_TYPES, type Found } from "./backstop";
 import { computedEvents } from "./computed";
-import { presenceService, PresenceError, MAX_BYTES as PRESENCE_MAX_BYTES } from "./presence";
+import { presenceService, PresenceError } from "./presence";
+import { docService, DocError, type DocPrincipal } from "./docs";
+import { CS_DOC, DOC_MAX_BYTES } from "../doc";
 import { TOPICS, topicBasic, topicCode } from "../topics";
 
 export interface LiveDeps {
@@ -33,6 +35,8 @@ export interface LiveDeps {
   read: (path: string) => Promise<any>;
   deny: (status: number, message: string, code?: string) => Error;
   tokenActive: (tokenId: string) => Promise<boolean>;
+  /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
+  mayWriteDoc: (p: DocPrincipal, doc: string) => Promise<string | undefined>;
 }
 /** What server.ts's Principal carries that live events need. */
 export interface ProxyPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
@@ -45,6 +49,9 @@ export function liveEvents(d: LiveDeps) {
   const computed = computedEvents(bus);
   // Presence: $process-message in, `event: presence` out, with a replay buffer for late joiners.
   const presence = presenceService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts });
+  // Co-editing: doc messages in, `event: doc-update` out; sessions in memory (docs.ts).
+  const docs = docService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts, mayWrite: d.mayWriteDoc });
+  bus.listen((e) => { if (e.kind === "change" && e.facts.type === "Composition" && e.facts.action === "delete") docs.forget(`Composition/${e.facts.id}`); });
   const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []));
 
   const upstreamRead = async (path: string) => {
@@ -116,14 +123,17 @@ export function liveEvents(d: LiveDeps) {
       }
       return json({ resourceType: "Bundle", type: "searchset", total: TOPICS.length, entry: TOPICS.map((t) => ({ fullUrl: `${base}/Basic/topic-${t.code}`, resource: topicBasic(t, { version: "1.0.0", date: "2026-12-11" }) })) });
     }
-    // $process-message: presence messages (docs/live-events-design.md); never forwarded to HAPI.
+    // $process-message: presence and co-editing messages; never forwarded to HAPI.
     if (pathname === "$process-message") {
       if (req.method !== "POST") return refuse(405, "not-supported", "$process-message is POST (a FHIR message Bundle)");
-      if (Number(req.headers.get("content-length") ?? 0) > PRESENCE_MAX_BYTES) return refuse(413, "too-costly", `A presence message is at most ${PRESENCE_MAX_BYTES} bytes`);
+      if (Number(req.headers.get("content-length") ?? 0) > DOC_MAX_BYTES) return refuse(413, "too-costly", `A message is at most ${DOC_MAX_BYTES} bytes`);
+      const raw = await req.text();
+      let system: string | undefined;
+      try { system = JSON.parse(raw)?.entry?.[0]?.resource?.eventCoding?.system; } catch {}
       try {
-        return json(await presence.process(await req.text(), p));
+        return json(system === CS_DOC ? await docs.process(raw, p) : await presence.process(raw, p));
       } catch (e: any) {
-        if (e instanceof PresenceError) return refuse(e.status, e.code, e.message);
+        if (e instanceof PresenceError || e instanceof DocError) return refuse(e.status, e.code, e.message);
         console.error("live: $process-message failed:", e?.message);
         return refuse(500, "exception", "The message could not be checked, so it was not sent");
       }
@@ -183,6 +193,6 @@ export function liveEvents(d: LiveDeps) {
     console.log(`live: ${n} stored Subscription(s); topics ${TOPICS.map((t) => t.code).join(", ")}`);
   }
 
-  return { bus, subs, computed, presence, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
+  return { bus, subs, computed, presence, docs, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
 }
 export type Live = ReturnType<typeof liveEvents>;

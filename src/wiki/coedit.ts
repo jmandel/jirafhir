@@ -1,0 +1,495 @@
+// Real-time co-editing of a wiki page (docs/realtime-design.md, section 5): everyone with the
+// editor open edits one Yjs document holding the page's Markdown (Y.Text "markdown") and title
+// (Y.Map "meta"). The CRDT is never stored; the draft Composition is the record.
+//
+//  - Seed: a copy starts from the saved draft (or the published page when there is none), with a
+//    new random lineage. Joining (src/live/doc.ts, `join`) either starts the server's session with
+//    that copy, or answers with the session's state; a copy of another lineage starts over from it
+//    and merges its own unsent typing as text (3-way, src/wiki/merge.ts). After a server restart
+//    the first editor back re-seeds the session with its whole copy, so no typing is lost.
+//  - Transport: local Yjs updates are batched (BATCH_MS) and sent as `update` messages; cursors
+//    and names as `awareness`; everything comes back on the tab's stream (doc-update topic).
+//  - Saves (checkpoints): only the leader saves (the editor with the lowest session id;
+//    leaderOf), on a pause (IDLE_MS) and at least every MAX_MS while typing goes on, and when it
+//    leaves. The PUT carries If-Match on the base and the session's lineage; success is announced
+//    with a `checkpoint` message (base + hash), so every editor knows what is saved.
+//  - Outside changes (an agent's PATCH or PUT, a publish or discard by someone else) arrive as
+//    change events. The leader reads the draft: a version saved by this lineage is adopted as the
+//    base; anything else is merged 3-way (base -> theirs) into the live doc as one transaction,
+//    and its version becomes the base. A 409 on save does the same, then saves again.
+//  - Crash safety: unsaved text is kept in localStorage per draft and offered back when it is
+//    newer than the saved draft.
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import * as Y from "yjs";
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
+import { FHIR_BASE, FhirError, actingAsId, fhirRequest } from "../fhir";
+import { docBundle, docParams, fromBase64, hashText, readDoc, type DocCode, type DocMessage } from "../live/doc";
+import { docLive, onDocFrame, onDocReady, onNotice, watchDoc, watchObject } from "../live/client";
+import { presenceSession } from "../live/presenceClient";
+import { getPage } from "./api";
+import { discardDraft, fromText, getDraft, publishDraft, saveDraft, toText } from "./draft";
+import { EXT_PAGE, compositionToPage, draftComposition, draftIdOf, type Page } from "./model";
+import { checkpointDue, leaderOf, threeWay, type Edit } from "./merge";
+
+const BATCH_MS = 40;
+const TICK_MS = 250;
+const JOIN_WAIT_MS = 4_000;
+const LOCAL_KEY = (doc: string) => `jirafhir.unsaved.${doc}`;
+/** Cursor colours: muted, and always shown with the person's name. */
+const COLORS = ["#2f6fb3", "#2e8a5b", "#8a5cc4", "#b85c2e", "#9a7a1c", "#2b8a96", "#b04a7a"];
+
+// ---------- pure helpers (tested in merge.test.ts) ----------
+const seedClient = (lineage: string) => { let h = 7; for (const c of lineage) h = (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0; return (h % 0x3fffffff) + 1; };
+/** The Yjs state of a copy seeded from saved text (the same bytes for the same lineage and text). */
+export function seedDoc(title: string, text: string, lineage: string): Uint8Array {
+  const d = new Y.Doc();
+  d.clientID = seedClient(lineage);
+  d.getMap("meta").set("title", title);
+  d.getText("markdown").insert(0, text);
+  return Y.encodeStateAsUpdate(d);
+}
+/** Apply threeWay's edits to a Y.Text (call inside a transaction). */
+export function applyToText(t: Y.Text, edits: Edit[]) {
+  for (const e of edits) {
+    if (e.to > e.from) t.delete(e.from, e.to - e.from);
+    if (e.insert) t.insert(e.from, e.insert);
+  }
+}
+const randomId = () => { const a = new Uint8Array(12); crypto.getRandomValues(a); return "l" + [...a].map((b) => b.toString(16).padStart(2, "0")).join(""); };
+export const colorOf = (who: string) => COLORS[[...who].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+
+/** A saved version the session's text last matched: the draft, or the published page (no draft). */
+interface Base { ref: string; draft?: Page; page?: Page; title?: string; text?: string }
+const refOf = (p: Page) => `Composition/${p.id}/_history/${p.versionId}`;
+const lineageOf = (p?: Page) => p?.raw?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString as string | undefined;
+
+export interface CoState {
+  ready: boolean; online: boolean; saving: boolean; dirty: boolean; editors: number; leader: boolean;
+  /** The Y.Doc was replaced (a different lineage): editors bind again. */
+  generation: number;
+  /** A quiet note (the page was published meanwhile). */
+  note?: string;
+  error?: string;
+  /** Unsaved text from this device, newer than the saved draft. */
+  restore?: { at: number };
+  /** Whether there is anything to publish. */
+  changed: boolean;
+}
+
+export class CoSession {
+  readonly doc: string;
+  readonly session = presenceSession();
+  ydoc!: Y.Doc; text!: Y.Text; meta!: Y.Map<any>; awareness!: Awareness;
+  lineage = randomId();
+  page!: Page;
+  base!: Base;
+  baseHash = "";
+  state: CoState = { ready: false, online: false, saving: false, dirty: false, editors: 1, leader: true, generation: 0, changed: false };
+  /** Request counters (tests and the status line read them). */
+  readonly counts = { updates: 0, checkpoints: 0, merges: 0 };
+
+  private listeners = new Set<() => void>();
+  private offs: (() => void)[] = [];
+  private pending: Uint8Array[] = [];
+  private sending = false;
+  private flushTimer?: ReturnType<typeof setTimeout>;
+  private joined = false;
+  private joining?: Promise<void>;
+  private synced = { title: "", text: "" };
+  private stash: DocMessage[] = [];
+  private lastChange = 0;
+  private dirtySince = 0;
+  private savingP?: Promise<void>;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private tickTimer?: ReturnType<typeof setInterval>;
+  private localAt = 0;
+  private sendFailed = false;
+  private closed = false;
+  private publishing = false;
+  private copy?: { text: string; title: string; baseText: string; baseTitle: string; at: number };
+  private discarded = false;
+  private joinedOnce!: () => void;
+  private whenJoined = new Promise<void>((r) => { this.joinedOnce = r; });
+
+  constructor(readonly pageId: string, readonly me: { id: string; name: string }) {
+    this.doc = `Composition/${draftIdOf(pageId)}`;
+  }
+
+  // ---------- state for React ----------
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  snapshot = () => this.state;
+  private set(patch: Partial<CoState>) {
+    const next = { ...this.state, ...patch };
+    if (Object.keys(patch).every((k) => (next as any)[k] === (this.state as any)[k])) return;
+    this.state = next;
+    this.listeners.forEach((f) => f());
+  }
+  get title(): string { return (this.meta.get("title") as string) ?? ""; }
+  setTitle(v: string) { this.meta.set("title", v); }
+
+  // ---------- start and stop ----------
+  async start() {
+    const [page, draft] = await Promise.all([getPage(this.pageId), getDraft(this.pageId)]);
+    this.page = page;
+    const from = draft ?? page;
+    this.base = { ref: refOf(from), draft, page, title: from.title, text: toText(from) };
+    this.baseHash = hashText(from.title, this.base.text!);
+    this.makeDoc(seedDoc(from.title, this.base.text!, this.lineage));
+    this.synced = { title: from.title, text: this.base.text! };
+    this.offs.push(watchDoc(this.doc), watchObject(`Composition/${this.pageId}`));
+    this.offs.push(onDocFrame((f) => this.onFrame(f)));
+    this.offs.push(onDocReady(() => { this.joined = false; this.join(); }));
+    this.offs.push(onNotice((n) => {
+      const page = n.refs.some((r) => r === `Composition/${this.pageId}` || r.startsWith(`Composition/${this.pageId}/`));
+      const draft = n.refs.some((r) => r === this.doc || r.startsWith(`${this.doc}/`));
+      if (n.slot === "gap" || (!n.own && (page || (draft && this.state.leader)))) this.refreshSoon();
+    }));
+    const onHide = () => this.leave(true);
+    window.addEventListener("pagehide", onHide);
+    this.offs.push(() => window.removeEventListener("pagehide", onHide));
+    this.tickTimer = setInterval(() => this.tick(), TICK_MS);
+    this.readCopy(draft);
+    if (docLive()) this.join();
+    // Show the editor once joined, or after a while without a server (offline: typing is kept).
+    await Promise.race([this.whenJoined, new Promise((r) => setTimeout(r, JOIN_WAIT_MS))]);
+    this.set({ ready: true });
+  }
+
+  private makeDoc(state: Uint8Array) {
+    const old = this.awareness?.getLocalState();
+    this.awareness?.destroy();
+    this.ydoc?.destroy();
+    this.ydoc = new Y.Doc();
+    Y.applyUpdate(this.ydoc, state, "remote");
+    this.text = this.ydoc.getText("markdown");
+    this.meta = this.ydoc.getMap("meta");
+    this.awareness = new Awareness(this.ydoc);
+    this.awareness.setLocalState({ ...(old ?? {}), cursor: null, session: this.session, editor: true, user: { name: this.me.name, color: colorOf(this.me.id), colorLight: colorOf(this.me.id) + "33" } });
+    this.ydoc.on("update", (u: Uint8Array, origin: any) => {
+      this.lastChange = Date.now();
+      if (origin !== "remote") { this.pending.push(u); this.counts.updates++; this.scheduleFlush(); }
+      else if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
+    });
+    this.awareness.on("update", ({ added, updated, removed }: any, origin: any) => {
+      if (origin === "local" && [...added, ...updated, ...removed].includes(this.ydoc.clientID)) this.sendAwareness();
+      this.leaderCheck();
+    });
+    this.set({ generation: this.state.generation + 1 });
+  }
+
+  /** Leave the doc: the leader saves what is unsaved (keepalive on pagehide), then says it left. */
+  async leave(hidden = false) {
+    if (this.closed) return;
+    this.closed = true;
+    clearInterval(this.tickTimer);
+    clearTimeout(this.refreshTimer);
+    if (this.joined && this.state.leader && this.isDirty() && !this.discarded) {
+      if (hidden) this.keepaliveSave(); else await this.checkpoint().catch(() => {});
+    }
+    if (this.joined) {
+      const bytes = (() => { removeAwarenessStates(this.awareness, [this.ydoc.clientID], "leave"); return encodeAwarenessUpdate(this.awareness, [this.ydoc.clientID]); })();
+      this.post("awareness", { update: bytes }, hidden).catch(() => {});
+    }
+    this.offs.forEach((f) => f());
+    this.awareness.destroy();
+    this.ydoc.destroy();
+  }
+
+  // ---------- messages ----------
+  private async post(code: DocCode, x: { update?: Uint8Array; state?: Uint8Array; base?: string; hash?: string }, keepalive = false) {
+    const body = docBundle({ code, doc: this.doc, session: this.session, lineage: this.lineage, base: x.base ?? this.base.ref, update: x.update, state: x.state, hash: x.hash, source: "JiraFHIR browser tab" });
+    if (keepalive) {
+      await fetch(`${FHIR_BASE}/$process-message`, { method: "POST", keepalive: true, body: JSON.stringify(body), headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", "x-jirafhir-acting-as": actingAsId() } });
+      return { ok: true, status: 200, json: undefined as any };
+    }
+    return fhirRequest("POST", "$process-message", body, {}, true);
+  }
+
+  private join(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.joining) return this.joining;
+    const sent = this.pending.length;
+    this.joining = (async () => {
+      try {
+        const r = await this.post("join", { update: Y.encodeStateAsUpdate(this.ydoc), state: Y.encodeStateVector(this.ydoc) });
+        if (this.closed) return;
+        if (!r.ok) { this.sendFailed = true; if (r.status !== 429) this.set({ error: r.json?.issue?.[0]?.diagnostics }); return; }
+        const { get, all } = docParams(r.json);
+        const lineage = get("lineage")?.valueString as string;
+        const update = fromBase64(get("update")?.valueBase64Binary ?? "");
+        const base = get("base")?.valueString as string | undefined, hash = get("hash")?.valueString as string | undefined;
+        if (lineage === this.lineage) {
+          Y.applyUpdate(this.ydoc, update, "remote");
+          this.pending.splice(0, sent); // they were in the state just sent
+        } else this.rebase(lineage, update);
+        if (base && base !== this.base.ref) { this.base = { ref: base }; this.baseHash = hash ?? ""; }
+        for (const a of all("awareness")) applyAwarenessUpdate(this.awareness, fromBase64(a.valueBase64Binary), "remote");
+        this.joined = true; this.sendFailed = false;
+        this.joinedOnce();
+        this.set({ error: undefined });
+        this.sendAwareness();
+        for (const m of this.stash.splice(0)) if (m.lineage === this.lineage) this.apply(m);
+        if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
+        this.scheduleFlush();
+        this.refreshSoon(0); // the saved draft may have changed while no one was editing
+      } catch { this.sendFailed = true; }
+      finally { this.joining = undefined; this.tick(); }
+    })();
+    return this.joining;
+  }
+
+  /** Start over from the session's state (another lineage), merging this copy's unsent typing. */
+  private rebase(lineage: string, state: Uint8Array) {
+    const mine = { title: this.title, text: this.text.toString() }, synced = this.synced;
+    this.lineage = lineage;
+    this.pending = [];
+    this.makeDoc(state);
+    const now = { title: this.title, text: this.text.toString() };
+    this.synced = now;
+    const edits = threeWay(synced.text, now.text, mine.text);
+    if (edits.length || (mine.title !== synced.title && mine.title !== now.title)) {
+      this.ydoc.transact(() => { applyToText(this.text, edits); if (mine.title !== synced.title) this.meta.set("title", mine.title); }, "merge");
+      this.counts.merges++;
+    }
+  }
+
+  private scheduleFlush() {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => { this.flushTimer = undefined; this.flush(); }, BATCH_MS);
+  }
+  private async flush() {
+    if (!this.joined || this.sending || !this.pending.length || this.closed) return;
+    this.sending = true;
+    const n = this.pending.length;
+    try {
+      const r = await this.post("update", { update: Y.mergeUpdates(this.pending.slice(0, n)) });
+      if (r.ok) {
+        this.pending.splice(0, n); this.sendFailed = false;
+        if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
+      } else if (r.status === 409) { this.joined = false; this.join(); }
+      else { this.sendFailed = r.status !== 429; setTimeout(() => this.scheduleFlush(), r.status === 429 ? 300 : 1000); }
+    } catch { this.sendFailed = true; setTimeout(() => this.scheduleFlush(), 1500); }
+    finally { this.sending = false; }
+    if (this.pending.length) this.scheduleFlush();
+  }
+  private sendAwarenessTimer?: ReturnType<typeof setTimeout>;
+  private sendAwareness() {
+    if (!this.joined || this.sendAwarenessTimer) return;
+    this.sendAwarenessTimer = setTimeout(() => {
+      this.sendAwarenessTimer = undefined;
+      if (this.closed || !this.awareness.getLocalState()) return;
+      this.post("awareness", { update: encodeAwarenessUpdate(this.awareness, [this.ydoc.clientID]) }).then((r) => { if (r.status === 409) { this.joined = false; this.join(); } }, () => {});
+    }, 60);
+  }
+
+  private onFrame(f: any) {
+    const m = readDoc(f?.data);
+    if (!m || m.doc !== this.doc || m.session === this.session || this.closed) return;
+    if (m.lineage !== this.lineage || this.joining) { this.stash.push(m); if (this.stash.length > 200) this.stash.shift(); return; }
+    this.apply(m);
+  }
+  private apply(m: DocMessage) {
+    if (m.code === "update" && m.update) Y.applyUpdate(this.ydoc, m.update, "remote");
+    else if (m.code === "awareness" && m.update) applyAwarenessUpdate(this.awareness, m.update, "remote");
+    else if (m.code === "checkpoint" && m.base && m.base !== this.base.ref) { this.base = { ref: m.base }; this.baseHash = m.hash ?? ""; }
+  }
+
+  // ---------- leader, saves and outside changes ----------
+  private editorSessions(): string[] {
+    const out = new Set([this.session]);
+    for (const s of this.awareness.getStates().values()) if (s?.editor && typeof s.session === "string") out.add(s.session);
+    return [...out];
+  }
+  private leaderCheck() {
+    const sessions = this.editorSessions();
+    this.set({ leader: leaderOf(sessions) === this.session, editors: sessions.length });
+  }
+  private isDirty() { return hashText(this.title, this.text.toString()) !== this.baseHash; }
+
+  private tick() {
+    if (this.closed || !this.ydoc) return;
+    const now = Date.now();
+    const dirty = this.isDirty();
+    if (dirty && !this.dirtySince) this.dirtySince = now;
+    if (!dirty) this.dirtySince = 0;
+    this.leaderCheck();
+    this.set({ dirty, online: this.joined && docLive() && !this.sendFailed, changed: Boolean(this.base.draft || /-draft\//.test(this.base.ref)) || dirty });
+    if (this.state.leader && this.joined && !this.discarded && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince }, now)) this.checkpoint().catch(() => {});
+    this.writeCopy(dirty, now);
+  }
+
+  /** The base's text and resource (fetched when only its reference is known). */
+  private async ensureBase() {
+    if (this.base.text != null) return;
+    const ref = this.base.ref;
+    const r = await fhirRequest("GET", ref, undefined, {}, true);
+    if (!r.ok) throw new FhirError(r.status, r.json);
+    const p = compositionToPage(r.json);
+    if (this.base.ref !== ref) return;
+    this.base = p.draftOf ? { ref, draft: p, title: p.title, text: toText(p) } : { ref, page: p, title: p.title, text: toText(p) };
+  }
+
+  /** Save the doc as the draft (If-Match on the base); a conflict merges the newer draft first. */
+  checkpoint(): Promise<void> {
+    if (this.savingP) return this.savingP.then(() => (this.isDirty() ? this.checkpoint() : undefined));
+    this.savingP = (async () => {
+      this.set({ saving: true });
+      try {
+        for (let tries = 0; tries < 4; tries++) {
+          await this.ensureBase();
+          const title = this.title, text = this.text.toString(), hash = hashText(title, text);
+          if (hash === this.baseHash) return;
+          try {
+            const d = await saveDraft(this.page, fromText(this.page, title, text), this.base.draft, this.lineage);
+            this.counts.checkpoints++;
+            this.base = { ref: refOf(d), draft: d, title, text };
+            this.baseHash = hash;
+            this.dirtySince = 0;
+            this.set({ error: undefined });
+            if (!this.isDirty()) this.clearCopy();
+            this.post("checkpoint", { base: this.base.ref, hash }).catch(() => {});
+            return;
+          } catch (e) {
+            if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
+            this.set({ error: (e as Error).message });
+            throw e;
+          }
+        }
+      } finally { this.savingP = undefined; this.set({ saving: false }); }
+    })();
+    return this.savingP;
+  }
+
+  /** On pagehide: one PUT that outlives the page (keepalive bodies are limited to 64 kB). */
+  private keepaliveSave() {
+    const title = this.title, text = this.text.toString();
+    const body = draftComposition(this.page.raw, fromText(this.page, title, text), this.base.draft?.raw);
+    fetch(`${FHIR_BASE}/Composition/${draftIdOf(this.pageId)}`, {
+      method: "PUT", keepalive: true, body: JSON.stringify(body),
+      headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", "x-jirafhir-acting-as": actingAsId(), "x-jirafhir-doc-lineage": this.lineage, ...(this.base.draft?.versionId ? { "if-match": `W/"${this.base.draft.versionId}"` } : {}) },
+    }).catch(() => {});
+  }
+
+  private refreshSoon(ms = 300) {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => { if (this.state.leader || this.publishing) this.refresh().catch(() => {}); else this.notePublished().catch(() => {}); }, ms);
+  }
+
+  /** A non-leader only notes a publish; the leader merges outside changes. */
+  private async notePublished() {
+    const page = await getPage(this.pageId);
+    this.notePage(page);
+  }
+  private notePage(page: Page) {
+    const was = this.page;
+    this.page = page;
+    if (!this.publishing && Number(page.versionId) > Number(was.versionId) && page.publishedBy && page.publishedBy !== this.me.id) {
+      this.set({ note: "The page was published meanwhile. Your changes continue in a new draft." });
+    }
+  }
+
+  /** Read the saved draft (or page); adopt our own lineage's save, merge anyone else's. */
+  async refresh() {
+    if (this.closed) return;
+    const [draft, page] = await Promise.all([getDraft(this.pageId), getPage(this.pageId)]);
+    this.notePage(page);
+    const latest = draft ?? page;
+    const ref = refOf(latest);
+    if (ref === this.base.ref) return;
+    const latestText = toText(latest);
+    if (draft && lineageOf(draft) === this.lineage) {
+      this.base = { ref, draft, title: draft.title, text: latestText };
+      this.baseHash = hashText(draft.title, latestText);
+      return;
+    }
+    await this.ensureBase();
+    const base = this.base;
+    const edits = threeWay(base.text!, this.text.toString(), latestText);
+    const retitle = latest.title !== base.title;
+    if (edits.length || retitle) {
+      this.ydoc.transact(() => { applyToText(this.text, edits); if (retitle) this.meta.set("title", latest.title); }, "merge");
+      this.counts.merges++;
+    }
+    this.base = draft ? { ref, draft, title: draft.title, text: latestText } : { ref, page, title: page.title, text: latestText };
+    this.baseHash = hashText(latest.title, latestText);
+    this.post("checkpoint", { base: ref, hash: this.baseHash }).catch(() => {});
+  }
+
+  /** Save, then publish the draft. Returns the page's new version. */
+  async publish(): Promise<Page | undefined> {
+    this.publishing = true;
+    try {
+      for (let tries = 0; tries < 4; tries++) {
+        await this.checkpoint();
+        await this.ensureBase();
+        const draft = this.base.draft;
+        if (!draft) return undefined;
+        try {
+          const p = await publishDraft(this.page, draft);
+          this.page = p;
+          this.base = { ref: refOf(p), page: p, title: p.title, text: toText(p) };
+          this.baseHash = hashText(p.title, this.base.text!);
+          this.post("checkpoint", { base: this.base.ref, hash: this.baseHash }).catch(() => {});
+          this.clearCopy();
+          return p;
+        } catch (e) {
+          if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
+          throw e;
+        }
+      }
+    } finally { this.publishing = false; }
+  }
+
+  /** Discard the draft (everyone's unpublished changes) and leave; the others' leader merges it. */
+  async discard() {
+    this.discarded = true;
+    clearInterval(this.tickTimer);
+    await this.savingP?.catch(() => {});
+    const d = await getDraft(this.pageId);
+    if (d) await discardDraft(d);
+    this.clearCopy();
+    await this.leave();
+  }
+  fail(error: string) { this.set({ ready: true, error }); }
+
+  // ---------- this device's copy ----------
+  private readCopy(draft?: Page) {
+    try {
+      const c = JSON.parse(localStorage.getItem(LOCAL_KEY(this.doc)) ?? "null");
+      if (!c || typeof c.text !== "string") return;
+      const savedAt = Date.parse(draft?.lastUpdated ?? "") || 0;
+      if (c.at > savedAt && hashText(c.title, c.text) !== this.baseHash) { this.copy = c; this.set({ restore: { at: c.at } }); }
+      else localStorage.removeItem(LOCAL_KEY(this.doc));
+    } catch {}
+  }
+  private writeCopy(dirty: boolean, now: number) {
+    if (!dirty) { if (this.localAt) this.clearCopy(); return; }
+    if (now - this.localAt < 500 || this.lastChange < this.localAt) return;
+    this.localAt = now;
+    try { localStorage.setItem(LOCAL_KEY(this.doc), JSON.stringify({ text: this.text.toString(), title: this.title, baseText: this.base.text ?? this.synced.text, baseTitle: this.base.title ?? this.synced.title, at: now })); } catch {}
+  }
+  private clearCopy() { this.localAt = 0; try { if (!this.state.restore) localStorage.removeItem(LOCAL_KEY(this.doc)); } catch {} }
+  /** Bring back (merge) or drop the unsaved text kept on this device. */
+  resolveCopy(keep: boolean) {
+    const c = this.copy;
+    this.copy = undefined;
+    this.set({ restore: undefined });
+    try { localStorage.removeItem(LOCAL_KEY(this.doc)); } catch {}
+    if (!keep || !c) return;
+    const edits = threeWay(c.baseText, this.text.toString(), c.text);
+    this.ydoc.transact(() => { applyToText(this.text, edits); if (c.title !== c.baseTitle) this.meta.set("title", c.title); }, "merge");
+  }
+}
+
+/** The co-editing session for a page's editor (undefined until there is an account and a page). */
+export function useCoSession(pageId: string | undefined, me: { id: string; name: string } | undefined) {
+  const s = useMemo(() => (pageId && me?.id ? new CoSession(pageId, me) : undefined), [pageId, me?.id]);
+  useEffect(() => {
+    if (!s) return;
+    s.start().catch((e) => s.fail(e?.message ?? String(e)));
+    if (typeof window !== "undefined") (window as any).__coedit = s;
+    return () => { s.leave(); };
+  }, [s]);
+  const state = useSyncExternalStore(s?.subscribe ?? (() => () => {}), s?.snapshot ?? (() => undefined));
+  return { session: s, state };
+}
