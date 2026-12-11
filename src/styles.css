@@ -1134,12 +1134,11 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .wiki-tree { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 6px; }
 .wiki-tree.sub { margin: 6px 0 0 18px; }
 .wiki-index .wiki-prose { margin-top: 0; }
-.wiki-edit { max-width: 1600px; }
+.wiki-edit { }
 .wiki-edit-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0 6px; }
 .wiki-title-input { flex: 1 1 320px; min-width: 0; font-size: 20px; font-weight: 600; height: 40px; }
 .wiki-edit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wiki-edit-note { margin: 0 0 8px; }
-.wiki-tabs { display: none; margin-bottom: 8px; }
 .wiki-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; height: calc(100vh - var(--topbar) - 210px); min-height: 360px; }
 .wiki-pane { min-height: 0; min-width: 0; }
 .wiki-source { height: 100%; }
@@ -1149,13 +1148,14 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .wiki-help { margin-top: 10px; max-width: 100ch; }
 .error-text { color: var(--red); }
 .cat-details { margin-top: 28px; }
-@media (max-width: 900px) {
-  .wiki-tabs { display: flex; }
-  .wiki-split { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .wiki-split.show-write .wiki-pane-preview, .wiki-split.show-preview .wiki-pane-source { display: none; }
-  .wiki-source { height: 60vh; }
-  .wiki-pane-preview { min-height: 50vh; }
-}
+/* One pane at a time below two comfortable widths (decided in PageEditor from the editor's width):
+   the other pane moves off screen but stays laid out, so it keeps its scroll position and cursor. */
+.wiki-view-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
+.wiki-view-row .seg { flex-shrink: 0; }
+.wiki-split { position: relative; }
+.wiki-split.show-write, .wiki-split.show-preview { grid-template-columns: minmax(0, 1fr); max-width: 860px; }
+.wiki-split.show-write .wiki-pane-preview, .wiki-split.show-preview .wiki-pane-source { position: absolute; left: -10000px; top: 0; width: 100%; height: 100%; visibility: hidden; }
+@media (max-width: 800px) { .wiki-split { height: calc(100vh - var(--topbar) - 230px); min-height: 320px; } }
 
 .cat-details + .cat-footnote { margin-top: 16px !important; }
 

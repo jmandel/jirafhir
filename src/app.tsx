@@ -62,6 +62,8 @@ function App() {
   const proj = issuesView ?? reports ?? spaceForms ?? spacePages ?? spaceIssues ?? match("/s/:key/:app", path) ?? overview;
   // A form's fill page is what people are sent as a link: no sidebar, so it reads as a page of its own.
   const fillPage = match("/forms/:id/fill", path);
+  // The page editor gets the whole frame (no sidebar), so Write and Preview fit side by side.
+  const focused = Boolean(fillPage || match("/pages/:id/edit", path));
   const view: SpaceView | undefined = reports ? "reports" : (issuesView?.view as SpaceView | undefined);
   const spaceKey = proj?.key;
   // Old /p/<KEY>/… links and bare /s/<KEY> go to the matching page.
@@ -139,8 +141,8 @@ function App() {
     <div className="app">
       <TopBar onCreate={(k) => openCreate(k, sideKey)} createSignal={createMenu} onSearch={() => setPaletteOpen(true)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
-        {!fillPage && <Sidebar spaceKey={sideKey} path={path} />}
-        <main className="main">{page}{!fillPage && <SiteFooter />}</main>
+        {!focused && <Sidebar spaceKey={sideKey} path={path} />}
+        <main className="main">{page}{!focused && <SiteFooter />}</main>
       </div>
       {navOpen && <NavDrawer spaceKey={sideKey} path={path} onClose={() => setNavOpen(false)} />}
       {selected && <IssueModal issueKey={selected} />}
