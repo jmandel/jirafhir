@@ -4,11 +4,11 @@ import { setQuery } from "../router";
 import { attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate } from "../ui";
 import { CompleteSprint } from "./Board";
-import { ProjectHeader, epicColor, useProjectData } from "./common";
+import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, BulkBar, SelectBox, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, useSelection, withAccount, type MenuAction } from "./IssueActions";
 
-export function Backlog({ projectKey }: { projectKey: string }) {
-  const { project, data } = useProjectData(projectKey);
+export function Backlog({ spaceKey }: { spaceKey: string }) {
+  const { space, data } = useSpaceData(spaceKey);
   const writable = useStore(canWrite);
   const [text, setText] = useState("");
   const [epicFilter, setEpicFilter] = useState<string | null>(null);
@@ -36,7 +36,7 @@ export function Backlog({ projectKey }: { projectKey: string }) {
   ].map((s) => ({ ...s, issues: s.issues.sort((a, b) => a.rank - b.rank) }));
   const order = sections.flatMap((s) => (collapsed[s.id] ? [] : s.issues.map((i) => i.id)));
   const selection = useSelection(order);
-  if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
 
   const drop = (sectionId: string, list: Issue[]) => {
     const id = drag?.id ?? dragId.current;
@@ -96,7 +96,7 @@ export function Backlog({ projectKey }: { projectKey: string }) {
 
   return (
     <div className="page backlog-page">
-      <ProjectHeader project={project} crumb="Backlog" title="Backlog"
+      <SpaceHeader space={space} view="backlog" title="Backlog"
         actions={writable && <button className="btn" onClick={() => setEditing("new")}><Icon name="plus" /> Create sprint</button>} />
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search backlog" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search backlog" /></div>
@@ -179,7 +179,7 @@ export function Backlog({ projectKey }: { projectKey: string }) {
                       return out;
                     })()}
                     {!sec.issues.length && <div className="bl-empty muted">{sec.sprint ? "Plan a sprint by dragging issues here." : "Your backlog is empty."}</div>}
-                    {writable && <InlineCreate projectKey={projectKey} sprint={sec.sprint?.id} />}
+                    {writable && <InlineCreate spaceKey={spaceKey} sprint={sec.sprint?.id} />}
                   </div>
                 )}
               </section>
@@ -188,8 +188,8 @@ export function Backlog({ projectKey }: { projectKey: string }) {
         </div>
       </div>
       {writable && <BulkBar issues={selected} onClear={selection.clear} />}
-      {editing && <SprintEditor projectId={project.id} sprint={editing === "new" ? undefined : editing} count={data.sprints.length} onClose={() => setEditing(null)} />}
-      {completing && <CompleteSprint projectKey={projectKey} sprintId={completing} onClose={() => setCompleting(null)} />}
+      {editing && <SprintEditor spaceId={space.id} sprint={editing === "new" ? undefined : editing} count={data.sprints.length} onClose={() => setEditing(null)} />}
+      {completing && <CompleteSprint spaceKey={spaceKey} sprintId={completing} onClose={() => setCompleting(null)} />}
     </div>
   );
 }
@@ -227,7 +227,7 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd, sele
   );
 }
 
-function InlineCreate({ projectKey, sprint }: { projectKey: string; sprint?: string }) {
+function InlineCreate({ spaceKey, sprint }: { spaceKey: string; sprint?: string }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
@@ -241,7 +241,7 @@ function InlineCreate({ projectKey, sprint }: { projectKey: string; sprint?: str
           if (e.key === "Enter" && v.trim() && !busy) {
             // Clear only once the issue exists, so a failed write keeps the text.
             setBusy(true);
-            const created = await createIssue(projectKey, { summary: v.trim(), sprint, column: sprint ? "todo" : "backlog" });
+            const created = await createIssue(spaceKey, { summary: v.trim(), sprint, column: sprint ? "todo" : "backlog" });
             setBusy(false);
             if (created) setV("");
           }
@@ -251,7 +251,7 @@ function InlineCreate({ projectKey, sprint }: { projectKey: string; sprint?: str
   );
 }
 
-function SprintEditor({ projectId, sprint, count, onClose }: { projectId: string; sprint?: Sprint; count: number; onClose: () => void }) {
+function SprintEditor({ spaceId, sprint, count, onClose }: { spaceId: string; sprint?: Sprint; count: number; onClose: () => void }) {
   const starting = sprint?.state === "active" && !sprint.start;
   const today = localDay();
   const twoWeeks = localDay(new Date(Date.now() + 14 * 864e5));
@@ -267,7 +267,7 @@ function SprintEditor({ projectId, sprint, count, onClose }: { projectId: string
       <form onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
-        const saved = await attempt("Could not save the sprint", () => saveSprint({ ...(sprint ?? { id: "", project: projectId, state: "future" }), name, goal: goal || undefined, start: start || undefined, end: end || undefined } as Sprint));
+        const saved = await attempt("Could not save the sprint", () => saveSprint({ ...(sprint ?? { id: "", space: spaceId, state: "future" }), name, goal: goal || undefined, start: start || undefined, end: end || undefined } as Sprint));
         setBusy(false);
         if (saved) onClose();
       }}>

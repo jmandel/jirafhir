@@ -1,43 +1,50 @@
 import React from "react";
-import type { Project } from "../model";
+import type { Space } from "../model";
 import { Link } from "../router";
 import { useStore } from "../store";
 
-export function useProjectData(key: string) {
-  const project = useStore((s) => s.projects.find((p) => p.key === key));
+export function useSpaceData(key: string) {
+  const space = useStore((s) => s.spaces.find((p) => p.key === key));
   const data = useStore((s) => s.data[key]);
-  return { project, data };
+  return { space, data };
 }
 
-const VIEWS = [
-  { id: "board", name: "Board" },
-  { id: "backlog", name: "Backlog" },
-  { id: "issues", name: "Issues" },
-  { id: "reports", name: "Reports" },
+/** A space's Issues views and Reports, and the URL of each (`/s/<KEY>/issues/board`, `/s/<KEY>/reports`). */
+export type SpaceView = "board" | "backlog" | "list" | "reports";
+export const SPACE_VIEWS: { id: SpaceView; name: string; icon: string }[] = [
+  { id: "board", name: "Board", icon: "board" },
+  { id: "backlog", name: "Backlog", icon: "backlog" },
+  { id: "list", name: "List", icon: "list" },
+  { id: "reports", name: "Reports", icon: "chart" },
 ];
-/** Board / Backlog / Issues / Reports switcher, plus a jump to the same data as raw FHIR. */
-export function ProjectTabs({ project, current }: { project: Project; current: string }) {
+/** A space's landing page (its Overview). */
+export const spaceHome = (key: string) => `/s/${key}`;
+export const spaceUrl = (key: string, view: SpaceView = "board") => (view === "reports" ? `/s/${key}/reports` : `/s/${key}/issues/${view}`);
+
+/** Board / Backlog / List / Reports switcher, plus a jump to the same data as raw FHIR. */
+export function SpaceTabs({ space, current }: { space: Space; current: SpaceView }) {
   return (
-    <nav className="view-tabs" aria-label="Project views">
-      {VIEWS.map((v) => (
-        <Link key={v.id} to={`/p/${project.key}/${v.id}`} className={`view-tab ${current === v.id ? "on" : ""}`}>{v.name}</Link>
+    <nav className="view-tabs" aria-label="Issue views">
+      {SPACE_VIEWS.map((v) => (
+        <Link key={v.id} to={spaceUrl(space.key, v.id)} className={`view-tab ${current === v.id ? "on" : ""}`}>{v.name}</Link>
       ))}
-      <Link to={`/fhir-console?q=${encodeURIComponent(`Task?group-identifier=${project.key}&_sort=-_lastUpdated`)}`} className="view-tab fhir-tab" title="See this project's issues as FHIR Tasks">FHIR</Link>
+      <Link to={`/fhir-console?q=${encodeURIComponent(`Task?group-identifier=${space.key}&_sort=-_lastUpdated`)}`} className="view-tab fhir-tab" title="See this space's issues as FHIR Tasks">FHIR</Link>
     </nav>
   );
 }
 
-export function ProjectHeader({ project, crumb, title, actions, children }: { project: Project; crumb: string; title: React.ReactNode; actions?: React.ReactNode; children?: React.ReactNode }) {
+export function SpaceHeader({ space, view, title, actions, children }: { space: Space; view: SpaceView; title: React.ReactNode; actions?: React.ReactNode; children?: React.ReactNode }) {
+  const name = SPACE_VIEWS.find((v) => v.id === view)!.name;
   return (
     <div className="page-head">
-      <div className="crumbs"><Link to="/">Projects</Link> / <Link to={`/p/${project.key}/board`}>{project.name}</Link> / <span>{crumb}</span></div>
+      <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / {view !== "reports" && <>Issues / </>}<span>{name}</span></div>
       <div className="row">
         <h1>{title}</h1>
         <div className="grow" />
         {actions}
       </div>
       {children}
-      <ProjectTabs project={project} current={crumb.toLowerCase()} />
+      <SpaceTabs space={space} current={view} />
     </div>
   );
 }

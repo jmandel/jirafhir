@@ -46,13 +46,13 @@ async function comment(key: string, as: string, text: string) {
     sender: { reference: `Practitioner/${as}` }, sent: new Date().toISOString(), payload: [{ contentString: text }],
   });
 }
-async function newIssue(projectBasicId: string, projectKey: string, as: string, fields: Partial<Issue>) {
-  const b = await fhir("GET", `Basic/${projectBasicId}`, as);
+async function newIssue(groupId: string, spaceKey: string, as: string, fields: Partial<Issue>) {
+  const b = await fhir("GET", `Group/${groupId}`, as);
   const counter = (b.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   b.extension = b.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: counter });
-  await fhir("PUT", `Basic/${b.id}`, as, b, { "if-match": `W/"${b.meta.versionId}"` });
+  await fhir("PUT", `Group/${b.id}`, as, b, { "if-match": `W/"${b.meta.versionId}"` });
   const now = new Date().toISOString();
-  const issue = { id: "", key: `${projectKey}-${counter}`, project: projectKey, summary: "", description: "", type: "task", column: "todo", priority: "urgent", labels: [], links: [], rank: counter, created: now, updated: now, reporter: as, modifiedBy: as, ...fields } as Issue;
+  const issue = { id: "", key: `${spaceKey}-${counter}`, space: spaceKey, summary: "", description: "", type: "task", column: "todo", priority: "urgent", labels: [], links: [], rank: counter, created: now, updated: now, reporter: as, modifiedBy: as, ...fields } as Issue;
   const t = issueToTask(issue);
   delete t.id;
   return taskToIssue(await fhir("POST", "Task", as, t, { "if-none-exist": `identifier=${encodeURIComponent(SYS_ISSUE_KEY + "|" + issue.key)}` }));
@@ -64,7 +64,7 @@ if (already.total > 0) { console.log("enrichment already applied (joshbot has co
 // ---------- SIG ----------
 const COL: Record<string, ColumnId> = { "To Do": "todo", "In Progress": "inprogress", "In Review": "review", Done: "done" };
 const fu = JSON.parse(readFileSync(DATA + "sig-followups.json", "utf8"));
-const sigSprints = (await all(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Basic/proj-sig`)).map(basicToSprint);
+const sigSprints = (await all(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Group/proj-sig`)).map(basicToSprint);
 const active = sigSprints.find((s) => s.state === "active")!;
 
 for (const th of fu.threads) {
@@ -123,7 +123,7 @@ for (const t of await all(`Task?group-identifier=SIG&sprint=Basic/${active.id}&p
 // ---------- IGP / SUSHI triage ----------
 for (const key of ["IGP", "SUSHI"]) {
   const projId = `proj-${key.toLowerCase()}`;
-  const sprints = (await all(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Basic/${projId}`)).map(basicToSprint);
+  const sprints = (await all(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Group/${projId}`)).map(basicToSprint);
   const act = sprints.find((s) => s.state === "active")!;
   const fut = sprints.find((s) => s.state === "future")!;
   const prev = sprints.find((s) => s.state === "closed")!;

@@ -12,8 +12,6 @@ const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
 
-// Resource types the app may write; everything else is read-only through the proxy.
-const WRITABLE = new Set(["Task", "Communication", "Basic"]);
 
 interface Session { login: string; practitioner: string; name: string; avatar?: string }
 
@@ -84,15 +82,17 @@ async function upstream(method: string, path: string, body?: any) {
 // ---------- writes ----------
 // Every write is checked against a few explicit rules, stamped with the acting user, and
 // sent to the FHIR server as one transaction that also records a Provenance per change.
-//  - Only Task, Communication and Basic can be written, one resource at a time by id:
-//    POST Type, PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same
-//    rules apply to each entry of a transaction Bundle.
+//  - Only the types in RULES can be written, one resource at a time by id: POST Type,
+//    PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same rules apply to
+//    each entry of a transaction Bundle.
 //  - Tasks: anyone may create, edit and delete them.
-//  - Communications (comments): only the sender may edit or delete one, except that
-//    deleting an issue deletes its comments in the same transaction.
-//  - Basic: sprints are open to everyone; saved filters only to their author; projects
-//    are read-only apart from bumping the issue counter by one.
+//  - Communications (comments, on any resource): only the sender may edit or delete one,
+//    except that deleting the resource a comment is on deletes it in the same transaction.
+//  - Basic: sprints are open to everyone; saved filters only to their author.
+//  - Group (spaces): no creates or deletes. An update may either bump the issue counter by
+//    one, or add and remove members (open to everyone for now); nothing else may change.
 //  - Provenance is written only by this proxy, with the acting user as the agent.
+// A new kind (forms, responses...) adds its resource type and rule to RULES.
 interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
 
@@ -114,48 +114,44 @@ async function current(w: Write) {
   return r.ok ? r.json() : undefined;
 }
 
-/** A project Basic minus its issue counter, with keys sorted, so two versions can be compared. */
-function withoutCounter(b: any): string {
-  const { meta: _m, text: _t, id: _i, ...rest } = b;
+/** A space Group minus its issue counter and members, with keys sorted, so two versions can be compared. */
+function groupSettings(g: any): string {
+  const { meta: _m, text: _t, id: _i, member: _mem, quantity: _q, ...rest } = g;
   rest.extension = (rest.extension || []).filter((e: any) => e.url !== EXT.issueCounter);
   const sort = (v: any): any => (Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
   return JSON.stringify(sort(rest));
 }
-const counterOf = (b: any) => b?.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
+const counterOf = (g: any) => g?.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
+const membersOf = (g: any) => JSON.stringify((g?.member || []).map((m: any) => m.entity?.reference ?? "").sort());
 
-/** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
-function check(w: Write, who: string, all: Write[]) {
-  if (!WRITABLE.has(w.type)) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${[...WRITABLE].join(", ")})`);
-  if (w.method !== "DELETE") {
-    if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
-    if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
-  }
-  const r = w.resource, cur = w.current;
-  // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
-  const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
-  if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
-  if (w.type === "Task") {
+type Rule = (w: Write, who: string, all: Write[]) => void;
+/** The write rule for each writable resource type (see the list above). */
+const RULES: Record<string, Rule> = {
+  Task(w, who) {
+    const r = w.resource;
     if (r) {
       r.extension = (r.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
       r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
     }
-  } else if (w.type === "Communication") {
+  },
+  Communication(w, who, all) {
+    const r = w.resource, cur = w.current;
     const sender = refId(cur?.sender?.reference, "Practitioner");
     if (cur && sender !== who) {
-      const task = refId(cur.partOf?.[0]?.reference, "Task");
-      const issueDeleted = w.method === "DELETE" && task && all.some((x) => x.method === "DELETE" && x.type === "Task" && x.id === task);
-      if (!issueDeleted) throw new Denied(403, `Only the author of a comment can ${w.method === "DELETE" ? "delete" : "edit"} it (Communication/${w.id} was sent by ${sender ?? "nobody"})`);
+      // Deleting a resource takes its comments with it, whoever wrote them.
+      const about = cur.partOf?.[0]?.reference as string | undefined;
+      const targetDeleted = w.method === "DELETE" && about && all.some((x) => x.method === "DELETE" && `${x.type}/${x.id}` === about);
+      if (!targetDeleted) throw new Denied(403, `Only the author of a comment can ${w.method === "DELETE" ? "delete" : "edit"} it (Communication/${w.id} was sent by ${sender ?? "nobody"})`);
     }
     if (r) r.sender = { reference: `Practitioner/${who}` };
     // New comments get the server's clock, so they can't be backdated; edits keep the original time.
     if (r && w.method === "POST") r.sent = new Date().toISOString();
     if (r && w.method === "PUT" && cur?.sent) r.sent = cur.sent;
-  } else if (w.type === "Basic") {
+  },
+  Basic(w, who) {
+    const r = w.resource, cur = w.current;
     const kinds = new Set([kindOf(r), kindOf(cur)].filter(Boolean));
-    if (kinds.has("project")) {
-      const ok = w.method === "PUT" && cur && kindOf(r) === "project" && withoutCounter(r) === withoutCounter(cur) && counterOf(r) === counterOf(cur) + 1;
-      if (!ok) throw new Denied(403, "Projects are read-only, apart from bumping the issue counter by one");
-    } else if (kinds.has("filter")) {
+    if (kinds.has("filter")) {
       if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
       const author = refId(cur?.author?.reference, "Practitioner");
       if (cur && author !== who) throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
@@ -163,7 +159,30 @@ function check(w: Write, who: string, all: Write[]) {
     } else if (!(kinds.size === 1 && kinds.has("sprint"))) {
       throw new Denied(403, `Basic resources must be a sprint or a saved filter (code ${CS_KIND}|sprint or |filter)`);
     }
+  },
+  Group(w) {
+    const r = w.resource, cur = w.current;
+    const same = w.method === "PUT" && cur && r.type === cur.type && groupSettings(r) === groupSettings(cur);
+    const bump = same && counterOf(r) === counterOf(cur) + 1 && membersOf(r) === membersOf(cur);
+    const members = same && counterOf(r) === counterOf(cur);
+    if (!bump && !members) throw new Denied(403, "Spaces are read-only, apart from bumping the issue counter by one or changing the members");
+    if ((r.member || []).some((m: any) => !/^Practitioner\/[^/]+$/.test(m.entity?.reference ?? "") || Object.keys(m).some((k) => k !== "entity"))) throw new Denied(403, "A space's members are Practitioner references, nothing else");
+  },
+};
+
+/** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
+function check(w: Write, who: string, all: Write[]) {
+  const rule = RULES[w.type];
+  if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
+  if (w.method !== "DELETE") {
+    if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
+    if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
   }
+  const cur = w.current;
+  // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
+  const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
+  if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  rule(w, who, all);
 }
 
 function provenance(target: string, activity: "CREATE" | "UPDATE", who: string) {

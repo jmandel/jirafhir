@@ -1,6 +1,6 @@
 // GitHub-flavoured Markdown with tracker-aware references:
 //   SIG-23          -> link to that issue (opens the issue dialog), struck through when Done
-//   #123            -> in GitHub-imported projects, the same-numbered issue (or GitHub if not imported)
+//   #123            -> in GitHub-imported spaces, the same-numbered issue (or GitHub if not imported)
 //   @login          -> a known person
 //   github.com/<repo>/issues/123 links -> the imported issue when we have it
 import React, { useEffect, useMemo, useRef } from "react";
@@ -17,7 +17,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-interface RefContext { keys: Set<string>; users: Map<string, string>; project?: string; ghIssues?: string }
+interface RefContext { keys: Set<string>; users: Map<string, string>; space?: string; ghIssues?: string }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -37,8 +37,8 @@ function makeMarked(ctx: RefContext) {
         tokenizer(src: string) {
           const key = /^([A-Z][A-Z0-9]+)-(\d+)\b/.exec(src);
           if (key && ctx.keys.has(key[1])) return { type: "issueRef", raw: key[0], key: key[0], label: key[0] };
-          const num = ctx.ghIssues && ctx.project ? /^#(\d+)\b/.exec(src) : null;
-          if (num) return { type: "issueRef", raw: num[0], key: `${ctx.project}-${num[1]}`, label: num[0], gh: `${ctx.ghIssues}/${num[1]}` };
+          const num = ctx.ghIssues && ctx.space ? /^#(\d+)\b/.exec(src) : null;
+          if (num) return { type: "issueRef", raw: num[0], key: `${ctx.space}-${num[1]}`, label: num[0], gh: `${ctx.ghIssues}/${num[1]}` };
           return undefined;
         },
         renderer(t: any) {
@@ -69,9 +69,9 @@ function makeMarked(ctx: RefContext) {
   return m;
 }
 
-/** Everything the renderer needs to resolve references, rebuilt only when users or projects change. */
-function useRefContext(project?: string): RefContext {
-  const projects = useStore((s) => s.projects);
+/** Everything the renderer needs to resolve references, rebuilt only when users or spaces change. */
+function useRefContext(space?: string): RefContext {
+  const spaces = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   return useMemo(() => {
     const byHandle = new Map<string, string>();
@@ -79,14 +79,14 @@ function useRefContext(project?: string): RefContext {
       if (u.login) byHandle.set(u.login.toLowerCase(), u.id);
       if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id); // e.g. @joshbot
     }
-    const p = projects.find((x) => x.key === project);
+    const p = spaces.find((x) => x.key === space);
     const gh = p?.source?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues/)?.[0];
-    return { keys: new Set(projects.map((x) => x.key)), users: byHandle, project, ghIssues: gh };
-  }, [projects, users, project]);
+    return { keys: new Set(spaces.map((x) => x.key)), users: byHandle, space, ghIssues: gh };
+  }, [spaces, users, space]);
 }
 
-export function Markdown({ text, className = "", project }: { text: string; className?: string; project?: string }) {
-  const ctx = useRefContext(project);
+export function Markdown({ text, className = "", space }: { text: string; className?: string; space?: string }) {
+  const ctx = useRefContext(space);
   const data = useStore((s) => s.data);
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target"] }), [text, ctx]);
@@ -95,11 +95,11 @@ export function Markdown({ text, className = "", project }: { text: string; clas
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const projects = getState().projects;
+    const spaces = getState().spaces;
     for (const a of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       // Full GitHub issue URLs for issues we imported become internal references.
       const m = a.href.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/issues)\/(\d+)(?:[#?].*)?$/);
-      const p = m && projects.find((x) => x.source === m[1]);
+      const p = m && spaces.find((x) => x.source === m[1]);
       if (p && !a.classList.contains("issue-ref") && findIssueByKey(`${p.key}-${m![2]}`)) {
         a.classList.add("issue-ref");
         a.dataset.key = `${p.key}-${m![2]}`;

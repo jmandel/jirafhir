@@ -2,7 +2,7 @@
 // app needs still works, everything else is refused, and each write leaves a Provenance.
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir
-import { CS_KIND, EXT, SYS_ISSUE_KEY } from "../src/model";
+import { CS_KIND, EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -35,16 +35,16 @@ const provFor = async (ref: string) => (await req(null, "GET", `Provenance?targe
 
 // ---- what the app does ----
 console.log("# App writes still work");
-const proj = (await req(null, "GET", "Basic/proj-sig")).json;
+const proj = (await req(null, "GET", "Group/proj-sig")).json;
 const n = (proj.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
 const bumped = { ...proj, extension: proj.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n }) };
 const task = {
   resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test issue",
-  identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${n}` }], groupIdentifier: { system: `${EXT.sprint.replace("/StructureDefinition/sprint", "")}/sid/project-key`, value: "SIG" },
+  identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${n}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" },
   extension: [{ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${B}` } }],
 };
 let r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Basic/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
+  { resource: bumped, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
   { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${SYS_ISSUE_KEY}|SIG-${n}` } },
 ]), { prefer: "return=representation" });
 expect("create issue: counter bump + Task POST in one transaction", r.status, 200, r.json);
@@ -55,7 +55,7 @@ let prov = await provFor(`Task/${t1.id}`);
 assert("Provenance for the create", prov.length === 1 && prov[0].target[0].reference === `Task/${t1.id}/_history/1` && prov[0].agent[0].who.reference === `Practitioner/${A}` && prov[0].activity.coding[0].code === "CREATE",
   JSON.stringify(prov[0]?.target));
 r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Basic/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
+  { resource: bumped, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
   { resource: { ...task, identifier: [{ system: SYS_ISSUE_KEY, value: "SIG-x" }] }, request: { method: "POST", url: "Task" } },
 ]));
 expect("create with a stale counter version is refused as a whole", r.status, 409, r.json);
@@ -76,7 +76,7 @@ r = await req(A, "PUT", `Communication/${c1.id}`, { ...c1, payload: [{ contentSt
 expect("edit own comment", r.status, 200, r.json);
 const c1v2 = r.json;
 
-r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Basic/proj-sig" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
+r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Group/proj-sig" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
 expect("create sprint", r.status, 201, r.json);
 const sprint = r.json;
 r = await req(A, "PUT", `Basic/${sprint.id}`, { ...sprint, extension: [{ url: EXT.sprintState, valueCode: "active" }] });
@@ -90,6 +90,28 @@ assert("filter author is stamped with the actor", filter.author?.reference === `
 const cur = (await req(null, "GET", `Task/${t1.id}`)).json;
 r = await req(B, "POST", "", tx([{ resource: { ...cur, status: "draft" }, request: { method: "PUT", url: `Task/${t1.id}`, ifMatch: `W/"${cur.meta.versionId}"` } }]));
 expect("complete-sprint style transaction of Task PUTs", r.status, 200, r.json);
+
+// Spaces: anyone may add or remove members; each change leaves a Provenance.
+const g0 = (await req(null, "GET", "Group/proj-sig")).json;
+const others = (g0.member || []).filter((m: any) => m.entity?.reference !== "Practitioner/u-importer");
+r = await req(B, "PUT", "Group/proj-sig", { ...g0, member: [...others, { entity: { reference: "Practitioner/u-importer" } }] }, { "if-match": `W/"${g0.meta.versionId}"` });
+expect("anyone may add a member to a space", r.status, 200, r.json);
+const g1 = r.json;
+assert("Provenance for the member change", (await provFor("Group/proj-sig")).some((p: any) => p.target[0].reference === `Group/proj-sig/_history/${g1.meta.versionId}` && p.agent[0].who.reference === `Practitioner/${B}`));
+r = await req(A, "PUT", "Group/proj-sig", { ...g1, member: others }, { "if-match": `W/"${g1.meta.versionId}"` });
+expect("anyone may remove a member", r.status, 200, r.json);
+
+// Comments and links on any resource, not just issues.
+r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: "Group/proj-sig" }], payload: [{ contentString: "a comment on the space" }] });
+expect("comment on a non-issue resource", r.status, 201, r.json);
+const cg = r.json;
+expect("someone else cannot delete it", (await req(B, "DELETE", `Communication/${cg.id}`)).status, 403);
+expect("its author can", (await req(A, "DELETE", `Communication/${cg.id}`)).status, 200);
+const t2 = (await req(null, "GET", `Task/${t1.id}`)).json;
+r = await req(A, "PUT", `Task/${t1.id}`, { ...t2, extension: [...t2.extension, { url: EXT.link, extension: [{ url: "type", valueCode: "relates to" }, { url: "target", valueReference: { reference: "Group/proj-sig" } }] }] }, { "if-match": `W/"${t2.meta.versionId}"` });
+expect("link an issue to a non-issue resource", r.status, 200, r.json);
+const inward = (await req(null, "GET", `Task?link-target=Group/proj-sig&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
+assert("Task?link-target= finds it", (inward.entry || []).some((e: any) => e.resource.id === t1.id), `${inward.total ?? inward.entry?.length} found`);
 
 // ---- what is refused ----
 console.log("# Refused");
@@ -119,13 +141,17 @@ expect("body type differs from URL", (await req(B, "PUT", `Task/${t1.id}`, { ...
 expect("write a Provenance directly", (await req(B, "POST", "Provenance", { resourceType: "Provenance", target: [{ reference: "Task/sig-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] })).status, 403);
 expect("write a Provenance in a transaction", (await req(B, "POST", "", tx([{ resource: { resourceType: "Provenance", target: [{ reference: "Task/sig-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] }, request: { method: "POST", url: "Provenance" } }]))).status, 403);
 expect("edit a Practitioner", (await req(B, "PUT", `Practitioner/${A}`, { resourceType: "Practitioner", id: A, name: [{ text: "pwned" }] })).status, 403);
-const proj2 = (await req(null, "GET", "Basic/proj-sig")).json;
+const proj2 = (await req(null, "GET", "Group/proj-sig")).json;
 const ext2 = (p: any, url: string, v: any) => ({ ...p, extension: p.extension.map((e: any) => (e.url === url ? { url, ...v } : e)) });
-expect("rename a project", (await req(B, "PUT", "Basic/proj-sig", ext2(proj2, EXT.projectName, { valueString: "pwned" }))).status, 403);
-expect("bump the counter by 2", (await req(B, "PUT", "Basic/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
-expect("reset the counter", (await req(B, "PUT", "Basic/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
-expect("delete a project", (await req(B, "DELETE", "Basic/proj-sig")).status, 403);
-expect("create a project", (await req(B, "POST", "Basic", { ...proj2, id: undefined, meta: undefined })).status, 403);
+expect("rename a space", (await req(B, "PUT", "Group/proj-sig", { ...proj2, name: "pwned" })).status, 403);
+expect("change a space's colour", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.projectColor, { valueString: "#000000" }))).status, 403);
+expect("bump the counter by 2", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
+expect("reset the counter", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
+expect("bump the counter and add a member at once", (await req(B, "PUT", "Group/proj-sig", { ...ext2(proj2, EXT.issueCounter, { valueInteger: n + 1 }), member: [...(proj2.member || []), { entity: { reference: "Practitioner/u-you" } }] })).status, 403);
+expect("add a non-Practitioner member", (await req(B, "PUT", "Group/proj-sig", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sig-1" } }] })).status, 403);
+expect("delete a space", (await req(B, "DELETE", "Group/proj-sig")).status, 403);
+expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
+expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
 expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { text: "anything" } })).status, 403);
 expect("edit someone else's filter", (await req(B, "PUT", `Basic/${filter.id}`, { ...filter, extension: [{ url: EXT.jql, valueString: "x" }] })).status, 403);

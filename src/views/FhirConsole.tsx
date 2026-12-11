@@ -6,7 +6,7 @@ import { Icon } from "../ui";
 import { JsonView, OutcomeView } from "./JsonView";
 
 const EXAMPLES = [
-  ["Projects", "Basic?code=https://jirafhir.exe.xyz/fhir/CodeSystem/kind|project"],
+  ["Spaces and their members", "Group?identifier=https://jirafhir.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
   ["Active sprints", "Basic?sprint-state=active"],
   ["Issue by key", "Task?identifier=https://jirafhir.exe.xyz/fhir/sid/issue-key|IGP-1100"],
   ["Open bugs in SIG", "Task?group-identifier=SIG&code=https://jirafhir.exe.xyz/fhir/CodeSystem/issue-type|bug&status:not=completed"],
@@ -25,17 +25,17 @@ const EXAMPLES = [
 ];
 
 const MAPPING = [
-  ["Project", "Basic (code = project)", "identifier = key; extensions for name, lead, colour, issue counter"],
-  ["Issue", "Task", "identifier = issue key, groupIdentifier = project, description = summary, note = description"],
+  ["Space", "Group (type = practitioner)", "identifier = key, name, member = Practitioner; extensions for description, lead, colour, issue counter"],
+  ["Issue", "Task", "identifier = issue key, groupIdentifier = space key, description = summary, note = description"],
   ["Status / column", "Task.status + Task.businessStatus", "column code in businessStatus; status mirrors it (draft, ready, in-progress, completed)"],
   ["Priority", "Task.priority", "stat / asap / urgent / routine shown as Highest / High / Medium / Low"],
   ["Type", "Task.code", "epic, story, task, bug, improvement, sub-task"],
   ["Assignee / reporter", "Task.owner / Task.requester", "→ Practitioner"],
   ["Epic / parent", "Task.partOf", "searchable with part-of"],
-  ["Sprint", "Basic (code = sprint) + Task extension", "custom SearchParameters: sprint, sprint-state"],
+  ["Sprint", "Basic (code = sprint, subject = Group) + Task extension", "custom SearchParameters: sprint, sprint-state"],
   ["Labels, rank, points, links", "Task extensions", "custom SearchParameter: label"],
-  ["Comment", "Communication", "partOf = Task, sender = Practitioner"],
-  ["Activity / history", "Task/_history + Provenance", "versions diffed in the browser; each write also records a Provenance (target = Task version, agent = Practitioner)"],
+  ["Comment", "Communication", "partOf = Task (or any resource), sender = Practitioner"],
+  ["Activity / history", "_history + Provenance", "versions diffed in the browser; each write also records a Provenance (target = the resource version, agent = Practitioner)"],
   ["Extensions and codes", "StructureDefinition, CodeSystem, ValueSet", "every extension URL and code system in the data resolves on this server"],
   ["Saved filter", "Basic (code = filter)", "stores the JQL text"],
   ["Concurrent edits", "If-Match: W/\"version\"", "412 → re-read, re-apply, retry"],

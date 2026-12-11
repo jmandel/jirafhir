@@ -2,11 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { compileJql, JQL_EXAMPLES, runCompiled, type Compiled } from "../jql";
 import { JqlEditor } from "./JqlEditor";
-import { BulkBar, SelectBox, commonIssueKeys, moveFocus, useListEntryKeys, useSelection } from "./IssueActions";
-import { ProjectTabs } from "./common";
+import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
+import { SpaceTabs, spaceHome } from "./common";
+import { ColumnChooser, ListView, type Column } from "./kit/ListView";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
-import { attempt, canWrite, getState, loadProject, toast, useStore } from "../store";
+import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 
 function jqlContext() {
@@ -25,9 +26,9 @@ function jqlContext() {
 
 interface SavedFilter { id: string; name: string; jql: string; owner?: string; raw?: any }
 
-export function SearchView({ projectKey }: { projectKey?: string }) {
+export function SearchView({ spaceKey }: { spaceKey?: string }) {
   const { query } = useLocation();
-  const defaultJql = projectKey ? `project = ${projectKey} ORDER BY updated DESC` : "status != Done ORDER BY updated DESC";
+  const defaultJql = spaceKey ? `project = ${spaceKey} ORDER BY updated DESC` : "status != Done ORDER BY updated DESC";
   const jql = query.get("jql") ?? defaultJql;
   const [draft, setDraft] = useState(jql);
   const [mode, setMode] = useState<"basic" | "jql">(() => (localStorage.getItem("jirafhir.searchMode") as any) || "jql");
@@ -39,25 +40,25 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
   const [loading, setLoading] = useState(false);
   const [ran, setRan] = useState<{ ms: number; merged?: number; fellBack?: boolean } | null>(null);
   const [saved, setSaved] = useState<SavedFilter[]>([]);
-  const projects = useStore((s) => s.projects);
-  const loadedProjects = useStore((s) => Object.values(s.data).filter((d) => d.loaded).length);
+  const spaces = useStore((s) => s.spaces);
+  const loadedSpaces = useStore((s) => Object.values(s.data).filter((d) => d.loaded).length);
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const selection = useSelection(results?.map((i) => i.id) ?? []);
   // Show the newest copy of each result: edits made here (bulk, "a") land in the store.
   const data = useStore((s) => s.data);
-  const latest = (i: Issue) => { const l = data[i.project]?.issues.get(i.id); return l && Number(l.versionId) >= Number(i.versionId) ? l : i; };
+  const latest = (i: Issue) => { const l = data[i.space]?.issues.get(i.id); return l && Number(l.versionId) >= Number(i.versionId) ? l : i; };
   useListEntryKeys(".results-table tbody tr");
 
   useEffect(() => { setDraft(jql); }, [jql]);
-  // Sprints and epic keys resolve against loaded projects.
-  useEffect(() => { projects.forEach((p) => loadProject(p.key)); }, [projects]);
+  // Sprints and epic keys resolve against loaded spaces.
+  useEffect(() => { spaces.forEach((p) => loadSpace(p.key)); }, [spaces]);
   useEffect(() => { loadSaved().then(setSaved).catch(() => {}); }, []);
 
   // Compile live as the user types so they can see the FHIR query.
   const preview = useMemo(() => {
     try { return { c: compileJql(draft, jqlContext()), e: null }; } catch (e: any) { return { c: null, e: e.message as string }; }
-  }, [draft, projects, loadedProjects]);
+  }, [draft, spaces, loadedSpaces]);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,8 +67,8 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
       let c: Compiled;
       try { c = compileJql(jql, jqlContext()); } catch (e) {
         // Sprint names resolve against project data, which a shared link can beat to the page.
-        if (!getState().projectsLoaded) return;
-        await Promise.all(getState().projects.map((p) => loadProject(p.key)));
+        if (!getState().spacesLoaded) return;
+        await Promise.all(getState().spaces.map((p) => loadSpace(p.key)));
         if (cancelled) return;
         c = compileJql(jql, jqlContext());
       }
@@ -83,8 +84,9 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
       setRan({ ms: Math.round(performance.now() - t0), merged: r.merged, fellBack: r.fellBack });
     })().catch((e) => { if (!cancelled) { setError(e.message); setResults(null); } }).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
-  }, [jql, projects.length]);
+  }, [jql, spaces.length]);
 
+  const space = spaces.find((p) => p.key === spaceKey);
   const run = (q: string) => setQuery("jql", q.trim(), false);
   const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("jirafhir.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
   const shown = COLS.filter((c) => cols.includes(c.id));
@@ -112,11 +114,11 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
     <div className="page search-page">
       {naming && <NameFilter jql={jql} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
-        <div className="crumbs">{projectKey ? <><Link to={`/p/${projectKey}/board`}>{projects.find((p) => p.key === projectKey)?.name}</Link> / Issues</> : "Filters"}</div>
-        <div className="row"><h1>{projectKey ? "Issues" : "Search issues"}</h1><div className="grow" />
+        <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
+        <div className="row"><h1>{spaceKey ? "Issues" : "Search issues"}</h1><div className="grow" />
           {writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
         </div>
-        {projectKey && projects.find((p) => p.key === projectKey) && <ProjectTabs project={projects.find((p) => p.key === projectKey)!} current="issues" />}
+        {space && <SpaceTabs space={space} current="list" />}
       </div>
       <div className="search-layout">
         <aside className="filter-panel">
@@ -164,34 +166,12 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
             </span>}
             <div className="grow" />
             {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} jql={jql} />}
-            {results && results.length > 0 && <ColumnChooser cols={cols} setCols={setCols} />}
+            {results && results.length > 0 && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="jirafhir.columns" />}
           </div>
           {results && results.length > 0 && (
-            <div className="table-scroll"><table className={`issue-table results-table ${writable ? "with-sel" : ""}`}>
-              <thead><tr>{writable && <th className="sel-cell"><SelectBox checked={results.every((i) => selection.sel.has(i.id))} label={`Select all ${results.length} shown`} onToggle={() => (results.every((i) => selection.sel.has(i.id)) ? selection.clear() : selection.set(results.map((i) => i.id)))} /></th>}{shown.map((col) => {
-                const dir = col.sort && order?.field === col.sort ? order.dir : null;
-                return col.sort
-                  ? <th key={col.id} className="sortable" aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}>
-                      <button className="th-sort" title={`Sort by ${col.sort} (rewrites ORDER BY)`} onClick={() => run(withOrder(jql, col.sort!, dir))}>{col.label}{dir && <span className="sort-arrow">{dir === "asc" ? "▲" : "▼"}</span>}</button>
-                    </th>
-                  : <th key={col.id}>{col.label}</th>;
-              })}</tr></thead>
-              <tbody>
-                {results.map(latest).map((i) => (
-                  <tr key={i.id} tabIndex={0} data-issue-id={i.id} className={selection.sel.has(i.id) ? "selected" : ""}
-                    onClick={(e) => { if (writable && (e.shiftKey || e.metaKey || e.ctrlKey)) { e.preventDefault(); selection.toggle(i.id, e.shiftKey); } else setQuery("selectedIssue", i.key, false); }}
-                    onKeyDown={(e) => {
-                      if (commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false)) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-                      if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveFocus(e.currentTarget, ".results-table tbody tr", 1); }
-                      else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); moveFocus(e.currentTarget, ".results-table tbody tr", -1); }
-                      else if (e.key === "x" && writable) { e.preventDefault(); selection.toggle(i.id); }
-                    }}>
-                    {writable && <td className="sel-cell"><SelectBox checked={selection.sel.has(i.id)} label={`Select ${i.key}`} onToggle={(range) => selection.toggle(i.id, range)} /></td>}
-                    {shown.map((col) => <React.Fragment key={col.id}>{col.cell(i)}</React.Fragment>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <ListView className="results-table" rows={results.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
+              onOpen={(i) => setQuery("selectedIssue", i.key, false)} sort={order} onSort={(field, dir) => run(withOrder(jql, field, dir))}
+              selection={writable ? selection : undefined} onRowKey={(e, i) => commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false))} />
           )}
           {results && !results.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3><p className="muted">Try one of the example searches.</p></div>}
           {writable && results && <BulkBar issues={results.map(latest).filter((i) => selection.sel.has(i.id))} onClear={selection.clear}
@@ -223,8 +203,7 @@ function CompiledQuery({ c }: { c: Compiled }) {
 }
 
 // Result table columns; `sort` is the JQL ORDER BY field a header click writes.
-type Col = { id: string; label: string; name: string; sort?: string; cell: (i: Issue) => React.ReactNode };
-const COLS: Col[] = [
+const COLS: Column<Issue>[] = [
   { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => <td><TypeIcon type={i.type} /></td> },
   { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td> },
   { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => <td className="summary-cell">{i.summary}</td> },
@@ -238,20 +217,6 @@ const COLS: Col[] = [
   { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => <td className="nowrap muted small" title={i.updated}>{timeAgo(i.raw?.meta?.lastUpdated ?? i.updated)}</td> },
 ];
 const DEFAULT_COLS = ["type", "key", "summary", "assignee", "priority", "status", "labels", "updated"];
-
-function ColumnChooser({ cols, setCols }: { cols: string[]; setCols: (c: string[]) => void }) {
-  const toggle = (id: string) => {
-    const next = cols.includes(id) ? cols.filter((c) => c !== id) : COLS.map((c) => c.id).filter((c) => c === id || cols.includes(c));
-    if (!next.length) return;
-    setCols(next);
-    localStorage.setItem("jirafhir.columns", JSON.stringify(next));
-  };
-  return (
-    <Picker options={COLS.map((c) => ({ value: c.id, label: c.name }))} value={cols} multi search={false} onPick={toggle} className="btn btn-sm">
-      Columns <Icon name="chevron" size={12} />
-    </Picker>
-  );
-}
 
 const ORDER_RE = /\s*\bORDER\s+BY\s+([\s\S]*)$/i;
 function currentOrder(jql: string): { field: string; dir: "asc" | "desc" } {
@@ -327,7 +292,7 @@ async function loadSaved(): Promise<SavedFilter[]> {
 
 // Basic mode: pickers that write JQL, so both modes share one query language.
 function BasicBuilder({ jql, onRun }: { jql: string; onRun: (q: string) => void }) {
-  const projects = useStore((s) => s.projects);
+  const spaces = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   const parsed = useMemo(() => parseBasic(jql), [jql]);
   const [text, setText] = useState(parsed.text);
@@ -346,7 +311,7 @@ function BasicBuilder({ jql, onRun }: { jql: string; onRun: (q: string) => void 
   const btn = (label: string, vals: string[]) => <>{label}{vals.length ? `: ${vals.length > 1 ? vals.length : vals[0]}` : ""} <Icon name="chevron" size={12} /></>;
   return (
     <div className="basic-builder">
-      <Picker options={projects.map((p) => ({ value: p.key, label: p.name, hint: p.key }))} value={parsed.project} multi onPick={(v) => toggle("project", v)} className={`btn btn-toggle ${parsed.project.length ? "on" : ""}`}>{btn("Project", parsed.project)}</Picker>
+      <Picker options={spaces.map((p) => ({ value: p.key, label: p.name, hint: p.key }))} value={parsed.project} multi onPick={(v) => toggle("project", v)} className={`btn btn-toggle ${parsed.project.length ? "on" : ""}`}>{btn("Space", parsed.project)}</Picker>
       <Picker options={ISSUE_TYPES.map((t) => ({ value: t.name, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={parsed.type} multi search={false} onPick={(v) => toggle("type", v)} className={`btn btn-toggle ${parsed.type.length ? "on" : ""}`}>{btn("Type", parsed.type)}</Picker>
       <Picker options={COLUMNS.map((c) => ({ value: c.name, label: c.name, icon: <StatusLozenge column={c.id} /> }))} value={parsed.status} multi search={false} onPick={(v) => toggle("status", v)} className={`btn btn-toggle ${parsed.status.length ? "on" : ""}`}>{btn("Status", parsed.status)}</Picker>
       <Picker options={[{ value: "currentUser()", label: "Current user" }, ...[...users.values()].sort((a, b) => a.name.localeCompare(b.name)).map((u) => ({ value: u.login ?? u.id, label: u.name, icon: <Avatar id={u.id} size={18} title={false} /> }))]} value={parsed.assignee} multi onPick={(v) => toggle("assignee", v)} width={300} className={`btn btn-toggle ${parsed.assignee.length ? "on" : ""}`}>{btn("Assignee", parsed.assignee)}</Picker>

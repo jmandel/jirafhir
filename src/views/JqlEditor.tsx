@@ -27,14 +27,14 @@ export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: strin
   const [cursor, setCursor] = useState(value.length);
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
-  const projects = useStore((s) => s.projects);
+  const projects = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
 
   // Projects named in the query scope label / sprint / epic suggestions.
   const scope = useMemo(() => {
     const keys = projects.map((p) => p.key);
-    const m = value.match(/project\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
+    const m = value.match(/(?:project|space)\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
     const named = m ? m[1].split(/[\s,"']+/).map((x) => x.toUpperCase()).filter((x) => keys.includes(x)) : [];
     return named.length ? named : keys;
   }, [value, projects]);

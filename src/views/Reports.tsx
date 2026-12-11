@@ -3,14 +3,14 @@ import { fhir } from "../fhir";
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, taskToIssue, type Issue, type Sprint } from "../model";
 import { useStore } from "../store";
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
-import { ProjectHeader, useProjectData } from "./common";
+import { SpaceHeader, useSpaceData } from "./common";
 
 const INK = "#172B4D", MID = "#579DFF", LIGHT = "#CCE0FF", GRID = "#DFE1E6", MUTED = "#626F86";
 
-export function Reports({ projectKey }: { projectKey: string }) {
-  const { project, data } = useProjectData(projectKey);
+export function Reports({ spaceKey }: { spaceKey: string }) {
+  const { space, data } = useSpaceData(spaceKey);
   const users = useStore((s) => s.users);
-  if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
   const issues = [...data.issues.values()].filter((i) => i.type !== "epic");
   const open = issues.filter((i) => i.column !== "done");
   const active = data.sprints.find((s) => s.state === "active");
@@ -20,7 +20,7 @@ export function Reports({ projectKey }: { projectKey: string }) {
 
   return (
     <div className="page reports-page">
-      <ProjectHeader project={project} crumb="Reports" title="Reports" />
+      <SpaceHeader space={space} view="reports" title="Reports" />
       <div className="report-grid">
         <div className="report-card wide">
           <h3>Sprint burndown {active && <span className="muted small">· {active.name}</span>}</h3>

@@ -14,7 +14,8 @@ export interface Suggestion { label: string; insert: string; hint?: string; kind
 export interface SuggestResult { from: number; to: number; items: Suggestion[]; context: string }
 
 export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
-  { name: "project", hint: "Project key", ops: ["=", "in", "!="] },
+  { name: "project", hint: "Space key (Task.groupIdentifier)", ops: ["=", "in", "!="] },
+  { name: "space", hint: "Same as project", ops: ["=", "in", "!="] },
   { name: "status", hint: "Workflow column", ops: ["=", "!=", "in", "not in"] },
   { name: "resolution", hint: "Done, Won't do… (Task.status + statusReason)", ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] },
   { name: "type", hint: "Issue type", ops: ["=", "!=", "in", "not in"] },
@@ -68,7 +69,7 @@ const up = (t?: Tok) => t?.v.toUpperCase();
 function values(field: string, vocab: Vocab): Suggestion[] {
   const v = (label: string, hint?: string, kind: SuggestKind = "value"): Suggestion => ({ label, insert: quote(label), hint, kind });
   switch (field) {
-    case "project": return vocab.projects.map((p) => v(p.key, p.name));
+    case "project": case "space": return vocab.projects.map((p) => v(p.key, p.name));
     case "status": return COLUMNS.map((c) => v(c.name, c.category === "done" ? "done category" : c.category === "new" ? "to-do category" : "in-progress category"));
     case "resolution": return RESOLUTIONS.map((r) => v(r.name, `Task.status = ${r.taskStatus}`));
     case "type": case "issuetype": return ISSUE_TYPES.map((t) => v(t.name));

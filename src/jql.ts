@@ -197,8 +197,9 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
     return x.id;
   };
   switch (c.field) {
-    case "project":
-      if (missing) throw new Error("Every issue has a project");
+    case "project": // Jira's name for a space
+    case "space":
+      if (missing) throw new Error("Every issue is in a space");
       return leafFor("group-identifier", c.values.map((v) => v.toUpperCase()));
     case "status":
       return leafFor("business-status", c.values.map(look(COLUMNS, "status")), `${CS_COLUMN}|`);
@@ -262,7 +263,7 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
       return c.field === "created" ? { params: [[param, pre + d]], filter: `${param} ${pre} ${d}` } : { params: [[param, pre + d]], why: c.field };
     }
     default:
-      throw new Error(`Unknown field “${c.field}”. Try project, status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due.`);
+      throw new Error(`Unknown field “${c.field}”. Try project (or space), status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due.`);
   }
 }
 
