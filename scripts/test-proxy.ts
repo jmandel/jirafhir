@@ -1327,8 +1327,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   if (UP && /\.exe\.xyz/.test(UP)) throw new Error("Refusing to run against production");
   const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  // Tokens are B's, so these runs don't add to A's token list (which the agent block reads).
   const mintTok = async (scope: string) => {
-    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: `Image test ${scope.split(":")[0]}` }) });
+    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": B }, body: JSON.stringify({ scope, label: `Image test ${scope.split(":")[0]}` }) });
     return (await x.json()).token as string;
   };
   const b64 = (b: number[]) => Buffer.from(b).toString("base64");
@@ -1448,6 +1449,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   console.log("## Delete (undo)");
   expect("someone else can't delete my upload", (await req(B, "DELETE", `Binary/${jpegId}`)).status, 403);
   expect("the uploader can, within a day", (await req(A, "DELETE", `Binary/${jpegId}`)).status, 200);
+  await new Promise((res) => setTimeout(res, 500)); // the expunge runs after the answer
+  x = await fetch(`${FHIR}/Binary/${jpegId}/_history/1`, { headers: { accept: "image/*" } });
+  assert("…and its bytes are expunged (no old version to read)", x.status === 404, String(x.status));
 
   if (UP) {
     console.log("## Sweeper");
@@ -1477,8 +1481,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   }
   assert("uploads past the burst are refused (429)", limited >= 1, `${limited} refused`);
 
-  // Clean up: the uploader may delete for a day.
-  for (const id of made.filter((id) => id !== jpegId && id !== gifId)) await req(A, "DELETE", `Binary/${id}`);
+  // Clean up: the uploader (A, or B for the token uploads) may delete for a day.
+  for (const id of made.filter((id) => id !== jpegId && id !== gifId)) if ((await req(A, "DELETE", `Binary/${id}`)).status === 403) await req(B, "DELETE", `Binary/${id}`);
   await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Task/${it.id}` } }]));
 }
 // ======================================================================================

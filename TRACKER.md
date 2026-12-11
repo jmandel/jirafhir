@@ -1,3 +1,13 @@
+# Images in Markdown (Dec 2026, branch images)
+
+| Thread | Status |
+|---|---|
+| Binary write rule, token scope, serving, rate limit (`src/binary/server.ts`, server.ts) | done; test-proxy "Images (Binary)" |
+| Paste/drop in the wiki editor (Yjs), description, new issue, comments; resize + re-encode (drops EXIF) | done; Playwright e2e (two co-editors, description, comment, EXIF) |
+| Hourly sweeper of unreferenced images older than a day (`src/binary/sweep.ts`) | done; scans every current workspace resource, so cost grows with the workspace |
+| /llms-full.txt `images` section; issue and page prompts | done |
+| Open: Markdown fields edited outside these editors (form descriptions, the sprint goal) take no paste; images in co-edit sessions that never checkpoint for a day could be swept | open |
+
 # Polish round (Dec 2026)
 
 Source: review agenda (26 items, ranked). Item numbers below refer to it.

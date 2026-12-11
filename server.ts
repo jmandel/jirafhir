@@ -760,6 +760,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
+  for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
     return fhirResponse(res, 200, headers);

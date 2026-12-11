@@ -116,7 +116,15 @@ export function binaryProxy(d: Deps) {
     return new Response(req.method === "HEAD" ? null : bytes, { status: 200, headers });
   }
 
-  return { rule, take, serve };
+  /** After a delete: expunge the image's versions, so its bytes leave the database (best effort). */
+  function expunge(id: string) {
+    fetch(`${d.upstream}/Binary/${id}/$expunge`, {
+      method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
+      body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungeDeletedResources", valueBoolean: true }, { name: "expungePreviousVersions", valueBoolean: true }] }),
+    }).catch(() => {});
+  }
+
+  return { rule, take, serve, expunge };
 }
 
 /**
