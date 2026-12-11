@@ -26,6 +26,13 @@ import { notificationBundle } from "../notification";
 import { topicUrl } from "../topics";
 
 export const MAX_PER_STREAM = 5;
+/**
+ * Bytes waiting for slow clients: one stream may hold MAX_QUEUED (two of the largest events: a
+ * 2 MB resource to each of 5 Subscriptions), all streams together MAX_QUEUED_ALL. Past either, the
+ * stream that is behind is closed instead of the server holding its frames.
+ */
+export const MAX_QUEUED = 24_000_000;
+export const MAX_QUEUED_ALL = 200_000_000;
 const KEEPALIVE_MS = 15_000;
 
 type Refuse = (status: number, code: string, text: string) => Response;
@@ -34,7 +41,8 @@ type Refuse = (status: number, code: string, text: string) => Response;
 export type Replay = (s: Sub) => { event: string; topic: string; attrs: any; actor?: any; data: any }[];
 
 export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay) {
-  const open = new Set<{ ids: string[]; close: () => void }>();
+  const open = new Set<{ ids: string[]; close: () => void; queued: () => number }>();
+  const queuedAll = () => { let n = 0; for (const o of open) n += o.queued(); return n; };
 
   function handle(req: Request, p: LivePrincipal, refuse: Refuse, onOpen?: () => void): Response {
     const url = new URL(req.url);
@@ -70,6 +78,10 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
       try { ctl.enqueue(enc.encode(`${id != null ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { close(); }
+      // A client that doesn't read would make the server hold every frame: drop it instead. It
+      // reconnects with Last-Event-ID and is replayed what it missed (or told of the gap).
+      const behind = queued();
+      if (behind > MAX_QUEUED || (behind > 1_000_000 && queuedAll() > MAX_QUEUED_ALL)) close();
     };
     const current = () => ids.map((id) => subs.get(id)).filter(Boolean) as Sub[];
     /** Every frame for one event; the last one carries the id, so a resume never skips half of it. */
@@ -90,7 +102,8 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
       open.delete(handleRef);
       try { ctl.close(); } catch {}
     }
-    const handleRef = { ids, close };
+    const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
+    const handleRef = { ids, close, queued };
     const onEnded = (id: string) => {
       if (!ids.includes(id)) return;
       send("subscription-ended", { subscription: id });
@@ -125,7 +138,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
         onOpen?.();
       },
       cancel() { close(); },
-    });
+    }, new ByteLengthQueuingStrategy({ highWaterMark: 64_000 }));
     req.signal?.addEventListener("abort", close);
     return new Response(body, {
       headers: {
