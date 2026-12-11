@@ -1,0 +1,289 @@
+// The browser side of live events (docs/realtime-design.md, "Clients"). One stream per tab.
+//
+// What the page shows is registered with watchSpace(key) / watchObject("Task/x"); the client keeps
+// at most two stored Subscriptions for the tab (sse channel, end ~15 min, renewed by the proxy
+// while the stream is connected):
+//   - space-activity with space=<the spaces watched>
+//   - object-activity with focus=<the objects watched>
+// and changes their filters with PUT on navigation. It reads GET /fhir/$stream?subscription=…
+// with fetch() (the acting-as header goes along), resumes with Last-Event-ID, and deletes the
+// Subscriptions when the tab goes away (pagehide, best effort; the sweeper removes the rest).
+//
+// Listeners get a Notice per notification: the refs it is about and whether every change in it
+// was made by this tab (`own`, matched by version: src/fhir.ts records the versions this tab
+// wrote). On `gap` (events lost, e.g. across a server restart) every listener is told to refetch.
+// While the stream is down, `status` is "polling" and pages fall back to their timers (useLive).
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { FHIR_BASE, ownWrites } from "../fhir";
+import { BP, CS_CHANNEL_TYPE, topicUrl } from "./topics";
+import { readNotification } from "./notification";
+
+export type LiveStatus = "off" | "connecting" | "live" | "polling";
+export interface Notice {
+  /** "space" or "object": which of the tab's Subscriptions it came through; "gap": refetch everything. */
+  slot: "space" | "object" | "gap";
+  /** Changed resources, versioned ("Task/x/_history/3"), and what they are about (partOf, subject, form). */
+  refs: string[];
+  /** Every change in it was written by this tab. */
+  own: boolean;
+}
+
+const HEARTBEAT_GRACE_MS = 75_000;
+const BACKOFF = [1000, 2000, 4000, 8000, 15000];
+
+let actingAs = "";
+let enabled = false;
+let status: LiveStatus = "off";
+const statusSubs = new Set<() => void>();
+const listeners = new Set<(n: Notice) => void>();
+const spaces = new Map<string, number>();
+const objects = new Map<string, number>();
+interface Slot { id?: string; resource?: any; want?: string; busy?: Promise<void> }
+const slots: Record<"space" | "object", Slot> = { space: {}, object: {} };
+let lastEventId: string | undefined;
+let conn: AbortController | undefined;
+let connIds = "";
+let failures = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setStatus(s: LiveStatus) {
+  if (status === s) return;
+  status = s;
+  statusSubs.forEach((f) => f());
+}
+export const liveStatus = () => status;
+export function useLiveStatus(): LiveStatus {
+  return useSyncExternalStore((f) => (statusSubs.add(f), () => statusSubs.delete(f)), () => status);
+}
+
+const headers = (extra: Record<string, string> = {}) => ({ accept: "application/fhir+json", "content-type": "application/fhir+json", ...(actingAs ? { "x-jirafhir-acting-as": actingAs } : {}), ...extra });
+
+/** Who the tab acts as; Subscriptions belong to their owner, so a change of account starts over. */
+export function setLiveIdentity(id: string) {
+  if (id === actingAs) return;
+  const old = actingAs;
+  dropAll(old);
+  actingAs = id;
+  schedule();
+}
+/** Live updates on (the default) or paused (no stream, no Subscriptions). */
+export function setLiveEnabled(on: boolean) {
+  if (on === enabled) return;
+  enabled = on;
+  if (!on) { dropAll(actingAs); setStatus("off"); } else schedule();
+}
+
+function bump(m: Map<string, number>, k: string, d: number) {
+  const n = (m.get(k) ?? 0) + d;
+  if (n > 0) m.set(k, n); else m.delete(k);
+  schedule();
+}
+export function watchSpace(key: string) { bump(spaces, key, 1); return () => bump(spaces, key, -1); }
+export function watchObject(ref: string) { bump(objects, ref, 1); return () => bump(objects, ref, -1); }
+export function onNotice(fn: (n: Notice) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+
+function schedule() {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
+}
+
+function subscriptionBody(slot: "space" | "object", filter: string, id?: string) {
+  return {
+    resourceType: "Subscription", ...(id ? { id } : {}), status: "requested",
+    reason: `Live updates for a browser tab (${slot})`,
+    end: new Date(Date.now() + 15 * 60_000).toISOString(),
+    criteria: topicUrl(slot === "space" ? "space-activity" : "object-activity"),
+    _criteria: { extension: [{ url: BP.filterCriteria, valueString: filter }] },
+    channel: {
+      extension: [{ url: BP.heartbeatPeriod, valueUnsignedInt: 30 }],
+      type: "rest-hook",
+      _type: { extension: [{ url: BP.channelType, valueCoding: { system: CS_CHANNEL_TYPE, code: "sse" } }] },
+      payload: "application/fhir+json",
+      _payload: { extension: [{ url: BP.payloadContent, valueCode: "id-only" }] },
+    },
+  };
+}
+
+/** Make the tab's Subscriptions match what is watched, then (re)connect the stream if their ids changed. */
+async function sync() {
+  if (!enabled) return;
+  const want = {
+    space: spaces.size ? `space=${[...spaces.keys()].slice(0, 20).join(",")}` : undefined,
+    object: objects.size ? `focus=${[...objects.keys()].slice(0, 20).join(",")}` : undefined,
+  };
+  await Promise.all((["space", "object"] as const).map((k) => syncSlot(k, want[k])));
+  const ids = [slots.space.id, slots.object.id].filter(Boolean).join(",");
+  if (!ids) { disconnect(); setStatus("off"); return; }
+  if (ids !== connIds || !conn) connect(ids);
+}
+
+async function syncSlot(k: "space" | "object", filter: string | undefined) {
+  const s = slots[k];
+  if (s.want === filter && (s.id || !filter)) return;
+  s.want = filter;
+  try {
+    if (!filter) {
+      if (s.id) { const id = s.id; s.id = undefined; s.resource = undefined; await fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", headers: headers() }); }
+      return;
+    }
+    if (s.id) {
+      const r = await fetch(`${FHIR_BASE}/Subscription/${s.id}`, { method: "PUT", headers: headers(), body: JSON.stringify(subscriptionBody(k, filter, s.id)) });
+      if (r.ok) { s.resource = await r.json(); return; }
+      s.id = undefined; // swept or gone: make a new one
+    }
+    const r = await fetch(`${FHIR_BASE}/Subscription`, { method: "POST", headers: headers(), body: JSON.stringify(subscriptionBody(k, filter)) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    s.resource = await r.json();
+    s.id = s.resource.id;
+  } catch {
+    s.want = undefined; // try again on the next sync
+    setStatus("polling");
+    retry();
+  }
+}
+
+function disconnect() {
+  conn?.abort();
+  conn = undefined;
+  connIds = "";
+}
+
+function retry() {
+  clearTimeout(retryTimer);
+  const ms = BACKOFF[Math.min(failures, BACKOFF.length - 1)];
+  failures++;
+  retryTimer = setTimeout(() => { if (enabled) { disconnect(); sync().catch(() => {}); } }, ms);
+}
+
+function connect(ids: string) {
+  disconnect();
+  const ac = new AbortController();
+  conn = ac;
+  connIds = ids;
+  if (status !== "live") setStatus("connecting");
+  read(ac, ids).catch(() => {}).finally(() => {
+    if (conn !== ac) return; // replaced on purpose
+    conn = undefined;
+    connIds = "";
+    setStatus(enabled ? "polling" : "off");
+    retry();
+  });
+}
+
+async function read(ac: AbortController, ids: string) {
+  const r = await fetch(`${FHIR_BASE}/$stream?subscription=${ids}`, { headers: headers(lastEventId ? { "last-event-id": lastEventId, accept: "text/event-stream" } : { accept: "text/event-stream" }), signal: ac.signal, cache: "no-store" });
+  if (r.status === 404 || r.status === 403) { slots.space.want = slots.object.want = undefined; slots.space.id = slots.object.id = undefined; throw new Error("subscriptions gone"); }
+  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  let watchdog = setTimeout(() => ac.abort(), HEARTBEAT_GRACE_MS);
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => ac.abort(), HEARTBEAT_GRACE_MS);
+      buf += value;
+      let i: number;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        let event = "message", data = "", id: string | undefined;
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          else if (line.startsWith("data:")) data += line.slice(5).trim();
+          else if (line.startsWith("id:")) id = line.slice(3).trim();
+        }
+        if (event !== "message") handle(event, data);
+        if (id) lastEventId = id;
+      }
+    }
+  } finally { clearTimeout(watchdog); }
+}
+
+function handle(event: string, data: string) {
+  let d: any;
+  try { d = data ? JSON.parse(data) : undefined; } catch { return; }
+  if (event === "fhir-notification") {
+    const n = readNotification(d);
+    if (n.type === "handshake") { failures = 0; setStatus("live"); return; }
+    if (n.type !== "event-notification") return;
+    const slot = n.subscription === slots.object.id ? "object" : "space";
+    const params = d.entry?.[0]?.resource?.parameter || [];
+    const refs: string[] = [];
+    const focus: string[] = [];
+    for (const p of params.filter((x: any) => x.name === "notification-event")) {
+      for (const part of p.part || []) {
+        const ref = part.valueReference?.reference?.replace(/^.*?\/fhir\//, "");
+        if (!ref) continue;
+        refs.push(ref);
+        if (part.name === "focus") focus.push(ref);
+      }
+    }
+    const own = focus.length > 0 && focus.every((f) => ownWrites.has(f));
+    emit({ slot, refs, own });
+  } else if (event === "gap") {
+    emit({ slot: "gap", refs: [], own: false });
+  } else if (event === "subscription-ended") {
+    for (const k of ["space", "object"] as const) if (slots[k].id === d?.subscription) { slots[k].id = undefined; slots[k].want = undefined; }
+    schedule();
+  } else if (event === "heartbeat") {
+    if (status !== "live") setStatus("live");
+  }
+}
+function emit(n: Notice) {
+  for (const fn of listeners) { try { fn(n); } catch (e) { console.error(e); } }
+}
+
+/** Delete the tab's Subscriptions (as `who`); keepalive so it survives the page going away. */
+function dropAll(who: string) {
+  disconnect();
+  for (const k of ["space", "object"] as const) {
+    const id = slots[k].id;
+    slots[k] = {};
+    if (id) fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-jirafhir-acting-as": who } : {}) } }).catch(() => {});
+  }
+  lastEventId = undefined;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => { if (enabled) dropAll(actingAs); });
+  window.addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted && enabled) schedule(); });
+}
+
+/** Test hook: the tab's Subscription ids. */
+export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, lastEventId });
+
+/**
+ * A page's live data: watch `space` and/or `object`, call `onChange` for notices about them (not
+ * for this tab's own writes), and while the stream is down call `fallback` every `pollMs`.
+ */
+export function useLive(spec: { space?: string; object?: string }, onChange: (n: Notice) => void, fallback?: () => void, pollMs = 7000) {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  const fb = useRef(fallback);
+  fb.current = fallback;
+  const st = useLiveStatus();
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    if (spec.space) offs.push(watchSpace(spec.space));
+    if (spec.object) offs.push(watchObject(spec.object));
+    offs.push(onNotice((n) => {
+      if (n.own) return;
+      if (n.slot === "gap") return cb.current(n);
+      if (spec.object && n.slot === "object" && n.refs.some((r) => r === spec.object || r.startsWith(`${spec.object}/_history/`))) return cb.current(n);
+      if (spec.space && n.slot === "space") return cb.current(n);
+    }));
+    return () => offs.forEach((f) => f());
+  }, [spec.space, spec.object]);
+  // Polling fallback, only while the stream is not live (paused live updates poll nothing).
+  useEffect(() => {
+    if (st !== "polling" || !fb.current) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") fb.current?.(); }, pollMs);
+    return () => clearInterval(t);
+  }, [st, pollMs]);
+  // Back from polling to live needs no catch-up here: the stream resumes from Last-Event-ID
+  // (replaying what was missed) or sends `gap`, which reaches onChange.
+}
+if (typeof window !== "undefined") (window as any).__liveDebug = liveDebug;

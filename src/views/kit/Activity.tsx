@@ -9,6 +9,7 @@ import { addComment, attempt, deleteComment, editComment, loadComments, loadProv
 import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
 import { MarkdownEditor } from "../MarkdownEditor";
 import { ViaAgent } from "../../agent/AgentMenu";
+import { useLive } from "../../live/client";
 import { viaOf } from "../../agent/model";
 
 /** The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x"). */
@@ -37,18 +38,14 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const me = useStore((s) => s.me);
   const [busy, setBusy] = useState(false);
-  const live = useStore((s) => s.live);
   useEffect(() => { setList(null); loadComments(target).then(setList).catch(() => setList([])); }, [target]);
-  // Live: re-read the thread every few seconds (cheap, and it catches edits and deletes too).
-  useEffect(() => {
-    if (!live) return;
+  // Live: re-read the thread when a change about this resource is announced (src/live/client.ts),
+  // or every few seconds while the stream is down. It catches edits and deletes too.
+  const reload = () => {
     const sig = (cs: Comment[]) => cs.map((c) => `${c.id}@${c.raw?.meta?.versionId}`).join();
-    const t = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      loadComments(target, true).then((fresh) => setList((cur) => (cur && sig(cur) === sig(fresh) ? cur : fresh))).catch(() => {});
-    }, 7000);
-    return () => clearInterval(t);
-  }, [target, live]);
+    loadComments(target, true).then((fresh) => setList((cur) => (cur && sig(cur) === sig(fresh) ? cur : fresh))).catch(() => {});
+  };
+  useLive({ object: target }, reload, reload);
   const post = async () => {
     if (!draft.trim() || busy) return;
     setBusy(true);

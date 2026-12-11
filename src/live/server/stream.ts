@@ -94,7 +94,9 @@ export function streams(bus: Bus, subs: Subscriptions, base: string) {
         open.add(handleRef);
         for (const s of mine) subs.attached(s, true);
         ctl.enqueue(enc.encode(`retry: 2000\n: JiraFHIR stream for ${ids.join(",")}\n\n`));
-        for (const s of mine) send("fhir-notification", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "handshake", eventsSinceStart: s.count }));
+        // The handshake's id (on a fresh connection) is the latest event number, so even a client
+        // that sees no event before a disconnect resumes exactly (or is told about a gap).
+        mine.forEach((s, k) => send("fhir-notification", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "handshake", eventsSinceStart: s.count }), last == null && k === mine.length - 1 ? bus.latest : undefined));
         // Resume: replay what was missed, or say it can't be.
         if (last != null) {
           const missed = bus.since(last);
