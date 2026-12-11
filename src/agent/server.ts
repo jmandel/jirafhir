@@ -1,0 +1,241 @@
+// Agent tokens on the proxy (docs/agent-pivots.md, "Tokens"): the /auth/agent-tokens
+// endpoints, bearer verification, the per-write scope check and the Provenance agents for a
+// token write. server.ts wires these in; everything else about writes stays in its RULES.
+//
+//  - A token is a Basic (code agent-token) plus a Device, both written straight to the FHIR
+//    server by this module. Clients can never write agent-token Basics through /fhir.
+//  - Only an HMAC-SHA256 of the secret (keyed with SESSION_SECRET) is stored.
+//  - A request with `Authorization: Bearer jft_<id>.<secret>` acts as the token's owner. An
+//    unknown, expired or revoked token is refused with 401 (reads included, so an agent
+//    learns at once that its token is dead). Tokens cannot create or manage tokens.
+//  - Each write is held to the token's scope (form:, issue:, space:, account); PUTs need If-Match.
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { CS_KIND, SYS_SPACE_KEY } from "../model";
+import { spaceOf } from "../forms/model";
+import {
+  DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, TOKEN_PREFIX, basicToToken, formatScope, isTokenBasic, parseScope,
+  tokenDevice, tokenState, tokenToBasic, type Scope, type TokenRecord,
+} from "./model";
+
+/** The agent behind a token write: who it acts for, its Device and its scope. */
+export interface Agent { token: string; device: string; label: string; owner: string; scope: Scope }
+/** The proxy's view of one write (server.ts `Write`). */
+export interface AgentWrite { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; current?: any; ifMatch?: string; fullUrl?: string }
+
+type Deny = (status: number, message: string, code?: string) => Error;
+interface Deps {
+  upstream: string;
+  pepper: string;
+  deny: Deny;
+  /** A read from the FHIR server (undefined when not found). */
+  read: (path: string) => Promise<any>;
+  /** The form a canonical names (url|version, or the latest version of a url). */
+  resolveForm: (canonical: string | undefined) => Promise<any>;
+  practitionerName: (id: string) => Promise<string>;
+}
+
+const LAST_USED_EVERY = 10 * 60_000;
+const CACHE_FOR = 30_000;
+
+export function agentAuth(d: Deps) {
+  const hash = (secret: string) => createHmac("sha256", d.pepper).update(secret).digest("base64url");
+  const cache = new Map<string, { t: TokenRecord; at: number }>();
+
+  async function put(path: string, body: any) {
+    const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(`PUT ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
+    return r.json();
+  }
+  async function transaction(entry: any[]) {
+    const r = await fetch(d.upstream, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify({ resourceType: "Bundle", type: "transaction", entry }) });
+    if (!r.ok) throw new Error(`transaction: ${r.status} ${(await r.text()).slice(0, 300)}`);
+    return r.json();
+  }
+  async function load(id: string, fresh = false): Promise<TokenRecord | undefined> {
+    const c = cache.get(id);
+    if (!fresh && c && Date.now() - c.at < CACHE_FOR) return c.t;
+    const b = await d.read(`Basic/${id}`);
+    if (!b || !isTokenBasic(b)) { cache.delete(id); return; }
+    const t = basicToToken(b);
+    cache.set(id, { t, at: Date.now() });
+    return t;
+  }
+
+  /** Who a request acts as when it carries a bearer token (throws 401 for a bad one); undefined without one. */
+  async function fromBearer(req: Request): Promise<Agent | undefined> {
+    const h = req.headers.get("authorization");
+    if (!h) return;
+    const m = /^Bearer\s+(\S+)$/i.exec(h.trim());
+    if (!m) throw d.deny(401, "Authorization must be `Bearer jft_<id>.<secret>` (an agent token from /settings/agent-tokens)", "login");
+    const tm = new RegExp(`^${TOKEN_PREFIX}([A-Za-z0-9-]{1,64})\\.([A-Za-z0-9_-]{16,})$`).exec(m[1]);
+    const t = tm ? await load(tm[1]) : undefined;
+    const want = t?.secretHash, got = tm ? hash(tm[2]) : "";
+    if (!t || !want || want.length !== got.length || !timingSafeEqual(Buffer.from(want), Buffer.from(got))) throw d.deny(401, "Unknown agent token", "login");
+    const state = tokenState(t);
+    if (state !== "active") throw d.deny(401, `This agent token was ${state === "revoked" ? `revoked on ${t.revoked}` : `valid until ${t.expires}`}; ask its owner for a new one`, "login");
+    const scope = parseScope(t.scope);
+    if (!scope) throw d.deny(401, `This agent token has an unreadable scope (${t.scope})`, "login");
+    // Last used, at most every few minutes (a write to the FHIR server per request would be wasteful).
+    if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
+      t.lastUsed = new Date().toISOString();
+      load(t.id, true).then((cur) => cur && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }))).catch(() => {});
+    }
+    return { token: t.id, device: t.device, label: t.label, owner: t.owner, scope };
+  }
+
+  // ---------- scope ----------
+  /** Is this resource (of `type`) inside the space Group/<groupId> with key `key`? */
+  async function inSpace(type: string, r: any, all: AgentWrite[], groupId: string, key: string, depth = 0): Promise<boolean> {
+    if (!r) return false;
+    switch (type) {
+      case "Task": return r.groupIdentifier?.value === key;
+      case "Group": return r.id === groupId;
+      case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
+      case "Questionnaire": return spaceOf(r) === groupId;
+      case "QuestionnaireResponse": { const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId); }
+      case "Communication": {
+        const about = r.partOf?.[0]?.reference as string | undefined;
+        if (!about || depth > 2) return false;
+        const inTx = all.find((w) => w.resource && (w.fullUrl === about || `${w.type}/${w.id}` === about));
+        if (inTx) return inSpace(inTx.type, inTx.resource, all, groupId, key, depth + 1);
+        const [t, id] = about.split("/");
+        return inSpace(t, await d.read(`${t}/${id}`), all, groupId, key, depth + 1);
+      }
+      default: return false;
+    }
+  }
+
+  /**
+   * Hold one write to the token's scope (throws 403/428). Called for every write of a
+   * request made with a token, before the type's own rule. Agent tokens themselves are
+   * refused for everyone in `guard`.
+   */
+  async function checkScope(w: AgentWrite, all: AgentWrite[], a: Agent) {
+    const what = `${w.method} ${w.type}${w.id ? `/${w.id}` : ""}`;
+    const refuse = (why: string) => d.deny(403, `The agent token “${a.label}” has scope ${formatScope(a.scope)}: ${why} (${what})`);
+    if (w.method === "PUT" && !w.ifMatch) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
+    const s = a.scope;
+    if (s.kind === "account") return;
+    if (s.kind === "form") {
+      if (w.type !== "QuestionnaireResponse" || w.method === "DELETE") throw refuse("it may only create and amend responses to its form");
+      for (const r of [w.resource, w.current]) if (r && (r.questionnaire ?? "").split("|")[0] !== s.url) throw refuse(`the response is to ${r.questionnaire ?? "no form"}, not ${s.url}`);
+      return;
+    }
+    if (s.kind === "issue") {
+      if (w.type === "Task") {
+        if (w.method !== "PUT" || w.id !== s.id) throw refuse(`it may only update Task/${s.id}`);
+        return;
+      }
+      if (w.type === "Communication" && w.method !== "DELETE") {
+        for (const r of [w.resource, w.current]) if (r && r.partOf?.[0]?.reference !== `Task/${s.id}`) throw refuse(`comments must be on Task/${s.id} (partOf), not ${r.partOf?.[0]?.reference ?? "nothing"}`);
+        return;
+      }
+      throw refuse(`it may only update Task/${s.id} and post or edit comments on it`);
+    }
+    // space
+    const g = await d.read(`Group/${s.id}`);
+    const key = g?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
+    if (!key) throw refuse(`the space Group/${s.id} no longer exists`);
+    for (const r of [w.resource, w.current]) {
+      if (r && !(await inSpace(w.type, r, all, s.id, key))) throw refuse(`${w.type}${r.id ? `/${r.id}` : ""} is not in the space ${key}`);
+    }
+  }
+
+  /** For every caller: agent-token records are never written through /fhir. */
+  function guard(w: AgentWrite) {
+    if (w.type === "Basic" && (isTokenBasic(w.resource) || isTokenBasic(w.current))) throw d.deny(403, "Agent tokens are managed with /auth/agent-tokens (or /settings/agent-tokens), not written through /fhir");
+  }
+
+  /** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */
+  function provenanceAgents(who: string | undefined, a?: Agent): any[] {
+    const author = {
+      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
+      who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
+    };
+    if (!a) return [author];
+    return [author, {
+      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "performer", display: "Performer" }] },
+      who: { reference: `Device/${a.device}`, display: a.label },
+      onBehalfOf: { reference: `Practitioner/${a.owner}` },
+    }];
+  }
+
+  // ---------- /auth/agent-tokens ----------
+  const json = (body: any, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const err = (status: number, message: string) => json({ error: message }, status);
+  const publicView = (t: TokenRecord, writes?: number) => {
+    const { secretHash: _h, ...rest } = t;
+    return { ...rest, state: tokenState(t), ...(writes != null ? { writes } : {}) };
+  };
+  async function mine(owner: string): Promise<TokenRecord[]> {
+    const b = await d.read(`Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`);
+    return (b?.entry || []).map((e: any) => basicToToken(e.resource)).sort((x: TokenRecord, y: TokenRecord) => y.created.localeCompare(x.created));
+  }
+  async function revoke(t: TokenRecord, owner: string) {
+    const revoked = { ...t, revoked: new Date().toISOString() };
+    await transaction([
+      { resource: tokenToBasic(revoked), request: { method: "PUT", url: `Basic/${t.id}` } },
+      { resource: tokenDevice(revoked, await d.practitionerName(owner)), request: { method: "PUT", url: `Device/${t.device}` } },
+    ]);
+    cache.delete(t.id);
+    return revoked;
+  }
+  async function checkTarget(s: Scope): Promise<string | undefined> {
+    if (s.kind === "form") return (await d.resolveForm(s.url)) ? undefined : `No form has the url ${s.url}`;
+    if (s.kind === "issue") return (await d.read(`Task/${s.id}`)) ? undefined : `Task/${s.id} does not exist`;
+    if (s.kind === "space") return (await d.read(`Group/${s.id}`)) ? undefined : `Group/${s.id} does not exist`;
+  }
+
+  /**
+   * POST /auth/agent-tokens {label, scope, expiresInDays}   create (answers with the bearer once)
+   * GET  /auth/agent-tokens                                  your tokens, with the writes each made
+   * POST /auth/agent-tokens/<id>/revoke                      revoke one
+   * POST /auth/agent-tokens/revoke-all                       revoke all of yours
+   * The user is whoever the request acts as (GitHub session or X-JiraFHIR-Acting-As).
+   */
+  async function route(req: Request, user: string | undefined): Promise<Response> {
+    if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself");
+    if (!user) return err(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) first");
+    const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
+    if (req.method === "GET" && !path) {
+      const ts = await mine(user);
+      const counts = await Promise.all(ts.map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0)));
+      return json({ tokens: ts.map((t, k) => publicView(t, counts[k])) });
+    }
+    if (req.method !== "POST") return err(405, `${req.method} is not supported here`);
+    if (path === "revoke-all") {
+      const live = (await mine(user)).filter((t) => tokenState(t) === "active");
+      for (const t of live) await revoke(t, user);
+      return json({ revoked: live.length });
+    }
+    const rm = /^([A-Za-z0-9-]{1,64})\/revoke$/.exec(path);
+    if (rm) {
+      const t = await load(rm[1], true);
+      if (!t || t.owner !== user) return err(404, `You have no agent token ${rm[1]}`);
+      return json(publicView(t.revoked ? t : await revoke(t, user)));
+    }
+    if (path) return err(404, "Not found");
+    const body: any = await req.json().catch(() => ({}));
+    const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
+    const scope = parseScope(String(body.scope ?? ""));
+    if (!scope) return err(400, "scope must be form:<Questionnaire url>, issue:<Task id>, space:<Group id> or account");
+    const bad = await checkTarget(scope);
+    if (bad) return err(400, bad);
+    const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);
+    if (!Number.isFinite(days) || days <= 0 || days > MAX_LIFETIME_DAYS) return err(400, `expiresInDays must be between 1 and ${MAX_LIFETIME_DAYS}`);
+    const suffix = randomBytes(8).toString("hex");
+    const secret = randomBytes(24).toString("base64url");
+    const now = new Date();
+    const t: TokenRecord = {
+      id: `at-${suffix}`, device: `agent-${suffix}`, label, scope: formatScope(scope), owner: user,
+      created: now.toISOString(), expires: new Date(now.getTime() + days * 864e5).toISOString(), secretHash: hash(secret),
+    };
+    await transaction([
+      { resource: tokenDevice(t, await d.practitionerName(user)), request: { method: "PUT", url: `Device/${t.device}` } },
+      { resource: tokenToBasic(t), request: { method: "PUT", url: `Basic/${t.id}` } },
+    ]);
+    return json({ ...publicView(t), token: `${TOKEN_PREFIX}${t.id}.${secret}` }, 201);
+  }
+
+  return { fromBearer, checkScope, guard, provenanceAgents, route };
+}

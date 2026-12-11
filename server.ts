@@ -6,6 +6,9 @@ import { CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, issueToTask, type Issue
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
+import { agentAuth, type Agent } from "./src/agent/server";
+import { VIA_TYPES, setVia } from "./src/agent/model";
+import { llmsFull, llmsShort } from "./src/agent/llms";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -355,7 +358,7 @@ const RULES: Record<string, Rule> = {
 };
 
 /** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
-async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[]) {
+async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[], agent?: Agent) {
   const rule = RULES[w.type];
   if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes", "login");
@@ -367,10 +370,13 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
   if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  // Agent tokens: their records are never written through /fhir, and a token write stays inside its scope.
+  agents.guard(w);
+  if (agent) await agents.checkScope(w, all, agent);
   await rule(w, who, all, extra);
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", who: string | undefined) {
+function provenance(target: string, activity: "CREATE" | "UPDATE", who: string | undefined, agent?: Agent) {
   return {
     resourceType: "Provenance",
     // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
@@ -378,21 +384,28 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", who: string |
     target: [{ reference: target }],
     recorded: new Date().toISOString(),
     activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
-    agent: [{
-      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
-      // Anonymous: a submission to a public form without an account.
-      who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
-    }],
+    // The acting user as author ("Anonymous": a public form answered without an account); a
+    // token write adds the token's Device as performer, on the user's behalf.
+    agent: agents.provenanceAgents(who, agent),
   };
 }
 
+/** Agent tokens: bearer verification, scope checks, Provenance agents and /auth/agent-tokens (src/agent/server.ts). */
+const agents = agentAuth({
+  upstream: UPSTREAM, pepper: SECRET, read, resolveForm, practitionerName,
+  deny: (status, message, code) => new Denied(status, message, code),
+});
+
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
-async function buildTransaction(writes: Write[], who: string | undefined) {
+async function buildTransaction(writes: Write[], who: string | undefined, agent?: Agent) {
   await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
-  for (const w of writes) await check(w, who, writes, extra);
+  for (const w of writes) await check(w, who, writes, extra, agent);
+  // "Via agent": Tasks, comments and responses written with a token name its Device; any other write clears it.
+  const via = agent && { device: agent.device, label: agent.label };
+  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
   const entry: any[] = writes.map((w) => ({
     ...(w.fullUrl ? { fullUrl: w.fullUrl } : {}),
     ...(w.resource ? { resource: w.resource } : {}),
@@ -410,18 +423,18 @@ async function buildTransaction(writes: Write[], who: string | undefined) {
     }
     if (w.method === "POST") entry[k].fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
     const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
-    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", who), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", who, agent), request: { method: "POST", url: "Provenance" } });
   }
   // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
   for (const x of extra) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
-    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, who), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, who, agent), request: { method: "POST", url: "Provenance" } });
   }
   return { tx: { resourceType: "Bundle", type: "transaction", entry }, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
 }
 
 /** A write from the browser: a single POST/PUT/DELETE or a transaction Bundle. */
-async function write(req: Request, path: string, json: any, who: string | undefined): Promise<Response> {
+async function write(req: Request, path: string, json: any, who: string | undefined, agent?: Agent): Promise<Response> {
   const single = path !== "";
   let writes: Write[];
   if (!single) {
@@ -441,7 +454,7 @@ async function write(req: Request, path: string, json: any, who: string | undefi
   // else took that number first (409), build the transaction again from fresh reads.
   let r: Response, res: any;
   for (let tries = 0; ; tries++) {
-    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), who);
+    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), who, agent);
     r = await fetch(UPSTREAM, {
       method: "POST",
       headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
@@ -482,13 +495,19 @@ async function proxy(req: Request): Promise<Response> {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, authorization",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
   }
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
+  // An agent token acts as its owner; a bad one is refused (401) even for reads.
+  let agent: Agent | undefined;
+  try { agent = await agents.fromBearer(req); } catch (e) {
+    if (e instanceof Denied) return fhirResponse(outcome(e.code, e.message), e.status, new Headers({ "content-type": "application/fhir+json" }));
+    throw e;
+  }
   const headers = new Headers();
   for (const h of ["accept", "content-type", "prefer", "cache-control"]) {
     const v = req.headers.get(h);
@@ -512,9 +531,9 @@ async function proxy(req: Request): Promise<Response> {
       return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
     } else {
       // No account: refused per write in check(), apart from answering a public form.
-      const who = await actor(req);
+      const who = agent ? agent.owner : await actor(req);
       try {
-        return await write(req, path, json, who);
+        return await write(req, path, json, who, agent);
       } catch (e) {
         if (e instanceof Denied) return fhirResponse(outcome(e.code, e.message), e.status, new Headers({ "content-type": "application/fhir+json" }));
         throw e;
@@ -522,6 +541,13 @@ async function proxy(req: Request): Promise<Response> {
     }
   }
   const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
+  // The CapabilityStatement points agents at the guide.
+  if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
+    const cs = await r.json();
+    cs.implementation = { ...(cs.implementation || {}), description: `JiraFHIR (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
+    for (const rest of cs.rest || []) rest.documentation = `JiraFHIR: a Jira-style workspace on this FHIR server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
+    return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
+  }
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
     const v = r.headers.get(h);
@@ -562,6 +588,9 @@ async function githubCallback(req: Request): Promise<Response> {
   return new Response(null, { status: 302, headers });
 }
 
+/** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
+const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
+
 Bun.serve({
   port: PORT,
   development: process.env.NODE_ENV !== "production",
@@ -581,6 +610,10 @@ Bun.serve({
       return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `jf_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
     },
     "/auth/callback": githubCallback,
+    "/auth/agent-tokens": async (req) => agents.route(req, await actor(req)),
+    "/auth/agent-tokens/*": async (req) => agents.route(req, await actor(req)),
+    "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
+    "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "jf_session=; Path=/; Max-Age=0" } }),
     "/*": index,
   },
