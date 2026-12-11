@@ -80,9 +80,6 @@ export interface Track {
   roles: Role[]; scenarios: Scenario[]; scenarioNotes?: string; testScripts?: string; testingTools: string[]; security?: string;
   otherSections: { heading?: string; text?: string }[]; links: LinkRef[];
 }
-export const emptyTrack = (title = ""): Track => ({
-  title, leads: [], specifications: [], expectedParticipants: [], zulip: [], kickoff: {}, roles: [], scenarios: [], testingTools: [], otherSections: [], links: [],
-});
 
 export type KeyDateKind = "proposals-due" | "lead-kickoff" | "touchpoint" | "early-bird" | "drop-date" | "kickoff-window" | "info-session" | "event" | "ballot" | "other";
 export interface KeyDate {

@@ -408,7 +408,6 @@ const SIA = "smart-imaging-2027-01-track";
 console.log("# Wiki pages");
 {
   const C = "u-lloydbot";
-  const md = (text: string) => [{ url: EXT_PAGE.markdown, valueMarkdown: text }];
   const newPage = (over: any = {}) => pageComposition({ title: `Proxy test page ${Date.now()}`, space: "proj-sig", sections: markdownToSections("Intro\n\n## Notes\n\nSome notes."), author: A, ...over });
   expect("anonymous page create", (await req(null, "POST", "Composition", newPage())).status, 401);
   expect("a page whose subject is not a space", (await req(A, "POST", "Composition", { ...newPage(), subject: { reference: "Practitioner/u-you" } })).status, 422);
