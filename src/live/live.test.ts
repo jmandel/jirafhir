@@ -1,0 +1,235 @@
+// Live events: the bus (numbering, replay, gap), topic matching, the SSE stream (handshake,
+// Last-Event-ID resume, gap) and rest-hook delivery against a local receiver. The FHIR server is a
+// small in-memory stand-in, so these run without HAPI.
+import { afterAll, describe, expect, test } from "bun:test";
+import { Bus, type ChangeEvent } from "./server/bus";
+import { subscriptions } from "./server/subscriptions";
+import { streams } from "./server/stream";
+import { factsBuilder } from "./server/facts";
+import { BP, CS_CHANNEL_TYPE, filtersAccept, parseFilters, topicUrl, triggers, type Facts } from "./topics";
+import { readNotification } from "./notification";
+
+const facts = (x: Partial<Facts>): Facts => ({ type: "Task", id: "t1", version: "2", action: "update", kind: "issue", about: [], ...x });
+const change = (x: Partial<Facts>) => ({ kind: "change" as const, facts: facts(x), actor: { method: "picked" as const, practitioner: "u-you" }, source: "proxy" as const });
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+describe("bus", () => {
+  test("numbers only go up, and are the same across listeners", async () => {
+    const bus = new Bus();
+    const seen: number[] = [];
+    bus.listen((e) => seen.push(e.seq));
+    const a = bus.publish<ChangeEvent>(change({}));
+    const b = bus.publish<ChangeEvent>(change({}));
+    await tick();
+    expect(b.seq).toBeGreaterThan(a.seq);
+    expect(seen).toEqual([a.seq, b.seq]);
+    expect(a.seq).toBeGreaterThan(bus.bootSeq);
+  });
+  test("since(n) replays what came after n; older than the buffer or before boot is a gap", async () => {
+    const bus = new Bus();
+    const a = bus.publish<ChangeEvent>(change({ id: "a" }));
+    const b = bus.publish<ChangeEvent>(change({ id: "b" }));
+    const c = bus.publish<ChangeEvent>(change({ id: "c" }));
+    await tick();
+    const r = bus.since(a.seq);
+    expect(r === "gap" ? r : r.map((e) => e.seq)).toEqual([b.seq, c.seq]);
+    expect(bus.since(c.seq)).toEqual([]);
+    expect(bus.since(bus.bootSeq - 1)).toBe("gap"); // from a previous server process
+    expect(bus.since(bus.bootSeq)).not.toBe("gap");
+  });
+  test("the buffer is bounded; a resume older than it gets a gap", async () => {
+    const bus = new Bus();
+    const first = bus.publish<ChangeEvent>(change({}));
+    for (let i = 0; i < 5010; i++) bus.publish<ChangeEvent>(change({ id: `x${i}` }));
+    await tick(20);
+    expect(bus.since(first.seq)).toBe("gap");
+    const r = bus.since(bus.latest - 10);
+    expect(r === "gap" ? r : r.length).toBe(10);
+  });
+});
+
+describe("topics", () => {
+  test("filters parse in the backport forms", () => {
+    expect(parseFilters(["Task?space=SIG,DEMO", "status=done"])).toEqual({ space: ["SIG", "DEMO"], status: ["done"] });
+    expect(parseFilters(["Task.space=SIG"])).toEqual({ space: ["SIG"] });
+    expect(typeof parseFilters(["nonsense"])).toBe("string");
+  });
+  test("triggers and filters", () => {
+    const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIG" });
+    expect(triggers("decision-decided", done)).toBe(true);
+    expect(triggers("decision-decided", { ...done, prevColumn: "done" })).toBe(false);
+    expect(triggers("issue-changed", done) && filtersAccept({ space: ["SIG"], status: ["done"] }, done)).toBe(true);
+    expect(filtersAccept({ space: ["IGP"] }, done)).toBe(false);
+    const comment = facts({ type: "Communication", kind: "comment", action: "create", about: ["Task/t9"], mentioned: ["u-you"] });
+    expect(triggers("comment-posted", comment) && filtersAccept({ focus: ["Task/t9"], mentioned: ["Practitioner/u-you"] }, comment)).toBe(true);
+    const qr = facts({ type: "QuestionnaireResponse", kind: "response", action: "update", qrStatus: "completed", prevQrStatus: "in-progress", form: "https://x/Q/a" });
+    expect(triggers("form-response-submitted", qr) && filtersAccept({ form: ["https://x/Q/a"] }, qr)).toBe(true);
+    expect(triggers("form-response-submitted", { ...qr, prevQrStatus: "completed" })).toBe(false);
+    expect(filtersAccept({ nosuch: ["x"] }, qr)).toBe(false);
+  });
+});
+
+// ---------- a stand-in FHIR server (Subscriptions only) and a rest-hook receiver ----------
+const store = new Map<string, any>();
+let n = 0;
+const fake = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const m = /^\/fhir\/Subscription(?:\/([^/]+))?$/.exec(u.pathname);
+    if (!m) return new Response("not found", { status: 404 });
+    if (req.method === "POST") { const r = { ...(await req.json()), id: `s${++n}`, meta: { versionId: "1" } }; store.set(r.id, r); return Response.json(r, { status: 201 }); }
+    if (req.method === "PUT") { const r = await req.json(); r.meta = { versionId: String(Number(store.get(m[1])?.meta?.versionId ?? 0) + 1) }; store.set(m[1], r); return Response.json(r); }
+    if (req.method === "DELETE") { store.delete(m[1]!); return new Response(null, { status: 204 }); }
+    if (m[1]) return store.has(m[1]) ? Response.json(store.get(m[1])) : new Response("gone", { status: 404 });
+    return Response.json({ resourceType: "Bundle", entry: [...store.values()].map((resource) => ({ resource })) });
+  },
+});
+const received: any[] = [];
+let failHook = false;
+const hook = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    received.push({ at: Date.now(), headers: Object.fromEntries(req.headers), body: await req.json() });
+    return new Response(null, { status: failHook ? 500 : 200 });
+  },
+});
+afterAll(() => { fake.stop(true); hook.stop(true); });
+
+class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
+function setup() {
+  const bus = new Bus();
+  const subs = subscriptions({
+    upstream: `http://localhost:${fake.port}/fhir`, publicUrl: "https://jf.test", production: false, pepper: "p",
+    facts: factsBuilder(async () => undefined), deny: (s, m, c) => new Denied(s, m, c), tokenActive: async () => true, bus, retryMs: [30, 30, 30],
+  });
+  return { bus, subs, sse: streams(bus, subs, "https://jf.test/fhir") };
+}
+const sseSub = (filter: string) => ({
+  resourceType: "Subscription", status: "requested", criteria: topicUrl("space-activity"),
+  _criteria: { extension: [{ url: BP.filterCriteria, valueString: filter }] },
+  channel: { type: "rest-hook", _type: { extension: [{ url: BP.channelType, valueCoding: { system: CS_CHANNEL_TYPE, code: "sse" } }] } },
+});
+const you = { practitioner: "u-you", method: "picked" };
+
+/** Read SSE frames from a Response until `until` says stop (or timeout). */
+async function frames(res: Response, until: (fs: { event: string; id?: string; data: any }[]) => boolean, ms = 3000) {
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const out: { event: string; id?: string; data: any }[] = [];
+  let buf = "";
+  const stop = Date.now() + ms;
+  while (!until(out) && Date.now() < stop) {
+    const r = await Promise.race([reader.read(), tick(stop - Date.now()).then(() => ({ done: true, value: "" }))]) as any;
+    if (r.done) break;
+    buf += r.value;
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const f = buf.slice(0, i); buf = buf.slice(i + 2);
+      const ev = /^event: (.*)$/m.exec(f)?.[1];
+      if (!ev) continue;
+      out.push({ event: ev, id: /^id: (.*)$/m.exec(f)?.[1], data: JSON.parse(/^data: (.*)$/m.exec(f)?.[1] ?? "null") });
+    }
+  }
+  reader.cancel().catch(() => {});
+  return out;
+}
+const refuse = (status: number, code: string, text: string) => Response.json({ code, text }, { status });
+
+describe("SSE stream", () => {
+  test("handshake, then a notification Bundle per matching event; others are filtered out", async () => {
+    const { bus, subs, sse } = setup();
+    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
+    expect(w.status).toBe(201);
+    const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), you, refuse);
+    setTimeout(() => { bus.publish(change({ id: "other", space: "IGP" })); bus.publish(change({ id: "mine", space: "SIG", version: "7" })); }, 50);
+    const fs = await frames(res, (f) => f.filter((x) => x.event === "fhir-notification").length >= 2);
+    expect(fs[0].event).toBe("fhir-notification");
+    expect(readNotification(fs[0].data).type).toBe("handshake");
+    const ev = readNotification(fs[1].data);
+    expect(ev.type).toBe("event-notification");
+    expect(ev.events[0].focus).toBe("Task/mine/_history/7");
+    expect(fs[1].data.entry[1].fullUrl).toBe("https://jf.test/fhir/Task/mine");
+    expect(fs[1].data.entry[0].resource.meta.profile[0]).toBe(BP.statusProfile);
+    expect(Number(fs[1].id)).toBe(ev.events[0].n);
+  });
+
+  test("Last-Event-ID resume replays exactly what was missed; an id from before a restart gets gap", async () => {
+    const { bus, subs, sse } = setup();
+    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
+    const e1 = bus.publish(change({ id: "e1", space: "SIG" }));
+    bus.publish(change({ id: "e2", space: "SIG" }));
+    bus.publish(change({ id: "x", space: "IGP" }));
+    bus.publish(change({ id: "e3", space: "SIG" }));
+    await tick();
+    const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`, { headers: { "last-event-id": String(e1.seq) } }), you, refuse);
+    const fs = (await frames(res, (f) => f.filter((x) => x.event === "fhir-notification").length >= 3)).filter((x) => x.event === "fhir-notification").slice(1);
+    expect(fs.map((f) => readNotification(f.data).events[0].focus)).toEqual(["Task/e2/_history/2", "Task/e3/_history/2"]);
+
+    const old = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}&lastEventId=${bus.bootSeq - 5}`), you, refuse);
+    const gf = await frames(old, (f) => f.some((x) => x.event === "gap"));
+    const gap = gf.find((x) => x.event === "gap")!;
+    expect(gap.data.lastEventId).toBe(String(bus.bootSeq - 5));
+    expect(Number(gap.id)).toBe(bus.latest);
+  });
+
+  test("only the owner may stream; a binding token works once", async () => {
+    const { subs, sse } = setup();
+    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
+    expect(sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), { practitioner: "u-other" }, refuse).status).toBe(403);
+    const t = subs.bindingToken([w.body.id], you);
+    expect(sse.handle(new Request(`https://jf.test/fhir/$stream?binding-token=${t.token}`), {}, refuse).status).toBe(200);
+    expect(sse.handle(new Request(`https://jf.test/fhir/$stream?binding-token=${t.token}`), {}, refuse).status).toBe(401);
+  });
+
+  test("messages (presence, doc-update) go to streams on that topic whose filters accept them", async () => {
+    const { bus, subs, sse } = setup();
+    const w = await subs.write("POST", undefined, { ...sseSub("subject=Task/t1"), criteria: topicUrl("presence") }, you);
+    expect(w.status).toBe(201);
+    const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), you, refuse);
+    setTimeout(() => {
+      bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t2" }, data: { no: 1 } });
+      bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t1", space: "SIG" }, data: { yes: 1 } });
+    }, 50);
+    const fs = await frames(res, (f) => f.some((x) => x.event === "presence"));
+    const p = fs.filter((x) => x.event === "presence");
+    expect(p.length).toBe(1);
+    expect(p[0].data.data).toEqual({ yes: 1 });
+  });
+});
+
+describe("rest-hook", () => {
+  test("handshake on create, notification on an event, suspended after failing", async () => {
+    const { bus, subs } = setup();
+    received.length = 0;
+    const body = {
+      resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"),
+      _criteria: { extension: [{ url: BP.filterCriteria, valueString: "Task?space=SIG" }] },
+      channel: { type: "rest-hook", endpoint: `http://127.0.0.1:${hook.port}/hook`, header: ["X-Secret: s3"], _payload: { extension: [{ url: BP.payloadContent, valueCode: "full-resource" }] } },
+    };
+    const w = await subs.write("POST", undefined, body, you);
+    expect(w.status).toBe(201);
+    expect(w.body.status).toBe("active");
+    expect(readNotification(received[0].body).type).toBe("handshake");
+    expect(received[0].headers["x-secret"]).toBe("s3");
+    bus.publish({ ...change({ id: "t5", space: "SIG", version: "3" }), resource: { resourceType: "Task", id: "t5" } });
+    for (let i = 0; i < 50 && received.length < 2; i++) await tick(20);
+    const ev = received[1].body;
+    expect(readNotification(ev).events[0].focus).toBe("Task/t5/_history/3");
+    expect(ev.entry[1].resource).toEqual({ resourceType: "Task", id: "t5" });
+
+    failHook = true;
+    bus.publish(change({ id: "t6", space: "SIG" }));
+    for (let i = 0; i < 100 && subs.get(w.body.id)?.status !== "error"; i++) await tick(20);
+    expect(subs.get(w.body.id)?.status).toBe("error");
+    failHook = false;
+  });
+
+  test("an endpoint that fails the handshake is refused, and http is only for loopback", async () => {
+    const { subs } = setup();
+    failHook = true;
+    const body = (endpoint: string) => ({ resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"), channel: { type: "rest-hook", endpoint } });
+    await expect(subs.write("POST", undefined, body(`http://127.0.0.1:${hook.port}/hook`), you)).rejects.toThrow(/handshake/);
+    failHook = false;
+    await expect(subs.write("POST", undefined, body("http://example.org/hook"), you)).rejects.toThrow(/https/);
+  });
+});

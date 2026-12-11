@@ -65,6 +65,8 @@ interface Deps {
   /** Is the agent token (Basic id) still active? */
   tokenActive: (tokenId: string) => Promise<boolean>;
   bus: Bus;
+  /** Delays between rest-hook retries (tests shorten them). */
+  retryMs?: number[];
 }
 
 const ext = (r: any, url: string) => (r?.extension || []).find((e: any) => e.url === url);
@@ -427,7 +429,8 @@ export function subscriptions(d: Deps) {
           await setStored(s, { status: "error" });
           return;
         }
-        s.retryAt = Date.now() + RETRY_MS[Math.min(s.failures - 1, RETRY_MS.length - 1)];
+        const delays = d.retryMs ?? RETRY_MS;
+        s.retryAt = Date.now() + delays[Math.min(s.failures - 1, delays.length - 1)];
       }
     } finally {
       s.sending = false;
