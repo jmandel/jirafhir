@@ -6,7 +6,9 @@
 // version of any workspace resource (issues, comments, pages and their drafts, forms, responses,
 // spaces, sprints and filters), not only in the resource named by the image's securityContext,
 // so an image copied into another issue is kept too. Any read that fails stops the sweep with
-// nothing deleted. Old versions are not looked at: an image removed from a page's current
+// nothing deleted. Right before each delete, the resources written since the scan began are
+// searched again (`_lastUpdated`), so an image pasted during the sweep is kept; if that re-check
+// fails, the image is kept too. Old versions are not looked at: an image removed from a page's current
 // version goes, and that page's older versions show a broken image (the trade-off for not
 // keeping every image ever pasted). A deleted Binary is expunged (its bytes leave the database)
 // along with the Provenance of its upload.
@@ -26,6 +28,8 @@ export interface SweepOptions {
   /** Only these Binary ids are candidates (tests on a shared server use this). */
   only?: Iterable<string>;
   log?: (msg: string) => void;
+  /** Runs after the scan, before the deletes (tests add a reference here). */
+  afterScan?: () => Promise<void>;
 }
 
 async function get(url: string): Promise<string> {
@@ -44,6 +48,22 @@ async function* pages(first: string): AsyncGenerator<string> {
   }
 }
 
+/** Writes this long before the scan began are re-checked too (clock differences with the FHIR server). */
+const RECHECK_MARGIN_MS = 10 * 60_000;
+
+/**
+ * Does any current resource of the scanned types, last updated at or after `since`, mention
+ * /fhir/Binary/<id>? A reference written after the scan began must be in such a resource. (HAPI
+ * has no full-text search here: `_content` and `_text` answer HAPI-1192, fulltext not enabled;
+ * so the search is by `_lastUpdated` and the text is matched here.)
+ */
+async function referencedSince(upstream: string, id: string, since: string): Promise<boolean> {
+  for (const type of SCAN_TYPES) {
+    for await (const text of pages(`${upstream}/${type}?_lastUpdated=ge${encodeURIComponent(since)}&_count=500`)) if (binaryIdsIn(text).has(id)) return true;
+  }
+  return false;
+}
+
 /** One sweep. Resolves to the ids deleted and the candidates kept because something refers to them. */
 export async function sweepBinaries(o: SweepOptions): Promise<{ deleted: string[]; kept: string[] }> {
   const log = o.log ?? ((m: string) => console.log(m));
@@ -54,13 +74,28 @@ export async function sweepBinaries(o: SweepOptions): Promise<{ deleted: string[
     for (const e of JSON.parse(text).entry || []) if (e.resource?.id && (!only || only.has(e.resource.id))) candidates.push(e.resource.id);
   }
   if (!candidates.length) return { deleted: [], kept: [] };
+  // Anything written from here on may gain a reference the scan below does not see; the re-check
+  // before each delete looks at it. The margin covers clock differences with the FHIR server.
+  const scanStart = new Date(Date.now() - RECHECK_MARGIN_MS).toISOString();
   const referenced = new Set<string>();
   for (const type of SCAN_TYPES) {
     for await (const text of pages(`${o.upstream}/${type}?_count=500`)) for (const id of binaryIdsIn(text)) referenced.add(id);
   }
+  await o.afterScan?.();
   const kept = candidates.filter((id) => referenced.has(id));
   const deleted: string[] = [];
   for (const id of candidates.filter((id) => !referenced.has(id))) {
+    // Right before the delete: is it referenced now by something written since the scan began?
+    try {
+      if (await referencedSince(o.upstream, id, scanStart)) {
+        kept.push(id);
+        log(`image sweeper: kept Binary/${id}: referenced by a resource written during the sweep`);
+        continue;
+      }
+    } catch (e) {
+      log(`image sweeper: kept Binary/${id}: the re-check before deleting failed (${(e as Error).message})`);
+      continue;
+    }
     try {
       // HAPI won't delete a resource still referenced, so the upload's Provenance goes with it.
       const provs = JSON.parse(await get(`${o.upstream}/Provenance?target=Binary/${id}&_elements=id&_count=100`)).entry || [];

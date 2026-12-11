@@ -2,8 +2,9 @@
 // stored Subscriptions, the SSE channel, rest-hook delivery, the backstop reader and computed
 // events. server.ts wires this in at four places:
 //   - `committed(tx, res, principal)` right after a proxy transaction succeeded (the one emit site);
-//   - `route(req, path, principal)` in the proxy, for Subscription writes, the operations
-//     ($status, $events, $binding-token) and SubscriptionTopic reads;
+//   - `route(req, path, principal, ip, lease)` in the proxy, for Subscription writes, the operations
+//     ($status, $events, $binding-token), SubscriptionTopic reads and $process-message (bodies
+//     are read under the proxy's shared body budget, `lease`);
 //   - the `/fhir/$stream` route (`stream`);
 //   - RULES.Subscription, which refuses Subscriptions inside transaction Bundles.
 //
@@ -29,6 +30,7 @@ import { presenceService, PresenceError } from "./presence";
 import { docService, DocError, type DocPrincipal } from "./docs";
 import { CS_DOC, DOC_MAX_BYTES } from "../doc";
 import { TOPICS, topicBasic, topicCode } from "../topics";
+import { type BodyLease, readLimited } from "../../binary/server";
 
 export interface LiveDeps {
   upstream: string; publicUrl: string; production: boolean;
@@ -112,8 +114,16 @@ export function liveEvents(d: LiveDeps) {
    * Requests this module answers inside /fhir (undefined: not ours). `path` is relative to /fhir,
    * with the query string. Subscription searches and reads go to HAPI as usual.
    */
-  async function route(req: Request, path: string, p: ProxyPrincipal, ip?: string): Promise<Response | undefined> {
+  async function route(req: Request, path: string, p: ProxyPrincipal, ip?: string, lease?: BodyLease): Promise<Response | undefined> {
     const [pathname, query = ""] = path.split("?");
+    // A body is read within `max` bytes and the proxy's shared in-flight budget (`lease`, held
+    // until the answer is sent); a refusal is the Response to send.
+    const readBody = async (max: number, what: string): Promise<string | Response> => {
+      const r = await readLimited(req, max, lease);
+      if ("text" in r) return r.text;
+      if (r.refused === "busy") return json(outcome("transient", "The server is busy receiving other large requests; retry in a few seconds"), 503, { "retry-after": "2" });
+      return refuse(413, "too-costly", `${what} is at most ${max} bytes`);
+    };
     const q = new URLSearchParams(query);
     const who = lp(p, ip);
     // SubscriptionTopic/<code>: the topic as its R4 Basic (canonicals resolve on this server).
@@ -128,8 +138,8 @@ export function liveEvents(d: LiveDeps) {
     // $process-message: presence and co-editing messages; never forwarded to HAPI.
     if (pathname === "$process-message") {
       if (req.method !== "POST") return refuse(405, "not-supported", "$process-message is POST (a FHIR message Bundle)");
-      if (Number(req.headers.get("content-length") ?? 0) > DOC_MAX_BYTES) return refuse(413, "too-costly", `A message is at most ${DOC_MAX_BYTES} bytes`);
-      const raw = await req.text();
+      const raw = await readBody(DOC_MAX_BYTES, "A message");
+      if (raw instanceof Response) return raw;
       let system: string | undefined;
       try { system = JSON.parse(raw)?.entry?.[0]?.resource?.eventCoding?.system; } catch {}
       try {
@@ -169,9 +179,8 @@ export function liveEvents(d: LiveDeps) {
       if (!m) return refuse(403, "forbidden", `Conditional and bulk requests (${req.method} ${path}) are not allowed; address one Subscription by id`);
       if (req.method === "POST" ? m[1] : !m[1]) return refuse(403, "forbidden", req.method === "POST" ? "POST to Subscription to create one" : `${req.method} needs an id: Subscription/<id>`);
       if (!["POST", "PUT", "DELETE"].includes(req.method)) return refuse(405, "not-supported", `${req.method} is not supported`);
-      if (Number(req.headers.get("content-length") ?? 0) > 50_000) return refuse(413, "too-costly", "A Subscription is at most 50 kB");
-      const text = req.method === "DELETE" ? "" : await req.text();
-      if (text.length > 50_000) return refuse(413, "too-costly", "A Subscription is at most 50 kB");
+      const text = req.method === "DELETE" ? "" : await readBody(50_000, "A Subscription");
+      if (text instanceof Response) return text;
       let body: any;
       try { body = text ? JSON.parse(text) : undefined; } catch { return refuse(400, "structure", "The request body is not valid JSON"); }
       const r = await subs.write(req.method, m[1], body, who, req.headers.get("if-match") ?? undefined);
