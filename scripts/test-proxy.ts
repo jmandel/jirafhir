@@ -779,10 +779,15 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   // rest-hook delivery to a local receiver
   console.log("## rest-hook");
   const got: any[] = [];
-  const hook = Bun.serve({ port: 0, async fetch(q) { got.push(await q.json()); return new Response(null, { status: 200 }); } });
-  r = await create(A, sub("issue-changed", ["space=SIG"], `http://127.0.0.1:${hook.port}/hook`));
+  const secrets: string[] = [];
+  const hook = Bun.serve({ port: 0, async fetch(q) { secrets.push(q.headers.get("x-secret") ?? ""); got.push(await q.json()); return new Response(null, { status: 200 }); } });
+  const hookSub = sub("issue-changed", ["space=SIG"], `http://127.0.0.1:${hook.port}/hook`);
+  hookSub.channel.header = ["X-Secret: s3cr3t-value"];
+  r = await create(A, hookSub);
   expect("rest-hook Subscription (handshake answered)", r.status, 201, r.json);
   const rh = r.json;
+  assert("channel.header is stored encrypted (Subscriptions are readable by anyone)", !JSON.stringify((await req(null, "GET", `Subscription/${r.json.id}`)).json).includes("s3cr3t-value"));
+  assert("…and sent in clear to the endpoint", secrets[0] === "s3cr3t-value");
   assert("the receiver got the handshake first", got[0]?.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "handshake"));
   const tk = (await req(null, "GET", `Task/${sigTask.id}`)).json;
   r = await req(A, "PUT", `Task/${tk.id}`, tk, { "if-match": `W/"${tk.meta.versionId}"` });

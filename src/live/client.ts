@@ -24,6 +24,8 @@ export interface Notice {
   slot: "space" | "object" | "gap";
   /** Changed resources, versioned ("Task/x/_history/3"), and what they are about (partOf, subject, form). */
   refs: string[];
+  /** Just the changed resources (versioned), without what they are about. */
+  focus: string[];
   /** Every change in it was written by this tab. */
   own: boolean;
 }
@@ -222,9 +224,9 @@ function handle(event: string, data: string) {
       }
     }
     const own = focus.length > 0 && focus.every((f) => ownWrites.has(f));
-    emit({ slot, refs, own });
+    emit({ slot, refs, focus, own });
   } else if (event === "gap") {
-    emit({ slot: "gap", refs: [], own: false });
+    emit({ slot: "gap", refs: [], focus: [], own: false });
   } else if (event === "subscription-ended") {
     for (const k of ["space", "object"] as const) if (slots[k].id === d?.subscription) { slots[k].id = undefined; slots[k].want = undefined; }
     schedule();

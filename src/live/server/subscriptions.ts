@@ -22,7 +22,7 @@
 //    connected, and the sweeper deletes Subscriptions whose end has passed.
 //  - Subscriptions are listener state, not workspace data: they get no Provenance, and their own
 //    changes are not events.
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes, createHmac, createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { parseScope } from "../../agent/model";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, formatFilters, parseFilters, topicCode, topicDef, topicUrl, triggers, type Filters } from "../topics";
 import { notificationBundle, statusParameters, type NotifiedEvent } from "../notification";
@@ -75,6 +75,25 @@ export function subscriptions(d: Deps) {
   const base = `${d.publicUrl}/fhir`;
   const streamUrl = `${base}/$stream`;
   const subs = new Map<string, Sub>();
+  // channel.header values are secrets an endpoint checks, and Subscriptions are readable by
+  // anyone, so they are stored encrypted ("Name: enc1:<iv>.<tag>.<data>", AES-256-GCM).
+  const headerKey = createHash("sha256").update(`subscription-header:${d.pepper}`).digest();
+  const sealHeader = (h: string) => {
+    const i = h.indexOf(":"), name = h.slice(0, i).trim(), value = h.slice(i + 1).trim();
+    if (value.startsWith("enc1:")) return `${name}: ${value}`;
+    const iv = randomBytes(12), c = createCipheriv("aes-256-gcm", headerKey, iv);
+    const data = Buffer.concat([c.update(value, "utf8"), c.final()]);
+    return `${name}: enc1:${iv.toString("base64url")}.${c.getAuthTag().toString("base64url")}.${data.toString("base64url")}`;
+  };
+  const openHeader = (h: string) => {
+    const m = /^([^:]+):\s*enc1:([^.]+)\.([^.]+)\.(.*)$/.exec(h);
+    if (!m) return h;
+    try {
+      const dc = createDecipheriv("aes-256-gcm", headerKey, Buffer.from(m[2], "base64url"));
+      dc.setAuthTag(Buffer.from(m[3], "base64url"));
+      return `${m[1]}: ${Buffer.concat([dc.update(Buffer.from(m[4], "base64url")), dc.final()]).toString("utf8")}`;
+    } catch { return `${m[1]}: `; }
+  };
   const clientHash = (ip?: string) => createHmac("sha256", d.pepper).update(`client:${ip ?? "?"}`).digest("base64url").slice(0, 22);
 
   async function hapi(method: string, path: string, body?: any) {
@@ -95,7 +114,7 @@ export function subscriptions(d: Deps) {
     return {
       id: raw.id, version: raw.meta?.versionId, raw, topic, filters: stripWild(fs),
       channel: ctype?.system === CS_CHANNEL_TYPE && ctype.code === "sse" ? "sse" : "rest-hook",
-      endpoint: raw.channel?.endpoint, headers: raw.channel?.header || [],
+      endpoint: raw.channel?.endpoint, headers: (raw.channel?.header || []).map(openHeader),
       content: raw.channel?._payload?.extension?.find((e: any) => e.url === BP.payloadContent)?.valueCode ?? "id-only",
       heartbeat: ext(raw.channel, BP.heartbeatPeriod)?.valueUnsignedInt, timeout: ext(raw.channel, BP.timeout)?.valueUnsignedInt ?? 10,
       maxCount: ext(raw.channel, BP.maxCount)?.valuePositiveInt ?? 20,
@@ -289,7 +308,7 @@ export function subscriptions(d: Deps) {
         endpoint: channel === "sse" ? streamUrl : body.channel.endpoint,
         payload: "application/fhir+json",
         _payload: { extension: [{ url: BP.payloadContent, valueCode: content }] },
-        ...(channel === "rest-hook" && body.channel?.header?.length ? { header: body.channel.header } : {}),
+        ...(channel === "rest-hook" && body.channel?.header?.length ? { header: body.channel.header.map(sealHeader) } : {}),
       },
     };
     // rest-hook: a handshake before it is stored as active (on create, or when re-activated).

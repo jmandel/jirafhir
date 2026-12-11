@@ -65,7 +65,8 @@ function App() {
   const liveOn = useStore((s) => s.live);
   useEffect(() => { setLiveIdentity(me); setLiveEnabled(liveOn); }, [me, liveOn]);
   const refetchSpace = () => { if (liveKey) pollSpace(liveKey).catch(() => {}); };
-  useLive({ space: liveKey }, refetchSpace, refetchSpace);
+  // The board shows issues and sprints: comments and form changes in the space need no refetch here.
+  useLive({ space: liveKey }, (n) => { if (n.slot === "gap" || n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetchSpace(); }, refetchSpace);
   // Pages with global URLs (a form, a response) tell the shell which space they are in, for the sidebar.
   const pageSpace = useStore((s) => s.pageSpace);
   const sideKey = spaceKey ?? pageSpace;
