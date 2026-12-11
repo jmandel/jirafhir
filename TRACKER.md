@@ -25,3 +25,15 @@ Design: docs/workspace-design.md. Decisions: space-first navigation; spaces beco
 | R: generalize | kind registry, generic comments/history/links/FHIR view, space-first shell and URLs (with redirects), Group migration + proxy rules | in progress |
 | F: forms engine | builder, fill renderer (enableWhen, required), response table and summaries, $extract mapping, as standalone modules under src/forms | in progress |
 | I: integrate | Forms section in the space shell, form requests (fill-form Tasks), bug-report form → issue, Inbox, cross-kind search | after R and F |
+
+# Connectathon proof-out (Dec 2026)
+
+Goal: run Connectathon 44 (Jan 12–14, 2027, virtual, 26 tracks) and the candidate standalone SMART Imaging Access connectathon (Jan 21, 2027) in the workspace.
+Approved scope: event and track spaces with landing pages; participation forms and roster; results matrix and report-out (FMM 2 check); readiness checklist, decision items and event dashboard.
+Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the track pages (including lead emails and Zoom links), each item linked to its Confluence source and import date.
+
+| Step | Status |
+|---|---|
+| 1. Research (process, templates, report-outs, 26 tracks extracted to data/connectathon/) | in progress |
+| 2. Feature design for approval (docs/connectathon-design.md) | after 1 |
+| 3. Build (after streams R and F merge) | after 2 is approved |
