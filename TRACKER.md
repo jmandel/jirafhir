@@ -87,3 +87,15 @@ Decided Dec 11 (user: header controls are a mess, the agent pivot is unfindable,
 Production: deploy; then re-run the import over the tunnel (`ssh -N -L 18080:localhost:8080 stoke.exe.xyz &`, `bun scripts/import-connectathon.ts http://localhost:18080/fhir --dry-run`, then without `--dry-run`; expect about 30 Compositions and 6 Groups updated, 0 Questionnaires; pages published in the app are kept and listed). No conformance or migration step.
 
 Open: the SIA decision and proposal Tasks (issue descriptions written by the import) still carry "Basis:/Evidence:" and source page ids; `KeyDate.basis` can go once `scripts/migrate-pages.ts` stops reading it.
+
+# Stoke move (Dec 2026)
+
+JiraFHIR is now Stoke ("A workspace that lives in FHIR."), moving from https://jirafhir.exe.xyz to https://stoke.exe.xyz (old VM deleted after the move, no redirect).
+
+| Item | Status |
+|---|---|
+| Name, logo (`src/logo.svg`: flame in the FHIR hexagon), copy; `X-Stoke-Acting-As` / `X-Stoke-Restore-From`, cookies `stoke_session` / `stoke_state`, localStorage `stoke.*`, `deploy/stoke.service` (`~/.stoke.env`) | done |
+| Query language is "query": `src/query.ts`, `?q=`, saved filters in the `query` extension, llms section `query` | done |
+| Agent tokens keep `jft_<id>.<secret>`, so issued tokens stay valid | decided |
+| Namespace `https://stoke.exe.xyz/fhir`; `scripts/rename-namespace.ts` rewrites every stored version in Postgres, restarts HAPI, `$reindex`es (about 6 min on production data) | rehearsed on a production dump: queries and saved filters return the same counts, proxy test passes, browser checks pass |
+| Production: restore the dump on the new VM, deploy, migrate, `conformance.ts`, verify; then delete the old VM | open |

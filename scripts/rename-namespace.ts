@@ -28,7 +28,7 @@
 //
 // Strings replaced, in this order:
 //   <old base> -> <new base>; then the old host -> the new host anywhere else (page links,
-//   URL-encoded search URLs, urn-free hosts in prose); "<new base>/StructureDefinition/jql"" ->
+//   URL-encoded search URLs, the bare host in prose); "<new base>/StructureDefinition/jql"" ->
 //   ".../query""; "JiraFHIR" -> "Stoke" (publisher, descriptions, channel and source names).
 // Encrypted Subscription headers are keyed by SESSION_SECRET and contain no URLs; they are untouched.
 

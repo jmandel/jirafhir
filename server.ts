@@ -848,10 +848,11 @@ async function proxy(req: Request): Promise<Response> {
     }
   }
   const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
-  // The CapabilityStatement points agents at the guide.
+  // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
   if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
+    cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
     for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
