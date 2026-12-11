@@ -18,13 +18,15 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 
 ## Layout
 
-- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication and Basic (plus creating a Practitioner), and are stamped with the acting user.
+- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication and Basic (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`.
 - `src/model.ts`: the Jira ↔ FHIR mapping.
 - `src/jql.ts`, `src/jqlSuggest.ts`: the JQL compiler and typeahead.
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
   - `fetch-sources.sh`: re-fetches the raw inputs into `data/raw`.
   - `import.ts`: creates the custom SearchParameters and loads data.
+  - `conformance.ts`: publishes the CodeSystems, ValueSets, extension StructureDefinitions and the `issue` Task profile. Safe to re-run.
+  - `test-proxy.ts`: checks the proxy's write rules against a running server. It writes test data, so use a disposable copy.
   - `enrich.ts`: replies, workflow moves, links, sub-tasks and saved filters, written through the API as each actor.
   - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
@@ -36,6 +38,7 @@ docker compose -f deploy/docker-compose.yml up -d     # HAPI on localhost:8080 (
 bun install
 scripts/fetch-sources.sh                              # needs an authenticated gh CLI
 bun scripts/import.ts http://localhost:8080/fhir
+bun scripts/conformance.ts http://localhost:8080/fhir
 PUBLIC_URL=http://localhost:8000 bun server.ts        # http://localhost:8000
 bun scripts/enrich.ts http://localhost:8000/fhir      # optional second pass, through the app's API
 ```

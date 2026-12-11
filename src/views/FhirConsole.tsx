@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from "react";
-import { fhir } from "../fhir";
-import { useLocation, setQuery } from "../router";
+import React, { useEffect, useRef, useState } from "react";
+import { fhirRequest, type FhirResponse } from "../fhir";
+import { taskToIssue } from "../model";
+import { Link, useLocation, setQuery } from "../router";
+import { Icon } from "../ui";
+import { JsonView, OutcomeView } from "./JsonView";
 
 const EXAMPLES = [
   ["Projects", "Basic?code=https://jirafhir.exe.xyz/fhir/CodeSystem/kind|project"],
@@ -15,6 +18,10 @@ const EXAMPLES = [
   ["Everything changed today", `Task/_history?_since=${new Date().toISOString().slice(0, 10)}`],
   ["Custom SearchParameters", "SearchParameter?base=Task,Basic&_elements=code,expression"],
   ["Server capabilities", "metadata?_elements=fhirVersion,software"],
+  ["Recent changes and who made them (Provenance)", "Provenance?_sort=-recorded&_include=Provenance:agent&_count=20"],
+  ["The issue profile", "StructureDefinition/issue"],
+  ["Extension definitions", "StructureDefinition?type=Extension&_elements=url,title,context&_count=50"],
+  ["Code systems", "CodeSystem?_elements=url,title,content,count"],
 ];
 
 const MAPPING = [
@@ -28,34 +35,46 @@ const MAPPING = [
   ["Sprint", "Basic (code = sprint) + Task extension", "custom SearchParameters: sprint, sprint-state"],
   ["Labels, rank, points, links", "Task extensions", "custom SearchParameter: label"],
   ["Comment", "Communication", "partOf = Task, sender = Practitioner"],
-  ["Activity / history", "Task/_history", "versions diffed in the browser; modified-by extension names the editor"],
+  ["Activity / history", "Task/_history + Provenance", "versions diffed in the browser; each write also records a Provenance (target = Task version, agent = Practitioner)"],
+  ["Extensions and codes", "StructureDefinition, CodeSystem, ValueSet", "every extension URL and code system in the data resolves on this server"],
   ["Saved filter", "Basic (code = filter)", "stores the JQL text"],
   ["Concurrent edits", "If-Match: W/\"version\"", "412 → re-read, re-apply, retry"],
   ["Live board", "_lastUpdated=gt…", "polled every 7 s"],
 ];
 
+const clean = (p: string) => p.trim().replace(/^(https?:\/\/[^/]+)?\/?(fhir(\/|(?=\?)))?/, "");
+const SHOW_HEADERS = ["etag", "last-modified", "location", "content-location", "content-type"];
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+
 export function FhirConsole() {
   const { query } = useLocation();
-  const [path, setPath] = useState(query.get("q") ?? EXAMPLES[1][1]);
-  const [res, setRes] = useState<{ status: number; ms: number; body: any } | null>(null);
+  // The URL holds the request, so references open with a history entry and Back returns.
+  const q = query.get("q") ?? EXAMPLES[1][1];
+  const [path, setPath] = useState(q);
+  const [res, setRes] = useState<(FhirResponse & { path: string }) | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (query.get("q")) run(query.get("q")!); }, []);
-  const run = async (p = path) => {
-    setPath(p);
-    setQuery("q", p);
+  const [copied, setCopied] = useState(false);
+  const [again, setAgain] = useState(0);
+  const seq = useRef(0);
+  useEffect(() => {
+    setPath(q);
+    const n = ++seq.current;
     setBusy(true);
-    const t0 = performance.now();
-    try {
-      const body = await fhir("GET", p.replace(/^\/?(fhir\/)?/, ""));
-      setRes({ status: 200, ms: Math.round(performance.now() - t0), body });
-    } catch (e: any) {
-      setRes({ status: e.status ?? 0, ms: Math.round(performance.now() - t0), body: e.outcome ?? String(e) });
-    } finally { setBusy(false); }
-  };
+    fhirRequest("GET", clean(q))
+      .then((r) => { if (n === seq.current) setRes({ ...r, path: clean(q) }); })
+      .catch((e) => { if (n === seq.current) setRes({ ok: false, status: 0, statusText: String(e), ms: 0, bytes: 0, headers: {}, json: null, path: clean(q) }); })
+      .finally(() => { if (n === seq.current) setBusy(false); });
+  }, [q, again]);
+  const open = (p: string) => (clean(p) === clean(q) ? setAgain((n) => n + 1) : setQuery("q", clean(p), false));
+  const url = res ? `${location.origin}/fhir/${res.path}` : "";
+  const curl = `curl -H 'Accept: application/fhir+json' '${url}'`;
+  const body = res?.json;
+  const links: any[] = body?.resourceType === "Bundle" ? (body.link || []).filter((l: any) => l.relation !== "self") : [];
+  const task = body?.resourceType === "Task" ? taskToIssue(body) : undefined;
   return (
     <div className="page console-page">
       <div className="page-head"><h1>FHIR console</h1><p className="muted">The app has no database of its own. Try the same reads it makes; the proxy is read-only for anything except Task, Communication and Basic.</p></div>
-      <form className="console-form" onSubmit={(e) => { e.preventDefault(); run(); }}>
+      <form className="console-form" onSubmit={(e) => { e.preventDefault(); open(path); }}>
         <span className="mono muted">GET /fhir/</span>
         <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false} aria-label="FHIR request path" />
         <button className="btn btn-primary" disabled={busy}>{busy ? "…" : "Send"}</button>
@@ -63,15 +82,33 @@ export function FhirConsole() {
       <div className="console-layout">
         <aside className="filter-panel">
           <div className="filter-group-h">Try these</div>
-          {EXAMPLES.map(([name, p]) => <button key={name} className={`filter-item ${path === p ? "sel" : ""}`} onClick={() => run(p)} title={p}>{name}</button>)}
+          {EXAMPLES.map(([name, p]) => <button key={name} className={`filter-item ${q === p ? "sel" : ""}`} onClick={() => open(p)} title={p}>{name}</button>)}
         </aside>
         <div className="grow min0">
           {res ? (
-            <>
-              <div className="muted small pad-b">HTTP {res.status} · {res.ms} ms {res.body?.resourceType === "Bundle" && `· ${res.body.total != null ? `total ${res.body.total}` : `${res.body.entry?.length ?? 0} entries`}`}</div>
-              <pre className="json tall">{JSON.stringify(res.body, null, 2)}</pre>
-            </>
-          ) : <p className="muted">Pick an example or type a FHIR search.</p>}
+            <div className={busy ? "console-stale" : ""}>
+              <div className="console-status">
+                <span className="mono"><b>GET</b> /fhir/{res.path}</span>
+                <span className={`console-code ${res.ok ? "ok" : "bad"}`}>{res.status || "network error"} {res.statusText}</span>
+                <span className="muted small">{res.ms} ms · {kb(res.bytes)}{body?.resourceType === "Bundle" && ` · ${body.total != null ? `total ${body.total}` : `${body.entry?.length ?? 0} entries`}`}</span>
+                <span className="grow" />
+                {task && <Link to={`/browse/${task.key}`} className="btn btn-sm">Open {task.key} as issue</Link>}
+                <a className="btn btn-sm" href={url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Raw</a>
+                <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(curl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}><Icon name="copy" size={12} /> {copied ? "Copied" : "Copy curl"}</button>
+              </div>
+              <dl className="console-headers">
+                {SHOW_HEADERS.filter((h) => res.headers[h]).map((h) => <React.Fragment key={h}><dt>{h}</dt><dd className="mono">{res.headers[h]}</dd></React.Fragment>)}
+              </dl>
+              {links.length > 0 && (
+                <div className="row gap-sm console-paging">
+                  <span className="muted small">Paging</span>
+                  {links.map((l) => <button key={l.relation} className="btn btn-sm" onClick={() => open(l.url)} title={l.url}>{l.relation}</button>)}
+                </div>
+              )}
+              {body?.resourceType === "OperationOutcome" && <OutcomeView outcome={body} />}
+              {typeof body === "string" ? <pre className="json tall">{body}</pre> : <JsonView value={body} onOpen={open} className="tall" />}
+            </div>
+          ) : busy ? <p className="muted">Loading…</p> : <p className="muted">Pick an example or type a FHIR search.</p>}
           <h2 className="section-h">How Jira maps onto FHIR</h2>
           <div className="table-scroll"><table className="issue-table mapping">
             <thead><tr><th>Jira concept</th><th>FHIR</th><th>Notes</th></tr></thead>
