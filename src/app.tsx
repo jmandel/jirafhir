@@ -107,12 +107,12 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
         <Link to="/issues">Filters</Link>
         <Link to="/fhir-console">FHIR console</Link>
       </nav>
-      <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> Create</button>
+      <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> <span>Create</span></button>
       <div className="grow" />
       <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search issues</span><kbd>⌘K</kbd></button>
-      <button className={`icon-btn ${live ? "live-on" : ""}`} onClick={() => setLive(!live)} title={live ? "Live updates on: polling FHIR _lastUpdated every 7 s" : "Live updates paused"}><Icon name="live" /></button>
-      <button className={`icon-btn ${inspector ? "active" : ""}`} onClick={toggleInspector} title="FHIR traffic inspector (i)"><Icon name="fhir" /></button>
-      <button className="icon-btn" onClick={onHelp} title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
+      <button className={`icon-btn hide-sm ${live ? "live-on" : ""}`} onClick={() => setLive(!live)} title={live ? "Live updates on: polling FHIR _lastUpdated every 7 s" : "Live updates paused"}><Icon name="live" /></button>
+      <button className={`icon-btn hide-sm ${inspector ? "active" : ""}`} onClick={toggleInspector} title="FHIR traffic inspector (i)"><Icon name="fhir" /></button>
+      <button className="icon-btn hide-sm" onClick={onHelp} title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
       {auth.user ? (
         <div className="me">
           <Avatar id={me} size={28} />
@@ -121,7 +121,7 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
       ) : me ? (
         <AccountMenu />
       ) : (
-        <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> Choose account</button>
+        <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>
       )}
     </header>
   );

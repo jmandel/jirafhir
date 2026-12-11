@@ -102,12 +102,19 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
           {JQL_EXAMPLES.map((f) => (
             <button key={f.name} className={`filter-item ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>{f.name}</button>
           ))}
-          {saved.length > 0 && <div className="filter-group-h">Saved filters</div>}
-          {saved.map((f) => (
-            <div key={f.id} className={`filter-item row ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>
-              <span className="grow ellipsis">{f.name}</span>
-              {f.owner && <Avatar id={f.owner} size={18} />}
-            </div>
+          {[["My filters", saved.filter((f) => f.owner === me)], ["Shared by others", saved.filter((f) => f.owner !== me)]].map(([title, list]: any) => list.length > 0 && (
+            <React.Fragment key={title}>
+              <div className="filter-group-h">{title}</div>
+              {list.map((f: SavedFilter) => (
+                <div key={f.id} className={`filter-item saved-filter ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>
+                  <div className="row gap-sm">
+                    <span className="grow ellipsis">{f.name}</span>
+                    {f.owner === me && <button className="icon-btn tiny" title="Delete filter" onClick={async (e) => { e.stopPropagation(); await fhir("DELETE", `Basic/${f.id}`); setSaved(saved.filter((x) => x.id !== f.id)); }}><Icon name="trash" size={12} /></button>}
+                  </div>
+                  {f.owner !== me && <div className="row gap-sm muted small"><Avatar id={f.owner} size={14} title={false} /> <UserName id={f.owner} /></div>}
+                </div>
+              ))}
+            </React.Fragment>
           ))}
         </aside>
         <div className="search-main">
@@ -137,7 +144,7 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
           </div>
           {results && results.length > 0 && (
-            <table className="issue-table">
+            <div className="table-scroll"><table className="issue-table results-table">
               <thead><tr><th>T</th><th>Key</th><th>Summary</th><th>Assignee</th><th>Reporter</th><th>P</th><th>Status</th><th>Labels</th><th>Created</th><th>Updated</th></tr></thead>
               <tbody>
                 {results.map((i) => (
@@ -145,7 +152,7 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
                     <td><TypeIcon type={i.type} /></td>
                     <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td>
                     <td className="summary-cell">{i.summary}</td>
-                    <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <UserName id={i.assignee} /></span></td>
+                    <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span></td>
                     <td className="nowrap muted"><UserName id={i.reporter} /></td>
                     <td><PriorityIcon p={i.priority} /></td>
                     <td><StatusLozenge column={i.column} /></td>
@@ -155,7 +162,7 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
           {results && !results.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3><p className="muted">Try one of the example searches.</p></div>}
           {next && <div className="center pad"><button className="btn" onClick={more}>Load more (follows the Bundle's next link)</button></div>}

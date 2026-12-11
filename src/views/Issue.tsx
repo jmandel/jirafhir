@@ -403,10 +403,10 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
         <button className="btn btn-sm" onClick={() => copy("json", json)}><Icon name="copy" size={12} /> {copied === "json" ? "Copied" : "Copy JSON"}</button>
       </div>
       <h3 className="section-h">Where each field lives</h3>
-      <table className="issue-table mapping fhir-map">
+      <div className="table-scroll"><table className="issue-table mapping fhir-map">
         <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>
         <tbody>{fhirRows(issue, t).map(([f, path, v]) => <tr key={f}><td>{f}</td><td className="mono">{path}</td><td className="mono ellipsis-cell" title={v}>{v}</td></tr>)}</tbody>
-      </table>
+      </table></div>
       <h3 className="section-h">Resource <span className="muted small">GET {base}/Task/{issue.id}</span></h3>
       <pre className="json tall">{json}</pre>
       <p className="muted small">Edits in the Issue view are sent as <code>PUT Task/{issue.id}</code> with <code>If-Match: W/"{issue.versionId}"</code>; a 412 means someone else saved first.</p>

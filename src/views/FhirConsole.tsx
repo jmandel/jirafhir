@@ -73,10 +73,10 @@ export function FhirConsole() {
             </>
           ) : <p className="muted">Pick an example or type a FHIR search.</p>}
           <h2 className="section-h">How Jira maps onto FHIR</h2>
-          <table className="issue-table mapping">
+          <div className="table-scroll"><table className="issue-table mapping">
             <thead><tr><th>Jira concept</th><th>FHIR</th><th>Notes</th></tr></thead>
             <tbody>{MAPPING.map(([a, b, c]) => <tr key={a}><td>{a}</td><td className="mono">{b}</td><td className="muted">{c}</td></tr>)}</tbody>
-          </table>
+          </table></div>
         </div>
       </div>
     </div>

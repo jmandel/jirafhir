@@ -7,6 +7,7 @@ Live at https://jirafhir.exe.xyz, with the FHIR API at https://jirafhir.exe.xyz/
 - `src/model.ts`: Jira ↔ FHIR mapping (Task, Basic, Practitioner, Communication; see the FHIR console page in the app).
 - `src/jql.ts`: JQL subset → FHIR search; OR and parentheses compile to `_filter`. `src/jqlSuggest.ts`: typeahead.
 - `scripts/import.ts`: creates the custom SearchParameters and loads the data. Usage: `bun scripts/import.ts http://localhost:8080/fhir`.
+- `scripts/enrich.ts`: second pass through the public API as each actor. Adds joshbot's replies and resulting status moves, links, sub-tasks, due dates and estimates, the closed sprint (from real close dates), and saved filters (`data/sig-followups.json`). Runs once.
 
 ## Data
 - SIG: review findings on build.fhir.org/signatures.html (`data/sig-findings.json`, filed by joshbot) with lloydbot follow-ups (`data/sig-lloydbot.json`). Both were written by review agents from the spec text, not copied from Jira.
