@@ -191,13 +191,13 @@ function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: 
         </div>
       )}
       {rows.length > 0 && (
-        <details className="fhir-map-details" open>
-          <summary>Where each {kind.name.toLowerCase()} field lives</summary>
+        <section className="fhir-map-details">
+          <h3 className="section-h">Where each {kind.name.toLowerCase()} field lives</h3>
           <div className="table-scroll"><table className="issue-table mapping fhir-map">
             <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>
             <tbody>{rows.map((x) => <tr key={x.field}><td>{x.field}</td><td className="mono">{extLink(x.element, open)}</td><td className="mono ellipsis-cell" title={x.value}>{x.value}</td></tr>)}</tbody>
           </table></div>
-        </details>
+        </section>
       )}
       <p className="muted small">The app saves changes to it with <code>PATCH</code> or <code>PUT {ref}</code> (with <code>If-Match: W/"{r.meta?.versionId}"</code>); a stale version gets 409 Conflict.</p>
     </div>

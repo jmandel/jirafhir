@@ -10,7 +10,7 @@ import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import { groupPeople, participantCount, splitFirstSentence, type PersonEntry } from "./model";
+import { groupPeople, participantCount, type PersonEntry } from "./model";
 import { trackPageView } from "./pages";
 import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
 import { stripHints, type Section } from "../wiki/model";
@@ -52,35 +52,18 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** A summary that only repeats the title ("Oral Health Interoperability Alliance-") says nothing. */
 const sameText = (a: string, b: string) => { const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ""); return n(a) === n(b); };
 
-/** Text as its first sentence, with an inline "More" that shows the whole text. */
+/** A role or similar description, shown in full. */
 function Brief({ text, space }: { text?: string; space: string }) {
-  const [open, setOpen] = useState(false);
-  const [first, rest] = splitFirstSentence(text);
-  if (!first) return null;
-  if (open || !rest) return <Markdown text={text!.trim()} space={space} />;
-  return (
-    <div className="cat-brief">
-      <Markdown text={first} space={space} />{" "}
-      <button className="link-btn" onClick={() => setOpen(true)} aria-expanded={false}>More</button>
-    </div>
-  );
+  return text?.trim() ? <Markdown text={text.trim()} space={space} /> : null;
 }
 
-/** A scenario: its first sentence, and the rest (roles, steps) behind Details. */
+/** A scenario: its name, then everything about it (description, roles, steps). */
 function ScenarioItem({ s, space }: { s: Section; space: string }) {
   const body = stripHints(s.markdown);
-  // A body that starts with a field ("Roles: …", "**Action:** …") has no description to show first.
-  const [first, rest] = /^(?:\*\*[^*\n]+:\*\*|Roles:)/.test(body) ? ["", body] : splitFirstSentence(body);
   return (
     <li>
       <div className="cat-item-name">{s.title || "Unnamed scenario"}</div>
-      {first && <Markdown text={first} space={space} />}
-      {rest && (
-        <details className="cat-disclosure">
-          <summary>Details</summary>
-          <Markdown text={rest} space={space} />
-        </details>
-      )}
+      {body && <Markdown text={body} space={space} />}
     </li>
   );
 }
@@ -101,11 +84,12 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;
   const links = v?.links ?? [];
+  const facts = v?.facts ?? [];
   return (
     <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && !sameText(v.summary, space.name) && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
-        {(leads.length > 0 || links.length > 0) && (
+        {(leads.length > 0 || links.length > 0 || facts.length > 0) && (
           <dl className="cat-facts">
             {leads.length > 0 && <>
               <dt>{leads.length === 1 ? "Lead" : "Leads"}</dt>
@@ -113,6 +97,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
                 {leads.some((l) => l.email) && <> <span className="cat-sep" aria-hidden>·</span> <a href={`mailto:${leads.filter((l) => l.email).map((l) => l.email).join(",")}`}>Email {leads.length === 1 ? "the lead" : "the leads"}</a></>}
               </dd>
             </>}
+            {facts.map(([k, val]) => <React.Fragment key={k}><dt>{k}</dt><dd>{val}</dd></React.Fragment>)}
             {links.length > 0 && <>
               <dt>Links</dt>
               <dd>{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</dd>
@@ -144,12 +129,6 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
 
         {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><Markdown text={stripHints(s.markdown)} space={space.key} /></React.Fragment>)}
 
-        {v?.details && (
-          <details className="cat-disclosure cat-details">
-            <summary>{v.details.title || "Track details"}</summary>
-            <Markdown text={stripHints(v.details.markdown)} space={space.key} />
-          </details>
-        )}
 
         {page && (
           <p className="cat-footnote">
