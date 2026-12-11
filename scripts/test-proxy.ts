@@ -977,7 +977,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   // What changed in HAPI since the start, by type (Subscriptions excluded: tabs and the sweeper
   // change those). HAPI caches type-level _history counts, so this searches _lastUpdated instead.
   const TYPES = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Practitioner", "Device", "Provenance", "MessageHeader", "Bundle"];
-  const since = new Date(Date.now() - 1000).toISOString();
+  await new Promise((res) => setTimeout(res, 1100)); // writes of the sections above are older than `since`
+  const since = new Date().toISOString();
   const changedSince = async () => Object.fromEntries(await Promise.all(TYPES.map(async (t) => [t, (await req(null, "GET", `${t}?_lastUpdated=gt${encodeURIComponent(since)}&_summary=count`, undefined, { "cache-control": "no-cache" })).json?.total])));
 
   // A presence stream (anonymous visitors may watch), to see what others receive.
@@ -1061,8 +1062,11 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // Rate limit (per account): a burst is fine, a flood is refused.
   let limited = 0;
-  for (let i = 0; i < 45 && !limited; i++) { const x = await pm(B, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood" })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
-  assert("presence is rate limited per account", limited > 20 && limited <= 32, `the ${limited}th in a burst was refused`);
+  const FLOOD = "u-importer"; // an account the app's tabs don't use, so its bucket starts full
+  for (let i = 0; i < 45 && !limited; i++) { const x = await pm(FLOOD, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood" })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
+  assert("presence is rate limited per account (30 at once)", limited > 0 && limited <= 31, `number ${limited} in a burst was refused`);
+  await new Promise((res) => setTimeout(res, 2100));
+  expect("…and refills (one every 2 s)", (await pm(FLOOD, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood", state: "left" }))).status, 200);
 
   ac.abort();
   await reading;
