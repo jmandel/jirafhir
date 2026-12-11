@@ -1,0 +1,351 @@
+// Forms on plain FHIR R4: a form is a Questionnaire, a filled-in form a QuestionnaireResponse.
+//
+//   Form            -> Questionnaire (url + version; status draft | active | retired)
+//   Space of a form -> Questionnaire.useContext.valueReference = Group/<space id>
+//   Owner           -> extension form-owner (Reference(Practitioner)); publisher = their name
+//   Public fill     -> extension form-public (boolean): anonymous responses are accepted
+//   Help text       -> a `display` child item of the question (core R4, no itemControl)
+//   Response        -> QuestionnaireResponse (questionnaire = url|version, author, basedOn Task)
+//
+// Every version of a form is its own Questionnaire resource with the same url, so the
+// canonical url|version in a response always resolves to the exact form that was filled.
+
+import { NS } from "../model";
+
+export const EXT_FORM = {
+  owner: `${NS}/StructureDefinition/form-owner`,
+  public: `${NS}/StructureDefinition/form-public`,
+  createsIssue: `${NS}/StructureDefinition/form-creates-issue`,
+};
+/** UsageContext.code for "this form belongs to this space". */
+export const USAGE_CONTEXT_TYPE = "http://terminology.hl7.org/CodeSystem/usage-context-type";
+export const SPACE_CONTEXT_CODE = "workflow";
+
+export type ItemType = "group" | "display" | "boolean" | "decimal" | "integer" | "date" | "dateTime" | "string" | "text" | "url" | "choice" | "open-choice";
+export const ITEM_TYPES: { id: ItemType; name: string; hint: string }[] = [
+  { id: "string", name: "Short text", hint: "One line" },
+  { id: "text", name: "Long text", hint: "Several lines" },
+  { id: "choice", name: "Choice", hint: "Pick from a list" },
+  { id: "open-choice", name: "Choice or other", hint: "Pick from a list, or type another answer" },
+  { id: "boolean", name: "Yes / no", hint: "" },
+  { id: "integer", name: "Whole number", hint: "" },
+  { id: "decimal", name: "Decimal number", hint: "" },
+  { id: "date", name: "Date", hint: "" },
+  { id: "dateTime", name: "Date and time", hint: "" },
+  { id: "url", name: "Web address", hint: "" },
+  { id: "display", name: "Text block", hint: "Instructions, not a question" },
+  { id: "group", name: "Section", hint: "Groups questions under a heading" },
+];
+export const typeName = (t: string) => ITEM_TYPES.find((x) => x.id === t)?.name ?? t;
+
+export type Operator = "exists" | "=" | "!=" | ">" | "<" | ">=" | "<=";
+export interface Coding { system?: string; code?: string; display?: string }
+export interface AnswerOption { valueCoding?: Coding; valueString?: string; valueInteger?: number; valueDate?: string; valueTime?: string; initialSelected?: boolean }
+export interface EnableWhen {
+  question: string; operator: Operator;
+  answerBoolean?: boolean; answerDecimal?: number; answerInteger?: number; answerDate?: string; answerDateTime?: string;
+  answerTime?: string; answerString?: string; answerCoding?: Coding;
+}
+export interface QItem {
+  linkId: string; text?: string; type: ItemType; required?: boolean; repeats?: boolean; readOnly?: boolean; maxLength?: number;
+  answerOption?: AnswerOption[]; answerValueSet?: string; enableWhen?: EnableWhen[]; enableBehavior?: "all" | "any"; item?: QItem[];
+  extension?: any[]; [k: string]: any;
+}
+export interface Questionnaire {
+  resourceType: "Questionnaire"; id?: string; meta?: any; url?: string; version?: string; name?: string; title?: string;
+  status: "draft" | "active" | "retired" | "unknown"; date?: string; publisher?: string; description?: string;
+  useContext?: any[]; extension?: any[]; item?: QItem[]; [k: string]: any;
+}
+/** One answer value: exactly one value[x] key, e.g. { valueString: "x" } or { valueCoding: {...} }. */
+export type Answer = { [valueX: string]: any };
+export interface QRItem { linkId: string; text?: string; answer?: (Answer & { item?: QRItem[] })[]; item?: QRItem[] }
+export interface QuestionnaireResponse {
+  resourceType: "QuestionnaireResponse"; id?: string; meta?: any; questionnaire?: string;
+  status: "in-progress" | "completed" | "amended" | "entered-in-error" | "stopped"; authored?: string;
+  author?: { reference?: string; display?: string }; basedOn?: { reference: string }[]; item?: QRItem[]; [k: string]: any;
+}
+
+// ---------- form-level helpers ----------
+export const canonicalOf = (q: Questionnaire) => (q.version ? `${q.url}|${q.version}` : q.url ?? "");
+export const splitCanonical = (c: string) => { const [url, version] = c.split("|"); return { url, version: version || undefined }; };
+export const formTitle = (q?: Questionnaire) => q?.title || q?.name || q?.id || "Untitled form";
+const ext = (r: any, url: string) => (r?.extension || []).find((e: any) => e.url === url);
+/** Space (Group id, e.g. "proj-sig") the form belongs to. */
+export const spaceOf = (q: Questionnaire) =>
+  q.useContext?.find((u: any) => u.valueReference?.reference?.startsWith("Group/"))?.valueReference.reference.slice(6) as string | undefined;
+export function withSpace(q: Questionnaire, spaceId?: string): Questionnaire {
+  const others = (q.useContext || []).filter((u: any) => !u.valueReference?.reference?.startsWith("Group/"));
+  const useContext = [...others, ...(spaceId ? [{ code: { system: USAGE_CONTEXT_TYPE, code: SPACE_CONTEXT_CODE }, valueReference: { reference: `Group/${spaceId}` } }] : [])];
+  return { ...q, useContext: useContext.length ? useContext : undefined };
+}
+export const ownerOf = (q: Questionnaire) => ext(q, EXT_FORM.owner)?.valueReference?.reference?.replace("Practitioner/", "") as string | undefined;
+export const isPublic = (q: Questionnaire) => ext(q, EXT_FORM.public)?.valueBoolean === true;
+export function setExtension(r: any, url: string, value?: Record<string, any>) {
+  const extension = (r.extension || []).filter((e: any) => e.url !== url);
+  if (value) extension.push({ url, ...value });
+  return { ...r, extension: extension.length ? extension : undefined };
+}
+export const versionNumber = (q: Questionnaire) => parseInt(q.version ?? "1", 10) || 1;
+
+/** FHIR `name` must look like a computer name: [A-Z][A-Za-z0-9_]*. */
+export function computerName(title: string) {
+  const s = title.replace(/[^A-Za-z0-9 ]/g, " ").split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+  return /^[A-Z]/.test(s) ? s.slice(0, 120) : `Form${s}`.slice(0, 120);
+}
+export const slug = (s: string, max = 40) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+
+// ---------- items ----------
+export const isQuestion = (i: QItem) => i.type !== "group" && i.type !== "display";
+/** A display child of a question is its help text (core R4: no itemControl needed). */
+export const helpOf = (i: QItem) => (isQuestion(i) ? i.item?.find((c) => c.type === "display")?.text : undefined);
+export function withHelp(i: QItem, help: string): QItem {
+  const rest = (i.item || []).filter((c) => c.type !== "display");
+  const old = i.item?.find((c) => c.type === "display");
+  const item = help.trim() ? [{ linkId: old?.linkId ?? `${i.linkId}-help`, type: "display" as const, text: help }, ...rest] : rest;
+  return { ...i, item: item.length ? item : undefined };
+}
+/** Items to show as their own fields: for questions, the children except the help text. */
+export const childItems = (i: QItem) => (isQuestion(i) ? (i.item || []).filter((c) => c.type !== "display") : i.item || []);
+
+export function walkItems(items: QItem[] | undefined, fn: (i: QItem, parents: QItem[]) => void, parents: QItem[] = []) {
+  for (const i of items || []) { fn(i, parents); walkItems(i.item, fn, [...parents, i]); }
+}
+export function findItem(q: Questionnaire, linkId: string): { item: QItem; parents: QItem[] } | undefined {
+  let out: { item: QItem; parents: QItem[] } | undefined;
+  walkItems(q.item, (item, parents) => { if (!out && item.linkId === linkId) out = { item, parents }; });
+  return out;
+}
+/** Every question (not groups, display items or help text), in form order, with the sections it sits in. */
+export function questions(q: Questionnaire): { item: QItem; sections: string[] }[] {
+  const out: { item: QItem; sections: string[] }[] = [];
+  walkItems(q.item, (item, parents) => {
+    if (isQuestion(item)) out.push({ item, sections: parents.filter((p) => p.type === "group").map((p) => p.text ?? p.linkId) });
+  });
+  return out;
+}
+export function allLinkIds(q: Questionnaire) { const s = new Set<string>(); walkItems(q.item, (i) => s.add(i.linkId)); return s; }
+
+// ---------- answers ----------
+export const VALUE_KEY: Record<string, string> = {
+  boolean: "valueBoolean", decimal: "valueDecimal", integer: "valueInteger", date: "valueDate", dateTime: "valueDateTime",
+  string: "valueString", text: "valueString", url: "valueUri", choice: "valueCoding", "open-choice": "valueCoding",
+};
+export const valueKeyOf = (a: Answer | AnswerOption) => Object.keys(a).find((k) => k.startsWith("value"));
+export const valueOf = (a: Answer | AnswerOption) => { const k = valueKeyOf(a); return k ? (a as any)[k] : undefined; };
+/** The answer value an option produces, e.g. { valueCoding: {...} }. */
+export const optionAnswer = (o: AnswerOption): Answer => { const k = valueKeyOf(o)!; return { [k]: (o as any)[k] }; };
+export function optionLabel(o: AnswerOption) {
+  const v = valueOf(o);
+  return o.valueCoding ? v.display ?? v.code ?? "" : String(v ?? "");
+}
+export function answerText(a: Answer | undefined): string {
+  if (!a) return "";
+  const k = valueKeyOf(a), v = k ? a[k] : undefined;
+  if (v == null) return "";
+  if (k === "valueBoolean") return v ? "Yes" : "No";
+  if (k === "valueCoding") return v.display ?? v.code ?? "";
+  if (k === "valueQuantity") return `${v.value ?? ""} ${v.unit ?? v.code ?? ""}`.trim();
+  if (k === "valueReference") return v.display ?? v.reference ?? "";
+  if (k === "valueAttachment") return v.title ?? v.url ?? "attachment";
+  return String(v);
+}
+export function sameAnswer(a: Answer, b: Answer) {
+  const ka = valueKeyOf(a), kb = valueKeyOf(b);
+  if (ka === "valueCoding" && kb === "valueCoding") {
+    const x = a.valueCoding, y = b.valueCoding;
+    return x.code === y.code && (!x.system || !y.system || x.system === y.system);
+  }
+  return ka === kb && valueOf(a) === valueOf(b);
+}
+
+// ---------- fill state ----------
+// Answers are held in a flat map keyed by an instance path: "linkId" at the top level,
+// "section#0/linkId" inside the first instance of a section, "section#1/linkId" in the
+// second instance of a repeating section. `groups` holds how many instances each
+// repeating section has (absent = 1).
+export interface FillState { answers: Record<string, Answer[]>; groups: Record<string, number> }
+export const emptyState = (): FillState => ({ answers: {}, groups: {} });
+export const keyOf = (prefix: string, linkId: string) => (prefix ? `${prefix}/${linkId}` : linkId);
+export const instancePrefix = (key: string, n: number) => `${key}#${n}`;
+export const instanceCount = (s: FillState, key: string) => s.groups[key] ?? 1;
+
+/** Initial answers (answerOption.initialSelected, item.initial[x]) for a new response. */
+export function initialState(q: Questionnaire): FillState {
+  const s = emptyState();
+  const visit = (items: QItem[] | undefined, prefix: string) => {
+    for (const i of items || []) {
+      const key = keyOf(prefix, i.linkId);
+      if (i.type === "group") { visit(i.item, instancePrefix(key, 0)); continue; }
+      const sel = (i.answerOption || []).filter((o) => o.initialSelected).map(optionAnswer);
+      const init = (i.initial || []).map((v: any) => { const k = valueKeyOf(v)!; return { [k]: v[k] }; });
+      if (sel.length || init.length) s.answers[key] = [...sel, ...init];
+      visit(childItems(i), instancePrefix(key, 0));
+    }
+  };
+  visit(q.item, "");
+  return s;
+}
+
+/** Read a saved response back into a fill state. */
+export function stateFromResponse(q: Questionnaire, qr: QuestionnaireResponse): FillState {
+  const s = emptyState();
+  const visit = (defs: QItem[] | undefined, items: QRItem[] | undefined, prefix: string) => {
+    for (const d of defs || []) {
+      const key = keyOf(prefix, d.linkId);
+      const matches = (items || []).filter((x) => x.linkId === d.linkId);
+      if (d.type === "group") {
+        if (matches.length > 1) s.groups[key] = matches.length;
+        matches.forEach((m, n) => visit(d.item, m.item, instancePrefix(key, n)));
+        continue;
+      }
+      const answers = matches.flatMap((m) => m.answer || []);
+      if (answers.length) s.answers[key] = answers.map(({ item: _i, ...a }) => a);
+      const nested = matches.flatMap((m) => [...(m.item || []), ...(m.answer || []).flatMap((a) => a.item || [])]);
+      visit(childItems(d), nested, instancePrefix(key, 0));
+    }
+  };
+  visit(q.item, qr.item, "");
+  return s;
+}
+
+/** Where a question's answers live, as seen from an item at `prefix` (shares the instance numbers of common sections). */
+function questionKey(q: Questionnaire, linkId: string, prefix: string): string | undefined {
+  const found = findItem(q, linkId);
+  if (!found) return undefined;
+  const have = new Map(prefix.split("/").filter(Boolean).map((seg) => { const [id, n] = seg.split("#"); return [id, n ?? "0"] as const; }));
+  const parts = found.parents.map((p) => `${p.linkId}#${have.get(p.linkId) ?? "0"}`);
+  return [...parts, linkId].join("/");
+}
+function parentPrefix(key: string) { const i = key.lastIndexOf("/"); return i < 0 ? "" : key.slice(0, i); }
+
+function compare(a: Answer, ew: EnableWhen): boolean {
+  const k = Object.keys(ew).find((x) => x.startsWith("answer"))!;
+  const want = (ew as any)[k];
+  const have = valueOf(a);
+  if (k === "answerCoding") {
+    const eq = a.valueCoding != null && sameAnswer(a, { valueCoding: want });
+    return ew.operator === "=" ? eq : ew.operator === "!=" ? !eq : false;
+  }
+  if (have == null) return false;
+  switch (ew.operator) {
+    case "=": return have === want;
+    case "!=": return have !== want;
+    case ">": return have > want;
+    case "<": return have < want;
+    case ">=": return have >= want;
+    case "<=": return have <= want;
+    default: return false;
+  }
+}
+
+/** R4 enableWhen / enableBehavior. Answers to a question that is itself hidden count as no answer. */
+export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>()): boolean {
+  if (!item.enableWhen?.length) return true;
+  if (seen.has(key)) return true;
+  seen.add(key);
+  const prefix = parentPrefix(key);
+  const results = item.enableWhen.map((ew) => {
+    const qk = questionKey(q, ew.question, prefix);
+    const target = qk ? findItem(q, ew.question)?.item : undefined;
+    const answers = qk && target && enabledPath(q, qk, s, seen) ? (s.answers[qk] || []).filter((a) => valueOf(a) !== "" && valueOf(a) != null) : [];
+    if (ew.operator === "exists") return ew.answerBoolean ? answers.length > 0 : answers.length === 0;
+    // "!=" with no answer at all counts as "not equal" (SDC's reading of R4).
+    if (!answers.length) return ew.operator === "!=";
+    return ew.operator === "!=" ? answers.every((a) => compare(a, ew)) : answers.some((a) => compare(a, ew));
+  });
+  seen.delete(key);
+  return item.enableBehavior === "any" ? results.some(Boolean) : results.every(Boolean);
+}
+/** An item is shown only if it and every section around it are enabled. */
+export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = new Set<string>()): boolean {
+  const segs = key.split("/");
+  for (let n = 1; n <= segs.length; n++) {
+    const k = segs.slice(0, n).join("/");
+    const linkId = segs[n - 1].split("#")[0];
+    const item = findItem(q, linkId)?.item;
+    if (item && !isEnabled(q, item, k.replace(/#\d+$/, ""), s, seen)) return false;
+  }
+  return true;
+}
+
+const filled = (a: Answer) => { const v = valueOf(a); return v != null && v !== "" && !(typeof v === "number" && Number.isNaN(v)); };
+
+/** Turn the fill state into QuestionnaireResponse items. Hidden questions and empty answers are left out. */
+export function buildItems(q: Questionnaire, s: FillState): QRItem[] {
+  const visit = (defs: QItem[] | undefined, prefix: string): QRItem[] => {
+    const out: QRItem[] = [];
+    for (const d of defs || []) {
+      if (d.type === "display") continue;
+      const key = keyOf(prefix, d.linkId);
+      if (!isEnabled(q, d, key, s)) continue;
+      if (d.type === "group") {
+        const n = d.repeats ? instanceCount(s, key) : 1;
+        for (let k = 0; k < n; k++) {
+          const item = visit(d.item, instancePrefix(key, k));
+          if (item.length) out.push({ linkId: d.linkId, ...(d.text ? { text: d.text } : {}), item });
+        }
+        continue;
+      }
+      const answers = (s.answers[key] || []).filter(filled);
+      const nested = visit(childItems(d), instancePrefix(key, 0));
+      if (!answers.length && !nested.length) continue;
+      const answer = answers.map((a, n) => (n === 0 && nested.length ? { ...a, item: nested } : a));
+      out.push({ linkId: d.linkId, ...(d.text ? { text: d.text } : {}), ...(answer.length ? { answer } : {}) });
+    }
+    return out;
+  };
+  return visit(q.item, "");
+}
+
+export interface FillError { key: string; linkId: string; label: string; message: string }
+/** Required questions and sections that are shown but unanswered, and malformed values. */
+export function validateState(q: Questionnaire, s: FillState): FillError[] {
+  const errs: FillError[] = [];
+  const visit = (defs: QItem[] | undefined, prefix: string): boolean => {
+    let any = false;
+    for (const d of defs || []) {
+      if (d.type === "display") continue;
+      const key = keyOf(prefix, d.linkId);
+      if (!isEnabled(q, d, key, s)) continue;
+      const label = d.text || d.linkId;
+      if (d.type === "group") {
+        const n = d.repeats ? instanceCount(s, key) : 1;
+        let answered = false;
+        for (let k = 0; k < n; k++) answered = visit(d.item, instancePrefix(key, k)) || answered;
+        if (d.required && !answered) errs.push({ key, linkId: d.linkId, label, message: `Answer at least one question in “${label}”` });
+        any ||= answered;
+        continue;
+      }
+      const answers = (s.answers[key] || []).filter(filled);
+      if (answers.length) any = true;
+      if ((s.answers[key] || []).some((a) => Number.isNaN(valueOf(a)))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a number` });
+      if (d.required && !answers.length) errs.push({ key, linkId: d.linkId, label, message: `“${label}” is required` });
+      for (const a of answers) {
+        const v = valueOf(a);
+        if (d.type === "integer" && !Number.isInteger(v)) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a whole number` });
+        if (d.type === "url" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(String(v))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a web address, like https://example.org` });
+        if (d.maxLength && typeof v === "string" && v.length > d.maxLength) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be at most ${d.maxLength} characters` });
+      }
+      any = visit(childItems(d), instancePrefix(key, 0)) || any;
+    }
+    return any;
+  };
+  visit(q.item, "");
+  return errs;
+}
+
+/** Flatten a response's answers by linkId (all instances of repeating sections merged). */
+export function answersByLinkId(qr: QuestionnaireResponse): Map<string, Answer[]> {
+  const m = new Map<string, Answer[]>();
+  const visit = (items: QRItem[] | undefined) => {
+    for (const i of items || []) {
+      if (i.answer?.length) m.set(i.linkId, [...(m.get(i.linkId) || []), ...i.answer.map(({ item: _x, ...a }) => a)]);
+      visit(i.item);
+      for (const a of i.answer || []) visit(a.item);
+    }
+  };
+  visit(qr.item);
+  return m;
+}
+
+export const authorOf = (qr: QuestionnaireResponse) => qr.author?.reference?.replace("Practitioner/", "") as string | undefined;
