@@ -110,6 +110,15 @@ Rules in `src/live/server/subscriptions.ts`; checks in `scripts/test-proxy.ts` (
 - **No Provenance.** Subscriptions are listener state, not workspace data, and their changes are not events.
 - **HAPI's own subscription delivery must stay off** (`hapi.fhir.subscription.resthook_enabled` unset, the default). The stored Subscriptions are `active`, so HAPI would otherwise deliver rest-hooks itself, bypassing these rules.
 
+## 5c. Presence
+
+Rules in `src/live/server/presence.ts`; checks in `scripts/test-proxy.ts` ("Presence").
+- **`POST /fhir/$process-message`** takes presence messages only (a message Bundle whose MessageHeader event is from `CodeSystem/presence`); nothing is forwarded to HAPI or stored. The message is published on the presence topic and kept in an in-memory replay buffer.
+- **Who.** An account (picked or GitHub) or an agent token may send; anonymous requests get 401 (they may still subscribe to presence and see it). The proxy stamps `who`, `via` (the token's Device), `space`, `MessageHeader.sender` and the timestamp; values sent for them are replaced, so presence cannot be forged.
+- **Subject.** Must be an existing Task, Group, Questionnaire, QuestionnaireResponse, Composition or Basic. A token's scope must cover it: `issue:<id>` that Task; `space:<Group id>` the Group and anything in its space; `form:<url>` that form and its responses; `account` anything (else 403).
+- **Shape and size.** Exactly a MessageHeader and a Parameters entry (urn:uuid fullUrl, the header's focus); only the known parameters; session 8–64 safe characters; ttl 5–300 s; section ≤ 200 and cursor ≤ 1000 characters; at most 16 kB (413).
+- **Rate and memory.** 30 messages at once per account or token, then one every 2 s (429). At most 50 buffered entries per person and 20,000 in all (oldest dropped). A `left` only removes the sender's own (who, session) entry.
+
 ## 6. Reads
 
 - Reads are open, as they always were, including `$validate`.

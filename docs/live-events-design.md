@@ -1,6 +1,6 @@
 # Live events and presence: design
 
-Status: presence design decided Dec 2026; not built. Shared editing beyond advisory awareness is under discussion.
+Status: presence decided Dec 2026 and built (stream E3, see "As built" below). Shared editing beyond advisory awareness: co-editing round (E4).
 
 ## Change events (explored, not decided)
 
@@ -37,3 +37,12 @@ Status: presence design decided Dec 2026; not built. Shared editing beyond advis
 - **Late joiners:** the proxy keeps an in-memory **replay buffer** of each subject's latest unexpired presence messages and replays it when a stream connects. This is transport memory, not FHIR state, and it is lost on restart without harm.
 - **Visibility:** anyone viewing can see presence, the same as reads. Agents appear "via agent".
 - **Editing awareness:** advisory events ("Demo User is editing the description") and a warning before saving over someone's in-progress edit. If-Match still blocks stale saves. Richer shared editing: see below (open).
+
+### As built (stream E3)
+
+- **Code:** `src/live/presence.ts` (message shape, shared), `src/live/server/presence.ts` (checks, stamping, limits, replay buffer), `src/live/presenceClient.ts` (the browser), `src/views/kit/Presence.tsx` (avatars, editing marker). `$process-message` is answered inside `live.route` (src/live/server/index.ts), so server.ts is unchanged.
+- **Message:** `MessageHeader.eventCoding` = `CodeSystem/presence` (`viewing | editing | idle | left`); the payload `Parameters` has `who` (Practitioner, stamped), `via` (the agent token's Device, stamped), `subject`, `space` (stamped from the subject), `session`, `state`, `ttl` (5–300 s, default 60), optional `section` and `cursor` (reserved for E4). Unknown parameters are refused. The proxy also stamps `MessageHeader.sender` and `Bundle.timestamp`, and answers with a response message (`response.code ok`) carrying the stamped payload.
+- **Subjects:** Task, Group, Questionnaire, QuestionnaireResponse, Composition, Basic; the subject must exist. Its space comes from the same facts as change events (a Composition's `subject` Group counts).
+- **Replay buffer:** per subject, the latest message per (who, session); `left` removes it, entries expire `ttl` after arrival. Replayed when a stream attaches and when a presence Subscription's filters change (PUT), as `event: presence` frames without `id:` and with `replay: true`; the replayed `ttl` is what remains. Live presence messages are not in the Last-Event-ID buffer (`replay: false`): a reconnect gets the presence replay instead.
+- **Browser:** each tab adds a third Subscription (topic presence, filter `space=<the space shown>`, or `subject=` when there is no space) and filters by subject locally. Pages call `useHere(subject, space)` (space pages at level 0, objects at level 1, so an issue opened over the board wins); editors call `useEditing(subject, section, open)`. The tab sends on change (coalesced over 60 ms), every 20 s (ttl 60), `idle` while hidden, `left` for the old subject on navigation and on pagehide (keepalive). Nothing is sent without an account or while live updates are paused. A person's own other tabs are not shown; their agents are.
+- **UI:** up to four avatars and "+N" next to the agent menu in object headers (issue, form, response) and in space headers (board, backlog, list, reports, overview, track and event pages); idle faces are faded, editing faces have a blue ring; the tooltip lists "Name: viewing / editing the description / away", agents as "Owner via agent (label)". The issue description shows "Demo User is editing" beside its heading, and Save asks once ("… is also editing the description. Save anyway?"). Changing a saved form response (amend or continue, `/forms/<id>/fill?response=…`) sends `editing` with the focused question's linkId as section, and shows others editing it above the form.
