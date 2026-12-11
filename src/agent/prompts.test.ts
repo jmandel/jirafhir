@@ -160,6 +160,18 @@ describe("token model", () => {
   });
 });
 
+describe("announce presence", () => {
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIG" } };
+  test("only when asked for, and only with a token", () => {
+    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "x" })).not.toContain("$process-message");
+    expect(issuePrompt({ origin: O, presence: true }, { task, key: "SIG-4", summary: "x" })).not.toContain("$process-message");
+    const p = issuePrompt({ ...withToken("issue:t42"), presence: true }, { task, key: "SIG-4", summary: "x" });
+    expect(p).toContain(`presence message about Task/t42`);
+    expect(p).toContain(`${O}/fhir/$process-message`);
+    expect(p).toContain(`${O}/llms-full.txt?section=presence`);
+  });
+});
+
 describe("subscribe to changes", () => {
   const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIG" } };
   const subOf = (p: string) => bodies(p).find((b) => b.resourceType === "Subscription");

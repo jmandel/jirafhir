@@ -14,6 +14,7 @@ import { EXT_FORM } from "../src/forms/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
 import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics";
+import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../src/live/presence";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -368,7 +369,10 @@ const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0"
     { id: "Extension.url", path: "Extension.url", fixedUri: url },
     { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) }] },
   ]);
+  // Presence messages ($process-message; never stored): MessageHeader.eventCoding.
+  const presence = codeSystem(CS_PRESENCE, "Presence", "Presence events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (who, via, subject, space, session, state, ttl, section, cursor); the JiraFHIR proxy stamps who, via and space, fans the message out on the presence topic and never stores it.", PRESENCE_CONCEPTS);
   resources.push(
+    presence, valueSet(presence),
     channel, valueSet(channel),
     ref(EXT_SUB.owner, "Subscription owner", "Who owns this Subscription: the Practitioner who created it, or display \"Anonymous\". Stamped by the JiraFHIR proxy; only the owner may change, delete or stream it.", ["Practitioner"]),
     ref(EXT_SUB.token, "Subscription agent token", "The agent token (a Basic with code agent-token) this Subscription was created with. Stamped by the proxy; the Subscription stays inside the token's scope and stops when the token is revoked or expires.", ["Basic"]),

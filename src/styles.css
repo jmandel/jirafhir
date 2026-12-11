@@ -1069,3 +1069,4 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .editing-marker { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--text-subtle); text-transform: none; letter-spacing: 0; }
 .fill-panel > .editing-marker { margin: 0 0 8px; }
 .editing-warn { color: #7f5f01; }
+.agent-check { display: flex; align-items: center; gap: 6px; font-size: 14px; }

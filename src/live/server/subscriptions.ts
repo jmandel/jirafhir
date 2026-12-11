@@ -29,7 +29,8 @@ import { notificationBundle, statusParameters, type NotifiedEvent } from "../not
 import type { Bus, BusEvent } from "./bus";
 import type { factsBuilder } from "./facts";
 
-export const MAX_PER_OWNER = 25;
+// Three per browser tab (space, object, presence): twelve tabs per account, plus agents.
+export const MAX_PER_OWNER = 40;
 // Three per tab (space, object, presence), so three anonymous tabs per address.
 export const MAX_ANON = 9;
 export const END_TAB = 15 * 60_000;

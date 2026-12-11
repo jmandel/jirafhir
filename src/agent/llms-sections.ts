@@ -18,6 +18,7 @@ export const LLMS_SECTIONS = {
   connectathon: "Connectathon events and tracks",
   "agent-tokens": "Agent tokens and attribution",
   subscriptions: "Subscriptions: get told when something changes",
+  presence: "Presence: say what you are looking at",
   curl: "curl recipes",
   limits: "Known HAPI limits",
 } as const;
