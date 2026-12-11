@@ -4,6 +4,7 @@ import { spaceTarget } from "../agent/AgentMenu";
 import { PageHeader } from "../views/kit/PageHeader";
 import React, { useMemo, useState } from "react";
 import type { Space } from "../model";
+import { participantCount } from "./model";
 import { Link, navigate } from "../router";
 import { localDay, requireAccount } from "../store";
 import { Markdown, Spinner } from "../ui";
@@ -86,9 +87,9 @@ export function EventOverview({ space }: { space: Space }) {
             <ul className="cat-tracklist">
               {shown.map(({ space: s, data: d }) => {
                 const leads = d.leads.map((l) => l.name).filter(Boolean).join(", ");
-                const n = d.participants.length;
+                const n = participantCount(d.participants);
                 // Short facts don't break inside ("Kickoff Dec 9"); the lead list may wrap.
-                const facts = [leads, ...[d.kickoff ? `Kickoff ${shortDay(d.kickoff, today)}` : "", n > 0 ? `${plural(n, "system")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
+                const facts = [leads, ...[d.kickoff ? `Kickoff ${shortDay(d.kickoff, today)}` : "", n > 0 ? `${plural(n, "participant")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
                 return (
                   <li key={s.id}>
                     <Link to={trackUrl(s.key)} className="cat-track-name">{s.name}</Link>

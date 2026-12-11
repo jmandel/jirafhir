@@ -113,6 +113,9 @@ export function participantFromResponse(qr: QuestionnaireResponse): Participant 
   };
 }
 
+/** Participants are who signed up (a person, or whatever account signed up), not their systems: one per author. */
+export const participantCount = (list: Participant[]) => new Set(list.map((p) => p.author ?? p.id)).size;
+
 export interface PersonEntry { key: string; author?: string; org: string; systems: Participant[] }
 export type PeopleRow = { kind: "org"; org: string; people: PersonEntry[] } | { kind: "person"; person: PersonEntry };
 /** One entry per person (their sign-ups together), people sharing an organization grouped, sorted by organization then name. */

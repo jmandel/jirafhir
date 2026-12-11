@@ -10,7 +10,7 @@ import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import { groupPeople, splitFirstSentence, type PersonEntry } from "./model";
+import { groupPeople, participantCount, splitFirstSentence, type PersonEntry } from "./model";
 import { trackPageView } from "./pages";
 import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
 import { stripHints, type Section } from "../wiki/model";
@@ -95,7 +95,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const page = t.page;
   const v = page ? trackPageView(page) : undefined;
   const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
-  const signedUp = t.participants.length;
+  const signedUp = participantCount(t.participants);
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;
   const links = v?.links ?? [];
@@ -115,7 +115,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-          <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "system")} signed up` : "No systems signed up yet"}</Link>
+          <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "participant")} signed up` : "No one has signed up yet"}</Link>
         </div>
         {openDecisions > 0 && <p><Link to={`/issues?q=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
 
@@ -180,7 +180,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
   for (const p of list) for (const r of new Set(p.roles.map((x) => x.label))) roleCounts.set(r, (roleCounts.get(r) ?? 0) + 1);
   const shown = role ? list.filter((p) => p.roles.some((r) => r.label === role)) : list;
   const people = groupPeople(shown, (id) => users.get(id ?? "")?.name ?? "");
-  const nPeople = new Set(list.map((p) => p.author ?? p.id)).size;
+  const nPeople = participantCount(list);
 
   const person = (x: PersonEntry, showOrg: boolean) => (
     <li key={x.key} className="cat-person">
@@ -205,7 +205,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-          <span>{list.length ? `${plural(nPeople, "participant")} · ${plural(list.length, "system")}` : "No one has signed up yet"}</span>
+          <span>{list.length ? `${plural(nPeople, "participant")} signed up` : "No one has signed up yet"}</span>
         </div>
         {roleCounts.size > 1 && (
           <p className="cat-role-filter"><span className="muted">Testing as: </span>
