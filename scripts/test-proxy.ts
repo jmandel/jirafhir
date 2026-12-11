@@ -649,5 +649,162 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 }
 // ======================================================================================
 
+// ======================================================================================
+// ---- stored Subscriptions and the $stream channel (src/live/server, docs/realtime-design.md) ----
+// Kept as one block so it merges cleanly with other additions. rest-hook checks need the app
+// server outside production (plain http to a loopback receiver is allowed only then).
+{
+  console.log("# Subscriptions");
+  const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  const BPX = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition";
+  const TOPIC = (c: string) => `${NS}/SubscriptionTopic/${c}`;
+  const OWNER = `${NS}/StructureDefinition/subscription-owner`;
+  const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  const sub = (topic: string, filters: string[], channel: any = "sse", extra: any = {}) => ({
+    resourceType: "Subscription", status: "requested", reason: "test-proxy", criteria: TOPIC(topic),
+    ...(filters.length ? { _criteria: { extension: filters.map((f) => ({ url: `${BPX}/backport-filter-criteria`, valueString: f })) } } : {}),
+    channel: channel === "sse"
+      ? { type: "rest-hook", _type: { extension: [{ url: `${BPX}/backport-channel-type`, valueCoding: { system: `${NS}/CodeSystem/subscription-channel-type`, code: "sse" } }] } }
+      : { type: "rest-hook", endpoint: channel, payload: "application/fhir+json" },
+    ...extra,
+  });
+  const made: { id: string; as: string | null; headers?: Record<string, string> }[] = [];
+  const create = async (as: string | null, body: any, headers: Record<string, string> = {}) => {
+    const x = await req(as, "POST", "Subscription", body, headers);
+    if (x.status === 201) made.push({ id: x.json.id, as, headers });
+    return x;
+  };
+
+  // Create, own, change, delete
+  r = await create(A, sub("space-activity", ["space=SIG"]));
+  expect("create an sse Subscription", r.status, 201, r.json);
+  const s1 = r.json;
+  assert("the owner is stamped (subscription-owner = the actor)", s1.extension?.find((e: any) => e.url === OWNER)?.valueReference?.reference === `Practitioner/${A}`);
+  assert("it is active, with the backport profile, filter as Type?name=value and endpoint = $stream",
+    s1.status === "active" && s1.meta?.profile?.[0]?.endsWith("/backport-subscription") && s1._criteria?.extension?.[0]?.valueString === "Task?space=SIG" && /\/fhir\/\$stream$/.test(s1.channel?.endpoint ?? ""), JSON.stringify([s1.status, s1._criteria, s1.channel?.endpoint]));
+  const listed = (await req(null, "GET", "Subscription?status=active&_elements=id&_count=200", undefined, { "cache-control": "no-cache" })).json;
+  assert("GET Subscription?status=active lists it", (listed.entry || []).some((e: any) => e.resource.id === s1.id));
+  r = await req(A, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=IGP"]), id: s1.id });
+  expect("its owner changes its filters", r.status, 200, r.json);
+  assert("…and the change is stored", r.json._criteria?.extension?.[0]?.valueString === "Task?space=IGP");
+  expect("someone else cannot change it", (await req(B, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=SIG"]), id: s1.id })).status, 403);
+  expect("someone else cannot delete it", (await req(B, "DELETE", `Subscription/${s1.id}`)).status, 403);
+  expect("someone else cannot ask its $status", (await req(B, "GET", `Subscription/${s1.id}/$status`)).status, 403);
+  r = await req(A, "GET", `Subscription/${s1.id}/$status`);
+  expect("its owner asks $status", r.status, 200, r.json);
+  assert("$status is a searchset with a SubscriptionStatus Parameters", r.json.type === "searchset" && r.json.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "query-status"));
+  const st = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-jirafhir-acting-as": B } });
+  expect("someone else cannot stream it", st.status, 403);
+  await st.body?.cancel().catch(() => {});
+
+  // The stream
+  const ac = new AbortController();
+  const sr = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-jirafhir-acting-as": A }, signal: ac.signal });
+  expect("its owner streams it", sr.status, 200);
+  let text = "";
+  const rd = sr.body!.pipeThrough(new TextDecoderStream()).getReader();
+  for (let i = 0; i < 5 && !text.includes("handshake"); i++) text += (await rd.read()).value ?? "";
+  ac.abort();
+  assert("the stream starts with a fhir-notification handshake", /event: fhir-notification/.test(text) && text.includes('"handshake"'), text.slice(0, 120));
+  expect("a token in the $stream URL is refused", (await fetch(`${FHIR}/$stream?subscription=${s1.id}&access_token=jft_x`)).status, 400);
+  r = await req(A, "POST", `Subscription/${s1.id}/$binding-token`);
+  expect("its owner gets a binding token for EventSource", r.status, 200, r.json);
+  const bt = r.json.parameter?.find((p: any) => p.name === "token")?.valueString;
+  const b1 = await fetch(`${FHIR}/$stream?subscription=${s1.id}&binding-token=${bt}`);
+  expect("the binding token opens the stream without headers", b1.status, 200);
+  await b1.body?.cancel().catch(() => {});
+  const b2 = await fetch(`${FHIR}/$stream?subscription=${s1.id}&binding-token=${bt}`);
+  expect("…once", b2.status, 401);
+  await b2.body?.cancel().catch(() => {});
+
+  // Refused shapes
+  r = await req(A, "POST", "Subscription", { ...sub("space-activity", []), extension: [{ url: OWNER, valueReference: { reference: `Practitioner/${B}` } }] });
+  expect("a forged owner is refused", r.status, 403, r.json);
+  r = await req(A, "POST", "Subscription", { ...sub("space-activity", []), extension: [{ url: `${NS}/StructureDefinition/subscription-token`, valueReference: { reference: "Basic/at-x" } }] });
+  expect("a forged token stamp is refused", r.status, 403, r.json);
+  expect("an unknown topic", (await req(A, "POST", "Subscription", { ...sub("space-activity", []), criteria: "Task?status=ready" })).status, 422);
+  expect("a filter the topic does not offer", (await req(A, "POST", "Subscription", sub("issue-changed", ["Task?color=red"]))).status, 422);
+  expect("object-activity without a focus", (await req(A, "POST", "Subscription", sub("object-activity", []))).status, 422);
+  expect("a conditional delete", (await req(A, "DELETE", "Subscription?status=active")).status, 403);
+  expect("a conditional update", (await req(A, "PUT", "Subscription?criteria=x", sub("space-activity", []))).status, 403);
+  expect("a Subscription inside a transaction", (await req(A, "POST", "", tx([{ resource: sub("space-activity", []), request: { method: "POST", url: "Subscription" } }]))).status, 403);
+  expect("a Subscription not made through the proxy can't be changed here (or doesn't exist)", (await req(A, "DELETE", "Subscription/no-such-sub-xyz")).status, 404);
+  expect("rest-hook to plain http on a public host", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "http://example.org/hook"))).status, 422);
+  expect("rest-hook whose handshake fails", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "http://127.0.0.1:9/hook"))).status, 422);
+
+  // Anonymous visitors
+  console.log("## Subscriptions without an account");
+  r = await create(null, sub("object-activity", ["focus=Group/proj-sig"]));
+  expect("anonymous sse Subscription", r.status, 201, r.json);
+  const an = r.json;
+  assert("…owned by Anonymous, ending within 15 minutes", an.extension?.find((e: any) => e.url === OWNER)?.valueReference?.display === "Anonymous" && Date.parse(an.end) - Date.now() <= 15 * 60_000 + 5000, an.end);
+  expect("anonymous rest-hook", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "https://example.org/hook"))).status, 401);
+  expect("anonymous doc-update (needs write access)", (await req(null, "POST", "Subscription", sub("doc-update", ["doc=Task/x#description"]))).status, 401);
+  expect("an account cannot delete an anonymous visitor's Subscription", (await req(A, "DELETE", `Subscription/${an.id}`)).status, 403);
+  let capped = 0;
+  for (let i = 0; i < 8 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIG"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
+  assert("anonymous Subscriptions are capped per client address", capped > 0 && capped <= 7, `capped at ${capped}`);
+  expect("the anonymous visitor deletes its own", (await req(null, "DELETE", `Subscription/${an.id}`)).status, 200);
+  made.splice(made.findIndex((m) => m.id === an.id), 1);
+
+  // Per-account cap
+  let ownCap = 0;
+  for (let i = 0; i < 30 && !ownCap; i++) { const x = await create(B, sub("space-activity", ["space=SIG"])); if (x.status === 429) ownCap = i + 1; else if (x.status !== 201) { console.log(x.json); break; } }
+  assert("Subscriptions per account are capped", ownCap === 26, `the ${ownCap}th was refused`);
+
+  // Token scopes
+  console.log("## Subscriptions with agent tokens");
+  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label: "Subscription test", expiresInDays: 1 }) })).json());
+  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
+  const igpTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource;
+  const anyForm = (await req(null, "GET", "Questionnaire?status=active&_count=2&_elements=url")).json.entry.map((e: any) => e.resource.url);
+  const tI = await mint(`issue:${sigTask.id}`), tS = await mint("space:proj-sig"), tF = await mint(`form:${anyForm[0]}`);
+  r = await create(null, sub("object-activity", [`focus=Task/${sigTask.id}`]), bearer(tI.token));
+  expect("issue token: object-activity on its Task", r.status, 201, r.json);
+  assert("…stamped with the token and its owner", r.json.extension?.some((e: any) => e.url.endsWith("/subscription-token") && e.valueReference.reference === `Basic/${tI.id}`) && r.json.extension?.some((e: any) => e.url === OWNER && e.valueReference.reference === `Practitioner/${A}`));
+  const tokSub = r.json;
+  expect("issue token: another Task", (await req(null, "POST", "Subscription", sub("object-activity", [`focus=Task/${igpTask.id}`]), bearer(tI.token))).status, 403);
+  expect("issue token: issue-changed for a whole space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIG"]), bearer(tI.token))).status, 403);
+  expect("space token: its space", (await create(null, sub("issue-changed", ["space=SIG"]), bearer(tS.token))).status, 201);
+  expect("space token: comments on an issue in its space", (await create(null, sub("comment-posted", [`focus=Task/${sigTask.id}`]), bearer(tS.token))).status, 201);
+  expect("space token: another space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=IGP"]), bearer(tS.token))).status, 403);
+  expect("space token: the whole site", (await req(null, "POST", "Subscription", sub("site-activity", []), bearer(tS.token))).status, 403);
+  expect("form token: responses to its form", (await create(null, sub("form-response-submitted", [`form=${anyForm[0]}`]), bearer(tF.token))).status, 201);
+  if (anyForm[1]) expect("form token: another form", (await req(null, "POST", "Subscription", sub("form-response-submitted", [`form=${anyForm[1]}`]), bearer(tF.token))).status, 403);
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  const rs = await fetch(`${FHIR}/$stream?subscription=${tokSub.id}`, { headers: bearer(tI.token) });
+  expect("a revoked token cannot stream", rs.status, 401);
+  await rs.body?.cancel().catch(() => {});
+
+  // rest-hook delivery to a local receiver
+  console.log("## rest-hook");
+  const got: any[] = [];
+  const hook = Bun.serve({ port: 0, async fetch(q) { got.push(await q.json()); return new Response(null, { status: 200 }); } });
+  r = await create(A, sub("issue-changed", ["space=SIG"], `http://127.0.0.1:${hook.port}/hook`));
+  expect("rest-hook Subscription (handshake answered)", r.status, 201, r.json);
+  const rh = r.json;
+  assert("the receiver got the handshake first", got[0]?.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "handshake"));
+  const tk = (await req(null, "GET", `Task/${sigTask.id}`)).json;
+  r = await req(A, "PUT", `Task/${tk.id}`, tk, { "if-match": `W/"${tk.meta.versionId}"` });
+  for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((res) => setTimeout(res, 100));
+  const note = got.find((b) => b.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "event-notification"));
+  assert("an issue change in SIG is POSTed as an event-notification Bundle", Boolean(note) && note.type === "history" && note.entry[1]?.fullUrl?.endsWith(`/Task/${tk.id}`), JSON.stringify(note?.entry?.[1]));
+  r = await req(A, "GET", `Subscription/${rh.id}/$events`);
+  assert("$events returns it too", r.status === 200 && r.json.type === "history" && r.json.entry?.some((e: any) => e.fullUrl?.endsWith(`/Task/${tk.id}`)));
+  hook.stop(true);
+
+  // Clean up
+  console.log("## Clean up Subscriptions");
+  await fetch(`${ORIGIN}/auth/agent-tokens/revoke-all`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  let cleaned = 0;
+  for (const m of made) {
+    const owner = m.as ?? (m.headers?.authorization ? A : null);
+    const x = await req(owner, "DELETE", `Subscription/${m.id}`);
+    if (x.status === 200) cleaned++;
+  }
+  assert("every test Subscription deleted by its owner", cleaned === made.length, `${cleaned}/${made.length}`);
+}
+// ======================================================================================
+
 console.log(failures ? `${failures} FAILED` : "all passed");
 process.exit(failures ? 1 : 0);
