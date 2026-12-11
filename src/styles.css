@@ -826,8 +826,9 @@ label > .req:hover { background: none; }
 .fb-sub { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-width: 0; }
 .fb-opts, .fb-conds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .fb-opt, .fb-cond { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.fb-opt .input { flex: 1; min-width: 140px; }
-.fb-code { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-opt .input { flex: 1; min-width: 100px; }
+.fb-opt .icon-btn { width: 28px; }
+.fb-code { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-cond-q { max-width: 100%; min-width: 0; }
 .fb-cond-val { width: auto; flex: 1; min-width: 100px; }
 .fb-hint { margin: 0; }

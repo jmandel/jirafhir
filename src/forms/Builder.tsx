@@ -398,7 +398,7 @@ function OptionsEditor({ item, edit, system }: { item: QItem; edit: Edit; system
     const label = `Option ${opts.length + 1}`;
     const o: AnswerOption = kind === "valueInteger" ? { valueInteger: Math.max(0, ...opts.map((x) => x.valueInteger ?? 0)) + 1 } : kind === "valueString" ? { valueString: label } : { valueCoding: { system: opts[0]?.valueCoding?.system ?? system, code: freshCode(label), display: label } };
     setOpts([...opts, o]);
-    requestAnimationFrame(() => document.getElementById(`fb-opt-${item.linkId}-${opts.length}`)?.focus());
+    requestAnimationFrame(() => { const el = document.getElementById(`fb-opt-${item.linkId}-${opts.length}`) as HTMLInputElement | null; el?.focus(); el?.select(); });
   };
   const move = (n: number, d: number) => { const a = [...opts]; const [x] = a.splice(n, 1); a.splice(n + d, 0, x); setOpts(a); };
   return (
