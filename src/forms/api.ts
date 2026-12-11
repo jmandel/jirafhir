@@ -9,8 +9,15 @@
 //    A plain reference (questionnaire=Questionnaire/<id>) matches nothing, because responses hold canonicals.
 //  - Questionnaire?url=<url> lists every version; &version=<v> picks one.
 //  - QuestionnaireResponse/$validate resolves the questionnaire canonical on the same server: url|v
-//    gets exactly that version, a plain url the latest. If it can't be resolved, the validator only
-//    warns ("could not be resolved, so no validation can be performed") and otherwise passes.
+//    gets exactly that version, a plain url the latest. If it can't be resolved, it reports only an
+//    information issue ("could not be resolved, so no validation can be performed") and passes.
+//    Checked against the form: unknown linkIds, item order, answer type (valueString for an integer),
+//    answers outside answerOption (with or without a system; no system adds a warning per answer),
+//    required items (error when completed, warning when in-progress), required only while enabled,
+//    answers to disabled items (enableWhen), several answers / instances on non-repeating items,
+//    maxLength, and malformed values (e.g. a uri with spaces).
+//    HAPI caches the Questionnaire it validates against for about 4 minutes, so right after a form
+//    is edited in place $validate may still check against the previous content.
 //  - There is no search parameter for useContext.valueReference (R4 `context` is a token on
 //    valueCodeableConcept), so forms are filtered by space here, in the browser.
 
