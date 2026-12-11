@@ -4,12 +4,14 @@ Source: review agenda (26 items, ranked). Item numbers below refer to it.
 
 | Stream | Items | Status |
 |---|---|---|
-| A: write paths and data correctness | 1 silent write failures, 2 dates one day early, 3 due-date PUT per keystroke, 13 live updates (deletes, sprints, comments), 14 sub-task parenting, 15 readable history, 16 empty/error states, 18 resolution and "Won't do" | in progress |
-| B: search and links | 4 two-sided issue links, 6 slow OR-of-AND JQL, 7 shared JQL links, 17 navigator sorting and export, 21 more JQL fields and operators | in progress |
-| C: FHIR modelling and server | 8 publish CodeSystem / StructureDefinition / SearchParameter and $validate, 12 single-transaction create with Provenance, 24 FHIR console, 25 proxy authorization | merged. Production step: `bun scripts/conformance.ts http://localhost:8080/fhir` on the VM. It also fixed `saveIssue`, which never sent If-Match |
+| A: write paths and data correctness | 1 silent write failures, 2 dates one day early, 3 due-date PUT per keystroke, 13 live updates (deletes, sprints, comments), 14 sub-task parenting, 15 readable history, 16 empty/error states, 18 resolution and "Won't do" | merged; production `migrate-resolution.ts` run (6 SUSHI issues set to Won't do) |
+| B: search and links | 4 two-sided issue links, 6 slow OR-of-AND JQL, 7 shared JQL links, 17 navigator sorting and export, 21 more JQL fields and operators | merged; production `migrate-links.ts` run (9 mirrored links dropped, $reindex). Open: `comment ~` (HAPI rejects `_has:…:content:contains`); >8-branch OR with non-`_filter` clauses still errors |
+| C: FHIR modelling and server | 8 publish CodeSystem / StructureDefinition / SearchParameter and $validate, 12 single-transaction create with Provenance, 24 FHIR console, 25 proxy authorization | merged; production `conformance.ts` run (30 resources). It also fixed `saveIssue`, which never sent If-Match |
 | D: mobile, keyboard, bulk | 5 phone navigation and issue layout, 9 card action menu and shortcuts, 10 multi-select and bulk edit, 11 dialog focus and Esc, 19 mentions inbox on home, 23 visual polish | merged (23 partial: due-date placeholder left to A) |
 | Deferred | 19 watchers and notifications beyond mentions, 20 richer reports, 22 attachments, 26 project creation and settings | not started |
 
 Already done before this round: Save filter dialog (replacing a browser prompt); comment `sent` stamped by the server.
 
 Notes for remaining merges: HAPI next links are `…/fhir?_getpages=` (no slash); the `/^.*?\/fhir\//` pattern in Reports.tsx and Search.tsx breaks paging, so use `/^.*?\/fhir\/?/`. A stale If-Match gets 409 from HAPI, not 412.
+
+Verification after all four merges (local copy of production data): stream B's JQL regression (12 examples + 10 saved filters, same results; slowest OR query 18.2 s to 36 ms); stream C's proxy test (all passed); browser smoke test of every main view at 1440 and 412 px (no page errors, no overflow); end-to-end create, edit, comment, history and delete through the new proxy.
