@@ -1,0 +1,24 @@
+// The sections of /llms-full.txt (src/agent/llms.ts); `?section=<id>` serves one. Shared with the
+// prompt builders, which link to the section for their object.
+/** Section ids of /llms-full.txt; `?section=<id>` serves one. Prompts link to them. */
+export const LLMS_SECTIONS = {
+  overview: "What JiraFHIR is",
+  auth: "Auth: acting as someone, agent tokens",
+  architecture: "Architecture",
+  mapping: "How the workspace maps onto FHIR",
+  "write-rules": "Write rules (the proxy)",
+  issues: "Issues: reading and updating Tasks",
+  comments: "Comments",
+  links: "Links",
+  forms: "Forms: filling, validation, requests, form → issue",
+  spaces: "Spaces",
+  "search-params": "Custom SearchParameters",
+  jql: "JQL → FHIR search",
+  conformance: "Conformance resources and the issue profile",
+  connectathon: "Connectathon events and tracks",
+  "agent-tokens": "Agent tokens and attribution",
+  curl: "curl recipes",
+  limits: "Known HAPI limits",
+} as const;
+export type LlmsSection = keyof typeof LLMS_SECTIONS;
+export const sectionUrl = (origin: string, s: LlmsSection) => `${origin}/llms-full.txt?section=${s}`;

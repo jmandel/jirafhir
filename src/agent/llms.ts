@@ -13,6 +13,8 @@ import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from ".
 import { EXT_FORM } from "../forms/model";
 import { CS_SPACE_KIND } from "../connectathon/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
+import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
+export { LLMS_SECTIONS, sectionUrl, type LlmsSection } from "./llms-sections";
 
 export interface LlmsContext {
   publicUrl: string;
@@ -23,28 +25,6 @@ export interface LlmsContext {
   githubEnabled: boolean;
 }
 
-/** Section ids of /llms-full.txt; `?section=<id>` serves one. Prompts link to them. */
-export const LLMS_SECTIONS = {
-  overview: "What JiraFHIR is",
-  auth: "Auth: acting as someone, agent tokens",
-  architecture: "Architecture",
-  mapping: "How the workspace maps onto FHIR",
-  "write-rules": "Write rules (the proxy)",
-  issues: "Issues: reading and updating Tasks",
-  comments: "Comments",
-  links: "Links",
-  forms: "Forms: filling, validation, requests, form → issue",
-  spaces: "Spaces",
-  "search-params": "Custom SearchParameters",
-  jql: "JQL → FHIR search",
-  conformance: "Conformance resources and the issue profile",
-  connectathon: "Connectathon events and tracks",
-  "agent-tokens": "Agent tokens and attribution",
-  curl: "curl recipes",
-  limits: "Known HAPI limits",
-} as const;
-export type LlmsSection = keyof typeof LLMS_SECTIONS;
-export const sectionUrl = (origin: string, s: LlmsSection) => `${origin}/llms-full.txt?section=${s}`;
 
 /** A `## Heading` section of docs/fhir-design.md, or a `**Bold.**` paragraph group within it. */
 function designSection(start: RegExp, stop: RegExp): string {
