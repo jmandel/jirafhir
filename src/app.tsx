@@ -218,7 +218,8 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
       {item("/about", "list", "How it works")}
     </>
   );
-  // Inside a Connectathon event or track: only the event and its tracks (the current one highlighted).
+  // Inside a Connectathon track: the event and its tracks (the current one highlighted). On the
+  // event page itself the main column already lists the tracks, so the sidebar shows just the event.
   if (event) {
     const onEvent = p === event;
     return (
@@ -227,12 +228,12 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
           <span className="proj-avatar" style={{ background: event.color }}>{event.key.slice(0, 2)}</span>
           <div><div className="side-project-name">{event.name}</div><div className="muted small">{tracks.length} track{tracks.length === 1 ? "" : "s"}</div></div>
         </Link>
-        <nav className="side-tracks" aria-label="Tracks">
+        {!onEvent && <nav className="side-tracks" aria-label="Tracks">
           {tracks.map((x) => {
             const on = x.key === spaceKey;
             return <Link key={x.id} to={spaceHome(x.key)} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}>{x.name}</Link>;
           })}
-        </nav>
+        </nav>}
         {both && global}
       </>
     );
