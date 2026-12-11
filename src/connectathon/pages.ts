@@ -3,7 +3,7 @@
 //
 // A track page (Composition, subject = the track Group, category home):
 //   intro                 the short description (the lede under the title)
-//   ## Links              a list: Spec, Zulip, "Kickoff <Mon D, YYYY>[, <time>] ([Join](…))", Confluence page
+//   ## Links              a list: specs and Zulip, labelled by what they are (linkLabels.ts), "Kickoff <Mon D, YYYY>[, <time>] ([Join](…))", Confluence page
 //   ## Description        the long description
 //   ## Roles              ### <role name> + description   -> the sign-up form's role choices
 //   ## Scenarios          ### <scenario name> + description, roles and steps -> scenario choices
@@ -15,6 +15,7 @@
 import { entryNames, listItems, pageComposition, sectionOf, stripHints, type NewPage, type Page, type Section } from "../wiki/model";
 import { splitFirstSentence, type EventPage, type KeyDate, type LinkRef, type Track } from "./model";
 import { participationQuestionnaire } from "./questionnaires";
+import { fullUrl, labelLinks, linkLabel, ownText } from "./linkLabels";
 
 /** Stable ids: the home page of a space Group, and an event's track template. */
 export const homePageId = (groupId: string) => `page-${groupId}`.slice(0, 58);
@@ -48,7 +49,9 @@ const bullets = (xs: string[]) => xs.filter(has).map((x) => `- ${x.trim().replac
 /** A field as `### Label` + text, inside a details section. */
 const field = (label: string, text?: string) => (has(text) ? `### ${label}\n\n${text!.trim()}` : "");
 const join = (...parts: (string | undefined)[]) => parts.filter(has).join("\n\n");
-const refList = (xs: LinkRef[]) => bullets(xs.map((x) => (x.url ? link(x.label || x.url, x.url) : x.label ?? "")));
+/** A link in running text: the page's own words, or what the link is when the page only has the URL. */
+const refLink = (x: LinkRef) => (x.url ? link(ownText(x.label) ?? linkLabel(x.url, x.label), fullUrl(x.url), x.label) : x.label ?? "");
+const refList = (xs: LinkRef[]) => bullets(xs.map(refLink));
 
 /** Help text and placeholders from the "Propose a Track" template, left unfilled on a page. */
 const TEMPLATE_TEXT: RegExp[] = [
@@ -69,18 +72,19 @@ function stepText(st: Track["scenarios"][number]["steps"][number]) {
 /** The sections of a track page, from a Track as imported (or as read from an old track page response). */
 export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): Section[] {
   const k = t.kickoff || {};
-  const specs = t.specifications.filter((x) => x.url), zulip = t.zulip.filter((x) => x.url);
+  // Spec and Zulip links labelled by what they are; the track's own Confluence page goes last, after the kickoff.
+  const labelled = labelLinks([...t.specifications, ...t.zulip, ...(opts.confluenceUrl ? [{ url: opts.confluenceUrl, fixed: "Confluence page" }] : [])]);
+  const own = opts.confluenceUrl && labelled.at(-1)?.url === fullUrl(opts.confluenceUrl) ? labelled.splice(-1) : [];
   const links = [
-    ...specs.map((x, i) => link(x.label && x.label.length <= 32 ? x.label : i ? `Spec ${i + 1}` : "Spec", x.url!, x.label)),
-    ...zulip.map((x, i) => link(i ? `Zulip ${i + 1}` : "Zulip", x.url!, x.label)),
+    ...labelled.map((x) => link(x.label, x.url, x.title)),
     ...(k.date ? [`Kickoff ${dayText(k.date)}${kickoffTime(k.time) ? `, ${kickoffTime(k.time)}` : ""}${k.link ? ` (${link("Join", k.link)})` : ""}`] : []),
-    ...(opts.confluenceUrl ? [link("Confluence page", opts.confluenceUrl)] : []),
+    ...own.map((x) => link(x.label, x.url)),
   ];
   // Unfilled template rows stay in the source as hints: not shown, not sign-up choices.
   const placeholderRole = (r: Track["roles"][number]) => isTemplateText(r.name) && !has(r.description);
   const placeholderScenario = (s: Track["scenarios"][number]) => isTemplateText(s.name) && s.steps.every((st) => [st.action, st.successCriteria].every((v) => !has(v) || isTemplateText(v)));
   // The status is a note for editors (the page never showed it): kept in the source, not rendered.
-  const status = (s?: string) => (s === "proposed" ? hint("Status: proposed (drafted from sources, not yet agreed by the track)") : s === "confirmed" ? hint("Status: confirmed") : "");
+  const status = (s?: string) => (s === "proposed" ? hint("Status: proposed (not yet agreed by the track)") : s === "confirmed" ? hint("Status: confirmed") : "");
   const roles: Section[] = t.roles.filter((r) => has(r.name) && !placeholderRole(r)).map((r) => ({ title: r.name.trim(), code: "role", markdown: join(r.description, status(r.status)) }));
   const scenarios: Section[] = t.scenarios.filter((s) => has(s.name) && !placeholderScenario(s)).map((s) => {
     const steps = s.steps.map(stepText).filter((x) => x.length);
@@ -100,7 +104,7 @@ export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): 
   const leadsAsWritten = bullets(t.leads.filter((l) => has(l.name) || has(l.email)).map((l) => [l.name, l.email && `<${l.email}>`, l.org && `(${l.org})`, l.note && `— ${l.note}`].filter(Boolean).join(" ")));
   const details = join(
     field("Type", t.type),
-    field("Track report", t.trackReport ? link(t.trackReport, t.trackReport) : t.trackReportText),
+    field("Track report", t.trackReport ? refLink({ url: t.trackReport }) : t.trackReportText),
     field("Associated work group", t.workGroup),
     field("Related tracks", t.relatedTracks),
     field("Justification and objectives", t.justification),
@@ -160,8 +164,8 @@ function keyDateItem(d: KeyDate) {
   const head = `${when}: ${first || d.label}${d.link ? ` · ${link("Join", d.link)}` : ""}`;
   const more = [
     rest, d.asWritten && `As written: ${d.asWritten}`, d.audience && `For: ${{ "track-leads": "track leads", participants: "participants", everyone: "everyone" }[d.audience]}`,
-    d.agenda.length ? `Agenda: ${d.agenda.join("; ")}` : "", d.notes, d.basis && d.basis !== "stated" ? `Basis: ${d.basis}` : "",
-    d.resources.length ? `Resources: ${d.resources.map((r) => (r.url ? link(r.label || r.url, r.url) : r.label)).join(", ")}` : "",
+    d.agenda.length ? `Agenda: ${d.agenda.join("; ")}` : "", d.notes,
+    d.resources.length ? `Resources: ${d.resources.map(refLink).join(", ")}` : "",
   ].filter(has) as string[];
   return [`- ${head}`, ...more.map((m) => `  - ${m.replace(/\n+/g, " ")}`)].join("\n");
 }
@@ -173,7 +177,7 @@ export function eventSections(e: EventPage): Section[] {
   const details = join(
     field("Short name", e.shortName), field("Connectathon number", e.number != null ? String(e.number) : undefined), field("Status", e.status),
     field("Administrator", admin), field("Expectation of participants", e.expectation), field("Registration", reg),
-    field("Quick links", bullets(e.links.map((l) => [l.url ? link(l.label || l.url, l.url) : l.label, l.note && `— ${l.note}`].filter(Boolean).join(" ")))),
+    field("Quick links", bullets(e.links.map((l) => [refLink(l), l.note && `— ${l.note}`].filter(Boolean).join(" ")))),
     field("Participant checklist", bullets(e.participantChecklist)), field("Track-lead checklist", bullets(e.leadChecklist)), field("Notes", e.notes),
   );
   const keyDates = [...e.keyDates].sort((a, b) => (a.start ?? "9999").localeCompare(b.start ?? "9999"));

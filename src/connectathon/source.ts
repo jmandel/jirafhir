@@ -146,7 +146,8 @@ export function eventFromSource(e: any): EventPage {
 }
 
 // ---------- SMART Imaging Access (candidate standalone event) ----------
-const basisOf = (b?: string): KeyDate["basis"] => (/inferred/i.test(b ?? "") ? "inferred" : /derived/i.test(b ?? "") ? "derived" : "stated");
+// smart-imaging.json tags each value with its basis (stated, derived, inferred) and source page ids. The
+// pages carry the values only; where they came from is in the records' import-source extension.
 
 export function smartImagingEvent(x: any): EventPage {
   const ev = x.event, b = x.ballot;
@@ -157,31 +158,30 @@ export function smartImagingEvent(x: any): EventPage {
     administrator: { name: s(ev.proposedBy?.value), role: "Proposed by", emails: [] },
     registration: {},
     keyDates: [
-      ...blocks.map((bl: any): KeyDate => ({ kind: "event", label: `Testing session ${bl.start}–${bl.end} ${bl.tz}`, audience: "everyone", start: ev.date.value, asWritten: s(ev.schedule?.asWritten), agenda: [], basis: basisOf(ev.schedule?.basis), notes: `Source: ${ev.schedule?.source}`, resources: [] })),
-      { kind: "other", label: "Check in on the candidate event (Dec 17 call)", audience: "everyone", start: "2026-12-17", asWritten: s(ev.nextCheckIn?.value), agenda: [], basis: basisOf(ev.nextCheckIn?.basis), notes: `Source: ${ev.nextCheckIn?.source}`, resources: [] },
-      { kind: "ballot", label: "Requested ballot open (STU)", audience: "everyone", start: b?.requestForm?.requestedOpenDate, agenda: [], basis: "stated", notes: `Out-of-cycle request ${b?.outOfCycleRequest?.decision} ${b?.outOfCycleRequest?.vote} (${b?.outOfCycleRequest?.decisionDate}). Source: ${b?.requestForm?.pageId}, ${b?.outOfCycleRequest?.pageId}`, resources: [] },
-      { kind: "other", label: "Ballot scope lock (proposed)", audience: "everyone", asWritten: s(b?.scopeLock?.value), agenda: [], basis: basisOf(b?.scopeLock?.basis), notes: `Source: ${b?.scopeLock?.source}`, resources: [] },
+      ...blocks.map((bl: any): KeyDate => ({ kind: "event", label: `Testing session ${bl.start}–${bl.end} ${bl.tz}`, audience: "everyone", start: ev.date.value, asWritten: s(ev.schedule?.asWritten), agenda: [], resources: [] })),
+      { kind: "other", label: "Check in on the candidate event (Dec 17 call)", audience: "everyone", start: "2026-12-17", asWritten: s(ev.nextCheckIn?.value), agenda: [], resources: [] },
+      { kind: "ballot", label: "Requested ballot open (STU)", audience: "everyone", start: b?.requestForm?.requestedOpenDate, agenda: [], notes: `Out-of-cycle request ${b?.outOfCycleRequest?.decision} ${b?.outOfCycleRequest?.vote} (${b?.outOfCycleRequest?.decisionDate}).`, resources: [] },
+      { kind: "other", label: "Ballot scope lock (proposed)", audience: "everyone", asWritten: s(b?.scopeLock?.value), agenda: [], resources: [] },
     ],
     links: [], participantChecklist: [], leadChecklist: [],
     notes: [
-      `Status: ${x.status}. ${ev.detailsStatus?.value ?? ""} (source ${ev.detailsStatus?.source})`,
-      `Chat: ${ev.chat?.value ?? ""} (${ev.chat?.basis}; source ${ev.chat?.source})`,
-      `Timing: ${b?.gapBetweenConnectathonAndBallot?.value ?? ""} (${b?.gapBetweenConnectathonAndBallot?.basis})`,
+      `Status: ${x.status}. ${ev.detailsStatus?.value ?? ""}`,
+      `Chat: ${ev.chat?.value ?? ""}`,
+      `Timing: ${b?.gapBetweenConnectathonAndBallot?.value ?? ""}`,
     ].join("\n\n"),
   });
 }
 
-/** The SMART Imaging track page, drafted from the IG proposal and call notes. Derived roles and scenarios are marked proposed. */
+/** The SMART Imaging track page, drafted from the IG proposal and call notes. Its roles and scenarios are marked proposed. */
 export function smartImagingTrack(x: any): Track {
   const sp = x.specification, fm = x.fmm2Requirement, ei = x.expectedImplementers;
   return strip({
     title: "SMART Imaging Access",
     shortDescription: `Test ${sp.title} (${sp.igProposal?.packageId}) across independent implementations ahead of the requested ${x.ballot?.requestForm?.requestedOpenDate} STU ballot, to document FMM 2 evidence.`,
     longDescription: [
-      `${fm.statement} (${fm.basis}; source ${fm.source})`,
+      fm.statement,
       `Coverage areas: ${(fm.coverageAreas || []).join("; ")}.`,
       `Open technical issues: ${x.openTechnicalIssues?.status?.value ?? ""}`,
-      `Drafted by the import from ${(x.legend && "smart-imaging.json") || "sources"}; roles and scenarios are derived and marked proposed until the track confirms them.`,
     ].join("\n\n"),
     type: "Test an Implementation Guide",
     workGroup: sp.pss?.sponsor,
@@ -189,22 +189,23 @@ export function smartImagingTrack(x: any): Track {
     leads: [],
     specifications: [
       { label: `${sp.title} (current build)`, url: sp.currentDraft?.url },
-      { label: `IG canonical ${sp.igProposal?.canonical}`, url: sp.igProposal?.canonical },
       { label: sp.pss?.id, url: sp.pss?.url },
       { label: "Reference implementation (viewer)", url: sp.referenceImplementation?.url },
     ],
-    expectedParticipants: (ei?.pss2803?.orgs || []).map((o: string) => `${o} (expected implementer per ${sp.pss?.id})`),
+    expectedParticipants: ei?.pss2803?.orgs || [],
     zulip: [{ label: x.event?.chat?.value }],
     kickoff: {},
-    roles: (x.systemRoles || []).map((r: any) => ({ name: r.role, description: `${r.description} (${r.basis}; source ${r.source})`, status: "proposed" as const })),
+    roles: (x.systemRoles || []).map((r: any) => ({ name: r.role, description: r.description, status: "proposed" as const })),
     scenarios: (x.candidateScenarios?.items || []).map((c: any): Scenario => ({
-      name: c.name, description: [c.from, `Derived; source ${c.source}`].filter(Boolean).join(". "), roles: [], status: "proposed", steps: [],
+      name: c.name, description: c.from && `${c.from}.`, roles: [], status: "proposed", steps: [],
     })),
-    scenarioNotes: `Scenarios: ${x.candidateScenarios?.basis}. Success criteria are decision D8.`,
+    scenarioNotes: "None of these scenarios is defined for the event yet. Success criteria are decision D8.",
     testingTools: [sp.referenceImplementation?.url && `Reference imaging server and viewer: ${sp.referenceImplementation.url}`].filter(Boolean),
     otherSections: [
       { heading: "Ballot timeline", text: [`Requested ballot open: ${x.ballot?.requestForm?.requestedOpenDate} (${x.ballot?.requestForm?.ballotLevel})`, `Approval: ${x.ballot?.outOfCycleRequest?.decision} ${x.ballot?.outOfCycleRequest?.vote}`, `Scope lock: ${x.ballot?.scopeLock?.value}`].join("\n") },
-      { heading: "Call attendee organizations", text: Object.entries(ei?.callAttendeeOrgs?.bySource || {}).map(([k, v]) => `${k}: ${(v as string[]).join(", ")}`).join("\n") + `\n(${ei?.callAttendeeOrgs?.basis})` },
+      { heading: "Implementation guide", text: `Package ${sp.igProposal?.packageId}, canonical ${sp.igProposal?.canonical}, FHIR ${sp.igProposal?.fhirVersion}.` },
+      // bySource keys are "<page id> (<call date>)": the date is what the page shows.
+      { heading: "Call attendee organizations", text: Object.entries(ei?.callAttendeeOrgs?.bySource || {}).map(([k, v]) => `Call on ${/\d{4}-\d{2}-\d{2}/.exec(k)?.[0] ?? k}: ${(v as string[]).join(", ")}`).join("\n") + "\nAttendance at a call is not a commitment to test." },
     ],
     links: (x.openTechnicalIssues?.github || []).map((g: any) => ({ label: `#${g.number} ${g.title}`, url: g.url })),
   });
