@@ -28,6 +28,7 @@ import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, forma
 import { notificationBundle, statusParameters, type NotifiedEvent } from "../notification";
 import type { Bus, BusEvent } from "./bus";
 import type { factsBuilder } from "./facts";
+import { privateHostRefusal } from "./publicAddress";
 
 // Three per browser tab (space, object, presence): twelve tabs per account, plus agents.
 export const MAX_PER_OWNER = 40;
@@ -255,10 +256,16 @@ export function subscriptions(d: Deps) {
     const ctype = body.channel?._type?.extension?.find((e: any) => e.url === BP.channelType)?.valueCoding;
     const channel: Channel = ctype ? (ctype.system === CS_CHANNEL_TYPE && ctype.code === "sse" ? "sse" : (() => { throw deny(422, `The only custom channel is ${CS_CHANNEL_TYPE}|sse`, "invalid"); })()) : body.channel?.type === "rest-hook" ? "rest-hook" : (() => { throw deny(422, `channel.type must be rest-hook (or the custom sse channel: channel._type backport-channel-type ${CS_CHANNEL_TYPE}|sse)`, "invalid"); })();
     if (channel === "rest-hook") {
-      const bad = checkEndpoint(body.channel?.endpoint);
-      if (bad) throw deny(422, bad, "invalid");
+      const bad = checkEndpoint(body.channel?.endpoint) ?? (d.production ? await privateHostRefusal(new URL(body.channel.endpoint).hostname) : undefined);
+      if (bad) throw deny(422, bad.startsWith("channel.endpoint") ? bad : `channel.endpoint must be a public address: ${bad}`, "invalid");
       const hs = body.channel?.header || [];
       if (hs.length > 5 || hs.some((h: any) => typeof h !== "string" || h.length > 1000 || !/^[A-Za-z0-9-]+:\s?.+$/.test(h) || /[\r\n]/.test(h))) throw deny(422, "channel.header: at most 5 \"Name: value\" strings", "invalid");
+      // A sealed value (as stored, and as anyone can read it) is kept only on the Subscription it
+      // was sealed for, going to the same endpoint: copied anywhere else, the server would unseal it
+      // and send the secret to whoever chose that endpoint.
+      const sealed = hs.filter((h: string) => /^[^:]+:\s*enc1:/.test(h));
+      const keeps = cur && cur.endpoint === body.channel?.endpoint ? (cur.raw?.channel?.header || []) as string[] : [];
+      if (sealed.some((h: string) => !keeps.includes(h))) throw deny(422, "channel.header: an encrypted value (enc1:…) can only be kept on its own Subscription with the same endpoint; send the header's value in plain text", "invalid");
     }
     const content: Content = body.channel?._payload?.extension?.find((e: any) => e.url === BP.payloadContent)?.valueCode ?? "id-only";
     if (!["empty", "id-only", "full-resource"].includes(content)) throw deny(422, "backport-payload-content must be empty, id-only or full-resource", "invalid");
@@ -432,6 +439,9 @@ export function subscriptions(d: Deps) {
     const headers: Record<string, string> = { "content-type": "application/fhir+json", "user-agent": "Stoke-subscriptions" };
     for (const h of s.headers) { const i = h.indexOf(":"); headers[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
     try {
+      // Again at each delivery: the name may resolve somewhere else by now.
+      const inside = d.production ? await privateHostRefusal(new URL(s.endpoint!).hostname) : undefined;
+      if (inside) return inside;
       const r = await fetch(s.endpoint!, { method: "POST", headers, body: JSON.stringify(bundle), redirect: "manual", signal: AbortSignal.timeout(s.timeout * 1000) });
       await r.arrayBuffer().catch(() => {});
       return r.status >= 200 && r.status < 300 ? undefined : `HTTP ${r.status}`;

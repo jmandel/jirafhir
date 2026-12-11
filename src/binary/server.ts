@@ -128,12 +128,36 @@ export function binaryProxy(d: Deps) {
 }
 
 /**
- * Read a request body, refusing (undefined) once it passes `max` bytes: checked on Content-Length
- * first, then while reading, so an oversize body is never held in memory whole.
+ * Request bodies held in memory at once, across all requests. A request takes its share as it
+ * reads (Content-Length up front when given) and gives it back when it has been answered, so a
+ * flood of large bodies (many concurrent 7 MB uploads) is refused with 503 instead of the server
+ * buffering them all.
  */
-export async function readLimited(req: Request, max: number): Promise<string | undefined> {
-  if (Number(req.headers.get("content-length") ?? 0) > max) return;
-  if (!req.body) return "";
+export function bodyBudget(limit: number) {
+  let used = 0;
+  return {
+    lease() {
+      let held = 0;
+      return {
+        take(n: number): boolean { if (used + n > limit) return false; used += n; held += n; return true; },
+        release() { used -= held; held = 0; },
+      };
+    },
+    used: () => used,
+  };
+}
+export type BodyLease = ReturnType<ReturnType<typeof bodyBudget>["lease"]>;
+
+/**
+ * Read a request body: "too-large" once it passes `max` bytes, "busy" when the shared budget
+ * (`lease`) has no room for it. Checked on Content-Length first, then while reading, so an
+ * oversize body is never held in memory whole.
+ */
+export async function readLimited(req: Request, max: number, lease?: BodyLease): Promise<{ text: string } | { refused: "too-large" | "busy" }> {
+  const declared = Number(req.headers.get("content-length") ?? 0);
+  if (declared > max) return { refused: "too-large" };
+  if (!req.body) return { text: "" };
+  if (lease && declared > 0 && !lease.take(declared)) return { refused: "busy" };
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let n = 0;
@@ -141,8 +165,9 @@ export async function readLimited(req: Request, max: number): Promise<string | u
     const { done, value } = await reader.read();
     if (done) break;
     n += value.length;
-    if (n > max) { await reader.cancel().catch(() => {}); return; }
+    if (n > max) { await reader.cancel().catch(() => {}); return { refused: "too-large" }; }
+    if (lease && n > declared && !lease.take(Math.min(value.length, n - declared))) { await reader.cancel().catch(() => {}); return { refused: "busy" }; }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return { text: Buffer.concat(chunks).toString("utf8") };
 }
