@@ -234,16 +234,11 @@ const issue = (n: number, f: Partial<Issue> & { summary: string; description: st
 const gh: any[] = smart.openTechnicalIssues?.github || [];
 const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
 (smart.decisionItems || []).forEach((d: any, i: number) => {
-  const inferred = /inferred/i.test(d.basis ?? "") && !/stated/i.test(d.basis ?? "");
   const decided = /decided/i.test(d.status ?? "");
   issues.push(issue(i + 1, {
-    summary: `${d.id}: ${d.decision}`, type: "decision", column: decided ? "review" : "todo",
-    labels: ["decision", inferred ? "inferred" : "stated"],
-    description: [
-      `**Question:** ${d.decision}`, `**Status:** ${d.status}`, `**Basis:** ${d.basis}`, `**Evidence:** ${d.evidence}`,
-      "**Options:** (to be listed)", "**Decision:** (open)", "**Rationale:** (open)",
-      `Imported ${IMPORTED} from smart-imaging.json, decision item ${d.id}.`,
-    ].join("\n\n"),
+    summary: d.decision, type: "decision", column: decided ? "review" : "todo",
+    labels: ["decision"],
+    description: d.decision,
     links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
   }));
 });
@@ -255,7 +250,7 @@ gh.forEach((g: any, i: number) => {
   const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
   issues.push(issue(propN(i), {
     summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", column: "review", labels: ["dec-17-proposal"], source: commit,
-    description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17. ${smart.openTechnicalIssues?.status?.value ?? ""}`, `Sources: ${smart.openTechnicalIssues?.status?.source}.`].join("\n\n"),
+    description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17.`].join("\n\n"),
     links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
   }));
 });
