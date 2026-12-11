@@ -9,6 +9,7 @@ import { requestInput, requestedForm } from "../src/forms/requests";
 import { CAT_EXT_GROUP } from "../src/connectathon/model";
 import { Q_URL, participationUrl } from "../src/connectathon/questionnaires";
 import { extensionParts, fhirPathPatch, fpOp } from "../src/patch";
+import { CS_PRESENCE, presenceBundle, readPresence } from "../src/live/presence";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -895,8 +896,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("anonymous doc-update (needs write access)", (await req(null, "POST", "Subscription", sub("doc-update", ["doc=Task/x#description"]))).status, 401);
   expect("an account cannot delete an anonymous visitor's Subscription", (await req(A, "DELETE", `Subscription/${an.id}`)).status, 403);
   let capped = 0;
-  for (let i = 0; i < 8 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIG"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
-  assert("anonymous Subscriptions are capped per client address", capped > 0 && capped <= 7, `capped at ${capped}`);
+  for (let i = 0; i < 11 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIG"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
+  assert("anonymous Subscriptions are capped per client address (9: three per tab)", capped > 0 && capped <= 10, `capped at ${capped}`);
   expect("the anonymous visitor deletes its own", (await req(null, "DELETE", `Subscription/${an.id}`)).status, 200);
   made.splice(made.findIndex((m) => m.id === an.id), 1);
 
@@ -961,6 +962,114 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     if (x.status === 200) cleaned++;
   }
   assert("every test Subscription deleted by its owner", cleaned === made.length, `${cleaned}/${made.length}`);
+}
+
+// ======================================================================================
+{
+  console.log("# Presence ($process-message)");
+  const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  const BPX = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition";
+  const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  const pm = (as: string | null, body: any, headers: Record<string, string> = {}) => req(as, "POST", "$process-message", body, headers);
+  const msg = (subject: string, x: any = {}) => presenceBundle({ subject, session: "test-proxy-session", state: "viewing", ...x });
+  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
+  const igpTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource;
+  // What HAPI holds, by type (Subscriptions excluded: tabs and the sweeper change those).
+  const TYPES = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Practitioner", "Device", "Provenance", "MessageHeader", "Bundle"];
+  const counts = async () => Object.fromEntries(await Promise.all(TYPES.map(async (t) => [t, (await req(null, "GET", `${t}/_history?_summary=count`, undefined, { "cache-control": "no-cache" })).json?.total])));
+  const before = await counts();
+
+  // A presence stream (anonymous visitors may watch), to see what others receive.
+  const ps = await req(null, "POST", "Subscription", { resourceType: "Subscription", status: "requested", reason: "test-proxy presence", criteria: `${NS}/SubscriptionTopic/presence`,
+    _criteria: { extension: [{ url: `${BPX}/backport-filter-criteria`, valueString: `subject=Task/${sigTask.id}` }] },
+    channel: { type: "rest-hook", _type: { extension: [{ url: `${BPX}/backport-channel-type`, valueCoding: { system: `${NS}/CodeSystem/subscription-channel-type`, code: "sse" } }] } } });
+  expect("an anonymous visitor may subscribe to presence", ps.status, 201, ps.json);
+  const frames: any[] = [];
+  const ac = new AbortController();
+  const reading = (async () => {
+    const res = await fetch(`${FHIR}/$stream?subscription=${ps.json.id}`, { signal: ac.signal });
+    const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) return;
+      buf += value;
+      let i: number;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const f = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (/^event: presence$/m.test(f)) frames.push(JSON.parse(/^data: (.*)$/m.exec(f)![1]));
+      }
+    }
+  })().catch(() => {});
+  const waitFor = async (pred: () => boolean, ms = 3000) => { for (let t = 0; t < ms && !pred(); t += 50) await new Promise((res) => setTimeout(res, 50)); return pred(); };
+  await new Promise((res) => setTimeout(res, 300));
+
+  expect("anonymous visitors cannot broadcast presence", (await pm(null, msg(`Task/${sigTask.id}`))).status, 401);
+  expect("a bad token cannot either", (await pm(null, msg(`Task/${sigTask.id}`), bearer("jft_nope.nope"))).status, 401);
+  const forged = msg(`Task/${sigTask.id}`);
+  forged.entry[1].resource.parameter.push({ name: "who", valueReference: { reference: `Practitioner/${B}` } }, { name: "space", valueString: "IGP" });
+  r = await pm(A, forged);
+  expect("presence from an account", r.status, 200, r.json);
+  assert("…answered with a response message (ok) and the stamped payload", r.json?.type === "message" && r.json.entry?.[0]?.resource?.response?.code === "ok");
+  const got = await waitFor(() => frames.some((f) => readPresence(f.data)?.session === "test-proxy-session"));
+  const seen = frames.map((f) => readPresence(f.data)).find((x) => x?.session === "test-proxy-session");
+  assert("subscribers get event: presence", got);
+  assert("a forged who (and space) is overwritten with the real principal", seen?.who === A && seen?.space === "SIG", `${seen?.who} ${seen?.space}`);
+  assert("…and MessageHeader.sender is stamped", frames.at(-1)?.data?.entry?.[0]?.resource?.sender?.reference === `Practitioner/${A}`);
+
+  // Late joiner: a second stream gets the current presence at once (replay buffer).
+  const t0 = Date.now();
+  const late = await fetch(`${FHIR}/$stream?subscription=${ps.json.id}`);
+  const lr = late.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let lbuf = "";
+  while (!/event: presence/.test(lbuf) && Date.now() - t0 < 3000) { const x = await Promise.race([lr.read(), new Promise<any>((res) => setTimeout(() => res({ value: "" }), 3000))]); lbuf += x.value ?? ""; if (x.done) break; }
+  lr.cancel().catch(() => {});
+  assert("a late joiner's stream replays current presence immediately", /event: presence/.test(lbuf) && /"replay":true/.test(lbuf), `${Date.now() - t0} ms`);
+
+  // Shape and size.
+  expect("not JSON", (await pm(A, "{nope")).status, 400);
+  expect("not a message Bundle", (await pm(A, { resourceType: "Bundle", type: "transaction", entry: [] })).status, 422);
+  const other = msg(`Task/${sigTask.id}`); other.entry[0].resource.eventCoding.system = "http://example.org/events";
+  expect("an event from another code system", (await pm(A, other)).status, 422);
+  const extra = msg(`Task/${sigTask.id}`); extra.entry[1].resource.parameter.push({ name: "html", valueString: "<b>x</b>" });
+  expect("an unknown parameter", (await pm(A, extra)).status, 422);
+  expect("a subject that does not exist", (await pm(A, msg("Task/no-such-task-xyz"))).status, 422);
+  expect("a subject type presence is not about", (await pm(A, msg("Patient/x"))).status, 422);
+  expect("a ttl out of range", (await pm(A, msg(`Task/${sigTask.id}`, { ttl: 99999 }))).status, 422);
+  expect("an oversize message", (await pm(A, msg(`Task/${sigTask.id}`, { section: "x".repeat(20_000) }))).status, 413);
+  expect("GET $process-message", (await req(A, "GET", "$process-message")).status, 405);
+
+  // Token scope must cover the subject.
+  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label: "Presence test", expiresInDays: 1 }) })).json());
+  const tI = await mint(`issue:${sigTask.id}`), tS = await mint("space:proj-sig");
+  r = await pm(null, msg(`Task/${sigTask.id}`, { session: "test-proxy-agent" }), bearer(tI.token));
+  expect("issue token: presence on its Task", r.status, 200, r.json);
+  const ag = readPresence(r.json);
+  assert("…the response's MessageHeader carries the presence event", r.json.entry?.[0]?.resource?.eventCoding?.system === CS_PRESENCE);
+  assert("…stamped as the owner via the agent's Device", ag?.who === A && Boolean(ag?.via?.device) && ag?.via?.label === "Presence test", JSON.stringify(ag?.via));
+  expect("issue token: another Task", (await pm(null, msg(`Task/${igpTask.id}`), bearer(tI.token))).status, 403);
+  expect("space token: the space itself", (await pm(null, msg("Group/proj-sig"), bearer(tS.token))).status, 200);
+  expect("space token: an issue in it", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tS.token))).status, 200);
+  expect("space token: an issue in another space", (await pm(null, msg(`Task/${igpTask.id}`), bearer(tS.token))).status, 403);
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  expect("a revoked token cannot send presence", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tI.token))).status, 401);
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tS.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+
+  // left removes it from the replay buffer.
+  expect("left", (await pm(A, msg(`Task/${sigTask.id}`, { state: "left" }))).status, 200);
+
+  // Rate limit (per account): a burst is fine, a flood is refused.
+  let limited = 0;
+  for (let i = 0; i < 45 && !limited; i++) { const x = await pm(B, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood" })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
+  assert("presence is rate limited per account", limited > 20 && limited <= 32, `the ${limited}th in a burst was refused`);
+
+  ac.abort();
+  await reading;
+  await req(null, "DELETE", `Subscription/${ps.json.id}`);
+  const after = await counts();
+  const diff = TYPES.filter((t) => before[t] !== after[t] && !(t === "Basic" || t === "Device"));
+  assert("nothing was written to HAPI (history counts unchanged, apart from the test tokens' Basic/Device)", diff.length === 0 && after.Provenance === before.Provenance && after.MessageHeader === 0 && after.Bundle === 0,
+    diff.map((t) => `${t} ${before[t]}→${after[t]}`).join(", ") || `Provenance ${after.Provenance}`);
 }
 // ======================================================================================
 
