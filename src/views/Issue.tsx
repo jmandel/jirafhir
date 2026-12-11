@@ -5,7 +5,7 @@ import { Link, navigate, setQuery } from "../router";
 import {
   attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, toast, useStore,
 } from "../store";
-import { BlameLine, useIssueBlame, type BlameField } from "./IssueBlame";
+import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
 import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
   fmtDate, timeAgo, useUserOptions,
@@ -74,7 +74,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
   // Who last changed each field, and what others changed since this person last looked.
   const hb = useIssueBlame(i);
-  const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f) });
+  const users = useStore((s) => s.users);
+  const nameOf = (id?: string) => (id ? users.get(id)?.name ?? id : "");
+  const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
     {space && <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link>}
@@ -83,7 +85,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   </>;
   const main = <>
           {writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>}
-          {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed /></div>}
+          {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
           {writable && (
             <div className="row gap-sm issue-actions">
               {i.type !== "subtask" && <AddChild issue={i} />}
@@ -122,7 +124,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </Picker>
             {i.column !== "done" && writable && <button className="btn btn-sm" onClick={() => save({ column: "done" })}>✓ Done</button>}
           </div>
-          <div className={`status-blame ${hb.changed.has("status") ? "changed" : ""}`}><BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} /></div>
+          <div className={`status-blame ${hb.changed.has("status") ? "changed" : ""}`}><BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} label="Status" /></div>
           <div className={`details ${phone && !detailsOpen ? "collapsed" : ""}`}>
             {phone
               ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>

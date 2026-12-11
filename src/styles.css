@@ -415,6 +415,7 @@ textarea.input { resize: vertical; line-height: 20px; }
 .toast .icon-btn { color: #b6c2cf; width: 24px; height: 24px; }
 .toast .icon-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
 .toast-error { background: #ae2e24; }
+.toast-error .link-btn { color: #fff; text-decoration: underline; white-space: nowrap; }
 .toast-success { border-left: 4px solid #4bce97; }
 
 .spinner { width: 24px; height: 24px; border: 3px solid var(--bg-pressed); border-top-color: var(--blue); border-radius: 50%; animation: spin .7s linear infinite; margin: 12px; }

@@ -55,14 +55,24 @@ export function useIssueBlame(i: Issue): IssueBlame {
   return out;
 }
 
-/** "Lloyd via agent (Claude) · 3h ago" under a field; the tooltip has the version. */
-export function BlameLine({ e, changed }: { e?: BlameEntry; changed?: boolean }) {
-  if (!e) return null;
+/** For a field label's tooltip: "Last changed by Lloyd via agent (Claude), 3 hours ago (v7)". */
+export function blameTitle(e: BlameEntry | undefined, name: (id?: string) => string): string | undefined {
+  if (!e) return;
+  const who = `${e.who ? name(e.who) : "the import"}${e.via ? ` via agent (${e.via.label})` : ""}`;
+  return `${e.created ? "Set when created" : e.restoredFrom ? `Restored from v${e.restoredFrom}` : "Last changed"} by ${who}, ${timeAgo(e.at)} (v${e.version})`;
+}
+
+/**
+ * "by Lloyd via agent (Claude) · 3h ago" under a field that has changed since the issue was
+ * created; values unchanged since creation say so only in the tooltip, to keep Details quiet.
+ */
+export function BlameLine({ e, changed, label }: { e?: BlameEntry; changed?: boolean; label?: string }) {
+  if (!e || (e.created && !changed)) return null;
   const how = e.created ? "Set when created" : e.restoredFrom ? `Restored from v${e.restoredFrom}` : "Last changed";
   return (
     <span className="field-blame" title={`${how}${e.who ? "" : " by the import"} · v${e.version} · ${new Date(e.at).toLocaleString()}`}>
       {changed && <span className="new-tag" title="Changed by someone else since you last looked">changed</span>}
-      {e.created ? "set at creation by " : e.restoredFrom ? "restored by " : "by "}{e.who ? <UserName id={e.who} /> : "import"}{e.via && <> via agent ({e.via.label})</>} · {timeAgo(e.at)}
+      {label && <>{label} </>}{e.created ? "set at creation by " : e.restoredFrom ? "restored by " : "by "}{e.who ? <UserName id={e.who} /> : "import"}{e.via && <> via agent ({e.via.label})</>} · {timeAgo(e.at)}
     </span>
   );
 }

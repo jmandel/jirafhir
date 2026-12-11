@@ -58,7 +58,7 @@ Design: docs/realtime-design.md (decided: stored Subscriptions everywhere; Markd
 | Stream | Scope | Depends on | Status |
 |---|---|---|---|
 | E1 | event bus, topics, stored Subscriptions (tabs + agents), SSE channel, rest-hook, $status/$events, sweeper, backstop reader, browser client replacing polling, agent prompts/llms.txt that subscribe | - | planned |
-| E2 | PATCH via proxy (JSON Patch with test, FHIRPath Patch), field intents in the app, per-field blame, version diff and restore | - | planned |
+| E2 | PATCH via proxy (JSON Patch with test, FHIRPath Patch), field intents in the app, per-field blame, version diff and restore | - | done on branch ws-patch (not merged, not deployed). Proxy PATCH (single and transaction entries; rules/scope/stamping on the computed result; Provenance records the patch; race retry; failed test → 409 with path), restore via X-JiraFHIR-Restore-From, issue edits as field intents (JSON Patch with test per field; labels/links as FHIRPath set ops; bulk/complete-sprint/unlink as PATCH entries), conflict toast with "Apply mine anyway", per-field blame, Compare any two versions, Restore, changed-since-you-looked, agent prompts + llms.txt. Production: deploy, then `conformance.ts` (provenance-patch, restored-from extensions). Open: an empty field set concurrently by two people is last-writer-wins (JSON Patch can't test absence); Restore is offered on issues only |
 | E3 | presence: $process-message, replay buffer, avatars per page/section, advisory editing | E1 | after E1 |
 | E4 | co-editing: CRDT docs over doc-update messages, shared Connectathon form pages (draft + Publish), then issue descriptions | E3 | after E3 |
 | Audit | independent adversarial security audit (covers this round) | E4 | after E4 |

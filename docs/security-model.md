@@ -72,6 +72,8 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 
 See `docs/fhir-design.md`, "Architecture", and the comment block above `interface Write` in `server.ts`.
 - Only the types in `RULES` can be written. Each write addresses one resource by id; conditional or bulk URLs aren't accepted. Each type's rule decides ownership.
+- **PATCH** (JSON Patch with `test`, FHIRPath Patch; single or as transaction entries) never reaches HAPI as a patch. The proxy reads the current version, applies the patch itself (`src/patch.ts`) and treats the result as a `PUT` of that version: the type's rule, token scope, stamping and Provenance all run on the computed result. So a patch can't do anything the equivalent PUT couldn't: re-attributing a comment, moving an issue out of a space-scoped token's space, or changing a space's settings are all refused. The result is written with `If-Match` on the version read; a race re-reads and re-applies (bounded). A failed `test` is 409 with the path in `OperationOutcome.issue.expression`. Patches to Provenance, Device, agent-token Basics, Practitioner and any type outside `RULES` are refused like any other write. Conditional and bulk PATCH (a query URL, or no id) are refused.
+- **Restore** (`PUT Type/id` with `X-JiraFHIR-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
 
 **Fail closed**
 - An error in identity resolution refuses the request (503).
@@ -87,7 +89,7 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
   - a saved filter's author
   - a form's owner and publisher
   - a response's author and `authored`
-- Every create or update gets a `Provenance` in the same transaction:
+- Every create or update gets a `Provenance` in the same transaction (a PATCH's also records the patch document; a restore's names the version restored):
   - The author agent (the user, or "Anonymous") carries an `auth-method` extension: `picked`, `github`, `token` or `anonymous`. The audit trail is honest that a picked identity is a claim.
   - A token write adds the token's `Device` as performer, `onBehalfOf` the user.
   - Tasks, comments and responses written with a token also carry `agent-via` → the Device. The proxy strips that stamp from any other write.
