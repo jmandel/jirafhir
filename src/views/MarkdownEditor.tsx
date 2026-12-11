@@ -16,7 +16,7 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
 
-  // The trigger being typed just before the caret: "@jos" or "#sig-2" / "#render".
+  // The trigger being typed just before the caret: "@jos" or "#sia-2" / "#render".
   const trigger = useMemo(() => {
     const m = value.slice(0, caret).match(/(?:^|[\s(])([@#])([\w.-]*)$/);
     return m ? { kind: m[1] as "@" | "#", q: m[2].toLowerCase(), from: caret - m[2].length - 1 } : null;

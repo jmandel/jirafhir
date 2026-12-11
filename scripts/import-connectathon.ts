@@ -188,7 +188,7 @@ assertNoCredentials(eventJson, "event.json");
 const cat44 = eventFromSource(eventJson);
 const catSrc = { url: eventJson.url, pageId: eventJson.confluencePageId, title: eventJson.confluenceTitle, lastEditedBy: eventJson.lastEditedBy, lastEdited: eventJson.lastEditedAt };
 const groups: any[] = [];
-groups.push(eventGroup(CAT, "CATXLIV", cat44.name, `${eventJson.dates?.asWritten}, ${eventJson.format}. Track index, key dates and dashboard for the ${tracksJson.tracks.length} tracks.`, eventJson.url, catSrc));
+groups.push(eventGroup(CAT, "CATXLIV", cat44.name, `${eventJson.dates?.asWritten}, ${eventJson.format}. Track index, key dates and dashboard for the ${tracksJson.tracks.length + 1} tracks.`, eventJson.url, catSrc));
 page(homePage(CAT, cat44.name, eventSections(cat44), { author: IMPORTER, date: pageDate() }), catSrc);
 const catTemplate = await templateFor(CAT);
 

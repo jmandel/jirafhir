@@ -91,9 +91,9 @@ function queryExamples(): string {
   const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase() };
   const examples = [
     `type = Bug AND status != Done ORDER BY priority, updated DESC`,
-    `project = IGP AND labels = rendering AND type = Bug`,
+    `project = SIA AND type = Decision AND status != Done ORDER BY key`,
     `status in ("In Progress", "In Review") ORDER BY updated DESC`,
-    `(project = SUSHI AND type = Bug) OR (project = IGP AND labels = approved AND status = "To Do")`,
+    `(project = SIA AND status = "In Review") OR text ~ "DICOMweb"`,
   ];
   return examples.map((q) => {
     try {
@@ -121,8 +121,8 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
-- Issue = Task (identifier = key like SIG-23, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Audit = Provenance.
-- Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIG-23
+- Issue = Task (identifier = key like SIA-3, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Audit = Provenance.
+- Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIA-3
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
 ## Auth
@@ -285,8 +285,8 @@ Rules (the proxy's, for Subscriptions):
 Operations: GET ${f}/Subscription/<id>/$status (a searchset with its SubscriptionStatus), GET ${f}/Subscription/<id>/$events?eventsSinceNumber=<n>&eventsUntilNumber=<n> (what is still buffered; an error parameter says when earlier events are gone).
 Event numbers increase across the whole server (they are not consecutive per Subscription), so a missed range is announced with \`gap\`, never inferred.
 
-Example: tell me when issue SIG-23 (Task/<id>) or its comments change.
-curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"watch SIG-23","criteria":"${topicUrl("object-activity")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"focus=Task/<id>"}]},"channel":{"type":"rest-hook","_type":{"extension":[{"url":"${BP.channelType}","valueCoding":{"system":"${CS_CHANNEL_TYPE}","code":"sse"}}]},"payload":"application/fhir+json"}}'
+Example: tell me when issue SIA-3 (Task/<id>) or its comments change.
+curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"watch SIA-3","criteria":"${topicUrl("object-activity")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"focus=Task/<id>"}]},"channel":{"type":"rest-hook","_type":{"extension":[{"url":"${BP.channelType}","valueCoding":{"system":"${CS_CHANNEL_TYPE}","code":"sse"}}]},"payload":"application/fhir+json"}}'
 curl -sN '${f}/$stream?subscription=<id from the response>' -H 'Authorization: Bearer <TOKEN>'
 Example: POST every submitted response to a form to your server.
 curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"new responses","criteria":"${topicUrl("form-response-submitted")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"form=<Questionnaire url>"}]},"channel":{"type":"rest-hook","endpoint":"https://<your server>/fhir-notify","header":["X-Secret: <a secret you check>"],"payload":"application/fhir+json"}}'

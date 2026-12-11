@@ -50,7 +50,7 @@ describe("bus", () => {
 
 describe("topics", () => {
   test("filters parse in the backport forms", () => {
-    expect(parseFilters(["Task?space=SIA,DEMO", "status=done"])).toEqual({ space: ["SIA", "DEMO"], status: ["done"] });
+    expect(parseFilters(["Task?space=SIA,PCT", "status=done"])).toEqual({ space: ["SIA", "PCT"], status: ["done"] });
     expect(parseFilters(["Task.space=SIA"])).toEqual({ space: ["SIA"] });
     expect(typeof parseFilters(["nonsense"])).toBe("string");
   });

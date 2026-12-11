@@ -79,7 +79,7 @@ export function ListView<T>({ rows, columns, rowId, rowLabel, onOpen, sort, onSo
   rows: T[];
   columns: Column<T>[];
   rowId: (x: T) => string;
-  /** For the select checkbox's label ("Select SIG-23"). */
+  /** For the select checkbox's label ("Select SIA-3"). */
   rowLabel: (x: T) => string;
   onOpen: (x: T) => void;
   sort?: { field: string; dir: "asc" | "desc" } | null;

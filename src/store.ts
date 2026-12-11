@@ -210,7 +210,7 @@ async function historySince(since: string) {
   }
 }
 
-/** "lloydbot moved SIG-12 to In Review", for the live-update toast. */
+/** "lloydbot moved SIA-12 to In Review", for the live-update toast. */
 function describeChange(prev: Issue | undefined, next: Issue) {
   const via = viaOf(next.raw);
   const who = (next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone") + (via ? ` via agent (${via.label})` : "");

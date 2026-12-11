@@ -5,7 +5,7 @@ import React, { createContext, useContext, useState } from "react";
 import { NS } from "../model";
 import { Link } from "../router";
 
-/** A FHIR server path ("Task/sig-1", "StructureDefinition/sprint") for a JSON string, if it points at one. */
+/** A FHIR server path ("Task/sia-1", "StructureDefinition/sprint") for a JSON string, if it points at one. */
 export function fhirPathOf(key: string, v: string): string | undefined {
   // Resource paths and paging links ("?_getpages=…"), not identifier systems like …/sid/issue-key.
   for (const base of [`${location.origin}/fhir`, NS]) {
@@ -37,7 +37,7 @@ export function JsonView({ value, onOpen, className = "" }: { value: any; onOpen
   );
 }
 
-/** One-line description of a collapsed object, e.g. "Task/sig-1 · v3" for a Bundle entry. */
+/** One-line description of a collapsed object, e.g. "Task/sia-1 · v3" for a Bundle entry. */
 function summary(v: any): string {
   const r = v?.resource ?? v;
   if (r?.resourceType) return `${r.resourceType}${r.id ? `/${r.id}` : ""}${r.meta?.versionId ? ` · v${r.meta.versionId}` : ""}${r.description ? ` · ${String(r.description).slice(0, 60)}` : ""}`;

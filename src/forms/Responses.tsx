@@ -15,7 +15,7 @@ export interface FormResponsesProps {
   authorName?: (id: string | undefined, qr: QuestionnaireResponse) => string;
   /** Pre-loaded responses (skips the search), e.g. when the caller already has them. */
   responses?: QuestionnaireResponse[];
-  /** Extra per-response content (e.g. "→ SIG-123"), shown next to the author in the table and on the open response. */
+  /** Extra per-response content (e.g. "→ SIA-17"), shown next to the author in the table and on the open response. */
   badge?: (qr: QuestionnaireResponse) => React.ReactNode;
   /** Shown above the summaries, after the response count (e.g. "4 responses became issues"). */
   note?: React.ReactNode;

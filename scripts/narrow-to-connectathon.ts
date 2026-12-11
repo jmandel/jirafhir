@@ -1,6 +1,7 @@
 // One-off for an existing server: narrow Stoke to Connectathon only.
 //
-//   bun scripts/narrow-to-connectathon.ts <fhir-base> [--dry-run] [--archive <dir>] [--yes]
+//   bun scripts/narrow-to-connectathon.ts <fhir-base> --dry-run [--archive <dir>]
+//   bun scripts/narrow-to-connectathon.ts <fhir-base> --archive <dir> [--yes]
 //
 // Talks to HAPI directly (not through the app's proxy). Anything not on localhost needs --yes.
 //
@@ -15,6 +16,7 @@
 //    track of Group/cat44; its page is a copy of the cat44 Track page template and says that it runs as a virtual
 //    session on Jan 21 2027; Group/smart-imaging-2027-01 (SIAJAN), its home page and its Track page template are
 //    deleted. Pages, decisions, forms and sign-ups already hang off the track, so they stay.
+// 3. Writes two saved filters on the SMART Imaging issues (SEED_FILTERS) when missing.
 //
 // Before writing anything it archives every resource it will delete or change, current version and _history, as
 // <dir>/<Type>.ndjson (current) and <Type>.history.ndjson (every version), with <dir>/manifest.json (counts).
@@ -23,9 +25,9 @@
 // resource that would point at a deleted one stops the script before anything is written.
 // Re-running it finds nothing to do.
 
-import { mkdirSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { EXT } from "../src/model";
+import { CS_KIND, EXT } from "../src/model";
 import { CAT_EXT_GROUP } from "../src/connectathon/model";
 import { EXT_PAGE, withNarrative } from "../src/wiki/model";
 
@@ -35,7 +37,8 @@ const BASE = (args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--arch
 const DRY = args.includes("--dry-run");
 if (!BASE) { console.error("usage: bun scripts/narrow-to-connectathon.ts <fhir-base> [--dry-run] [--archive <dir>] [--yes]"); process.exit(2); }
 if (!DRY && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(BASE) && !args.includes("--yes")) { console.error(`${BASE} is not on localhost; pass --yes to write to it.`); process.exit(2); }
-const ARCHIVE = opt("--archive") ? resolve(opt("--archive")!) : DRY ? undefined : resolve(`narrow-archive-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}`);
+const ARCHIVE = opt("--archive") ? resolve(opt("--archive")!) : undefined;
+if (!DRY && !ARCHIVE) { console.error("Writing needs --archive <dir> (where to keep what it deletes or changes)."); process.exit(2); }
 
 // ---------- what goes ----------
 const REMOVED_SPACES: Record<string, string> = { "proj-sig": "SIG", "proj-igp": "IGP", "proj-sushi": "SUSHI", "smart-imaging-2027-01": "SIAJAN" };
@@ -46,7 +49,12 @@ const SIA_SESSION = "Runs as a virtual session on Jan 21, 2027, 10:00–12:00 an
 const KEEP_PEOPLE = new Set(["u-joshbot", "u-lloydbot", "u-you", "u-importer"]);
 const KEEP_LOGINS = new Set(["jmandel", "jmandel-bot"]);
 /** Saved filters written for the removed spaces (or for sprints, which only they had). */
-const REMOVED_FILTER = /\bproject\s*(?:=|!=|in|not in)\s*\(?[^)]*\b(?:SIG|IGP|SUSHI|SIAJAN)\b|\b(?:open|closed|future)Sprints\(\)|\bsprint\s*(?:=|in)/i;
+const REMOVED_FILTER = /\bproject\s*(?:=|!=|in|not in)\s*\(?[^)]*\b(?:SIG|IGP|SUSHI|SIAJAN)\b|\b(?:open|closed|future)Sprints\(\)|\bsprint\s*(?:=|in)|\bcommenter\s*=\s*lloydbot\b/i;
+/** Saved filters on Connectathon data, written when missing (the removed spaces had the only examples). */
+const SEED_FILTERS = [
+  { id: "filter-sia-open-decisions", name: "Open SMART Imaging decisions", author: "u-joshbot", query: "project = SIA AND type = Decision AND status != Done ORDER BY key" },
+  { id: "filter-sia-github", name: "SMART Imaging GitHub issues and proposals", author: "u-lloydbot", query: "project = SIA AND labels in (github, dec-17-proposal) ORDER BY status" },
+];
 const TYPES = ["Group", "Task", "Communication", "Provenance", "Basic", "Questionnaire", "QuestionnaireResponse", "Composition", "Practitioner", "Device", "Subscription"];
 /** Types that hold only conformance or definitions (never deleted, never point at data). */
 const CONFORMANCE = new Set(["CodeSystem", "ValueSet", "StructureDefinition", "SearchParameter"]);
@@ -105,7 +113,7 @@ for (const c of ofType("Composition")) if (removedGroupRefs.has(c.subject?.refer
 for (const b of ofType("Basic")) {
   const kind = code(b.code);
   if (kind === "sprint" && removedGroupRefs.has(b.subject?.reference)) drop(b, "sprint of a removed space");
-  if (kind === "filter" && REMOVED_FILTER.test(ext(b, EXT.query)?.valueString ?? "")) drop(b, "saved filter for a removed space or sprints");
+  if (kind === "filter" && REMOVED_FILTER.test(ext(b, EXT.query)?.valueString ?? "")) drop(b, "saved filter for a removed space, sprints or SIG comments");
 }
 for (const s of ofType("Subscription")) if (refsOf(s).some((x) => removedGroupRefs.has(x)) || new RegExp(`\\b(${[...REMOVED_KEYS].join("|")})\\b|${Object.keys(REMOVED_SPACES).join("|")}`).test(JSON.stringify([s.criteria, s.extension, s._criteria]))) drop(s, "Subscription to a removed space");
 // Follow what hangs off deleted resources until nothing changes: comments, responses, form requests, sub-tasks, Provenance.
@@ -127,7 +135,7 @@ for (let changed = true; changed;) {
 }
 
 // ---------- the SMART Imaging fold ----------
-const changes = new Map<string, { r: any; what: string[] }>();
+const changes = new Map<string, { r: any; what: string[]; create?: boolean }>();
 const change = (k: string, f: (r: any) => string | undefined) => {
   const cur = changes.get(k)?.r ?? all.get(k);
   if (!cur) return;
@@ -151,6 +159,15 @@ change(`Group/${SIA_TRACK}`, (r) => {
   d.valueMarkdown = `${SIA_SESSION} ${d.valueMarkdown}`;
   return "description starts with the Jan 21 session";
 });
+// The event's description counts its tracks ("… for the 26 tracks."), as the import writes it.
+const trackCount = ofType("Group").filter((g) => !del.has(key(g)) && ext(changes.get(key(g))?.r ?? g, CAT_EXT_GROUP.partOfEvent)?.valueReference?.reference === `Group/${EVENT}`).length;
+change(`Group/${EVENT}`, (r) => {
+  const d = ext(r, EXT.projectDesc);
+  const m = d && / for the (\d+) tracks\.$/.exec(d.valueMarkdown);
+  if (!m || Number(m[1]) === trackCount) return;
+  d.valueMarkdown = d.valueMarkdown.replace(/ for the \d+ tracks\.$/, ` for the ${trackCount} tracks.`);
+  return `description counts ${trackCount} tracks`;
+});
 for (const c of ofType("Composition")) {
   if (del.has(key(c))) continue;
   change(key(c), (r) => {
@@ -169,6 +186,13 @@ for (const c of ofType("Composition")) {
       return "summary starts with the Jan 21 session";
     });
   }
+}
+for (const f of SEED_FILTERS) {
+  if (all.has(`Basic/${f.id}`)) continue;
+  changes.set(`Basic/${f.id}`, { create: true, what: [`create saved filter “${f.name}”: ${f.query}`], r: {
+    resourceType: "Basic", id: f.id, code: { coding: [{ system: CS_KIND, code: "filter" }], text: f.name },
+    author: { reference: `Practitioner/${f.author}` }, extension: [{ url: EXT.query, valueString: f.query }],
+  } });
 }
 for (const [k, c] of changes) if (c.r.resourceType === "Composition") changes.set(k, { ...c, r: withNarrative(c.r) });
 
@@ -210,11 +234,11 @@ for (const t of TYPES) {
   const ks = byType.get(t);
   if (!ks) continue;
   const why = new Map<string, number>();
-  for (const k of ks) { const w = del.get(k)!.replace(/ (?:Task|Communication|Questionnaire|Group|Composition|Basic|Practitioner)\/\S+$/, ""); why.set(w, (why.get(w) ?? 0) + 1); }
+  for (const k of ks) { const w = del.get(k)!.replace(/ ([A-Z][A-Za-z]+)\/\S+$/, " a deleted $1"); why.set(w, (why.get(w) ?? 0) + 1); }
   console.log(`  ${t.padEnd(22)} ${String(ks.length).padStart(4)}   e.g. ${ks.slice(0, 4).map((k) => k.split("/")[1]).join(", ")}`);
   for (const [w, n] of why) console.log(`  ${"".padEnd(28)}${String(n).padStart(4)} ${w}`);
 }
-console.log(`\nChange ${changes.size}:`);
+console.log(`\nChange or create ${changes.size}:`);
 for (const [k, c] of changes) console.log(`  ${k}: ${c.what.join("; ")}`);
 const keptPeople = ofType("Practitioner").filter((p) => !del.has(key(p)));
 console.log(`\nKept: ${kept().length} resources, ${keptPeople.length} Practitioners (protected: ${[...protectedPeople].filter((id) => all.has(`Practitioner/${id}`)).join(", ")})`);
@@ -227,9 +251,10 @@ if (!del.size && !changes.size) { console.log("\nNothing to do."); process.exit(
 
 // ---------- archive ----------
 if (ARCHIVE) {
+  if (existsSync(ARCHIVE) && readdirSync(ARCHIVE).length) { console.error(`${ARCHIVE} is not empty; give a new archive directory.`); process.exit(2); }
   mkdirSync(ARCHIVE, { recursive: true });
   const manifest: any = { base: BASE, written: new Date().toISOString(), dryRun: DRY, types: {} as Record<string, any> };
-  const touched = [...new Set([...del.keys(), ...changes.keys()])];
+  const touched = [...new Set([...del.keys(), ...changes.keys()])].filter((k) => all.has(k));
   for (const t of TYPES) {
     const ks = touched.filter((k) => k.startsWith(`${t}/`));
     if (!ks.length) continue;
@@ -248,10 +273,10 @@ if (DRY) { console.log("\nDry run: nothing written."); process.exit(0); }
 
 // ---------- write ----------
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
-const provenance = (target: string, note: string) => ({
+const provenance = (target: string, note: string, create = false) => ({
   resourceType: "Provenance", meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
   target: [{ reference: target }], recorded: new Date().toISOString(), reason: [{ text: note }],
-  activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: "UPDATE", display: "revise" }] },
+  activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: create ? "CREATE" : "UPDATE", display: create ? "create" : "revise" }] },
   agent: [{ type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: "Practitioner/u-importer" } }],
 });
 async function transaction(entry: any[], what: string) {
@@ -263,8 +288,8 @@ async function transaction(entry: any[], what: string) {
 await transaction([...changes].flatMap(([k, c]) => {
   const { meta, ...body } = c.r;
   return [
-    { resource: body, request: { method: "PUT", url: k, ifMatch: `W/"${meta.versionId}"` } },
-    { resource: provenance(k, `Narrow to Connectathon: ${c.what.join("; ")}`), request: { method: "POST", url: "Provenance" } },
+    { resource: body, request: { method: "PUT", url: k, ...(c.create ? {} : { ifMatch: `W/"${meta.versionId}"` }) } },
+    { resource: provenance(k, `Narrow to Connectathon: ${c.what.join("; ")}`, c.create), request: { method: "POST", url: "Provenance" } },
   ];
 }), "changes");
 await transaction([...del.keys()].map((k) => ({ request: { method: "DELETE", url: k } })), "deletes");

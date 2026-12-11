@@ -19,7 +19,7 @@ export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
 export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
 export const CS_RESOLUTION = `${NS}/CodeSystem/resolution`;
 export const SYS_ISSUE_KEY = `${NS}/sid/issue-key`;
-/** Space key (SIG, IGP): Group.identifier and Task.groupIdentifier. The URL predates spaces. */
+/** Space key (SIA, PCT): Group.identifier and Task.groupIdentifier. The URL predates spaces. */
 export const SYS_SPACE_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
 export const EXT = {

@@ -4,10 +4,7 @@
   "private": true,
   "scripts": {
     "start": "bun server.ts",
-    "typecheck": "tsc --noEmit -p .",
-    "fetch-sources": "scripts/fetch-sources.sh",
-    "import": "bun scripts/import.ts",
-    "enrich": "bun scripts/enrich.ts"
+    "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
     "@types/bun": "latest",

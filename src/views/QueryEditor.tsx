@@ -82,7 +82,7 @@ export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: str
       <div className="query-input-wrap">
         <div className="query-hl" ref={hlRef} aria-hidden>{highlight(value)}{"​"}</div>
         <textarea ref={ref} value={value} spellCheck={false} rows={1} aria-label="Query" aria-autocomplete="list" aria-expanded={show}
-          placeholder='project = SIG AND status != Done ORDER BY priority'
+          placeholder='project = SIA AND status != Done ORDER BY priority'
           onChange={(e) => { onChange(e.target.value); setCursor(e.target.selectionStart); setOpen(true); }}
           onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
           onClick={() => setOpen(true)}

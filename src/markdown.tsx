@@ -1,5 +1,5 @@
 // GitHub-flavoured Markdown with tracker-aware references:
-//   SIG-23          -> link to that issue (opens the issue dialog), struck through when Done
+//   SIA-3          -> link to that issue (opens the issue dialog), struck through when Done
 //   #123            -> in GitHub-imported spaces, the same-numbered issue (or GitHub if not imported)
 //   @login          -> a known person
 //   github.com/<repo>/issues/123 links -> the imported issue when we have it

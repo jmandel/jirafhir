@@ -7,11 +7,11 @@ import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePromp
 import type { LlmsSection } from "./llms-sections";
 
 export interface AgentTarget {
-  /** What the object is, in a few words ("form", "issue SIG-4"), for the menu and toasts. */
+  /** What the object is, in a few words ("form", "issue SIA-4"), for the menu and toasts. */
   what: string;
   /** The page's title, for the token label "Agent (<title>)". */
   title: string;
-  /** Token scopes that fit it, narrowest first, each with a name for toasts ("the issue SIG-4"). "account" is always offered after these. */
+  /** Token scopes that fit it, narrowest first, each with a name for toasts ("the issue SIA-4"). "account" is always offered after these. */
   scopes: TargetScope[];
   prompt: (c: PromptContext) => string;
   /** The object's main request, as curl (the token comes from $STOKE_TOKEN). */

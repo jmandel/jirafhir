@@ -11,7 +11,7 @@
 // (resourceTrigger, canFilterBy, notificationShape) extension URLs.
 //
 // A Subscription names a topic by canonical (Subscription.criteria = ${TOPIC_BASE}/<code>) and
-// narrows it with backport-filter-criteria strings: "space=SIG", "Task?space=SIG,DEMO" or
+// narrows it with backport-filter-criteria strings: "space=SIA", "Task?space=SIA,PCT" or
 // "Task.status=done"; values separated by commas are alternatives, separate filters all apply.
 import { NS } from "../model";
 
@@ -74,7 +74,7 @@ export const TOPICS: TopicDef[] = [
     code: "space-activity", title: "Space activity", source: "write",
     description: "Writes in one space: its issues, comments on them, sprints, the space itself, its forms and their responses, its pages and their drafts.",
     triggers: ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Composition"].map((resource) => ({ resource, interactions: ANY, description: `A ${resource} in the space changed` })),
-    filters: [f("space", "Space key, e.g. SIG"), f("kind", "issue, comment, sprint, space, form, response, page")],
+    filters: [f("space", "Space key, e.g. SIA"), f("kind", "issue, comment, sprint, space, form, response, page")],
   },
   {
     code: "object-activity", title: "Object activity", source: "write",
@@ -150,7 +150,7 @@ export interface Facts {
 /** A Subscription's filters: name -> accepted values (alternatives); each name must match. */
 export type Filters = Record<string, string[]>;
 
-/** "Task?space=SIG,DEMO", "space=SIG", "Task.status=done" -> [name, values]. */
+/** "Task?space=SIA,PCT", "space=SIA", "Task.status=done" -> [name, values]. */
 export function parseFilter(s: string): { name: string; values: string[] } | undefined {
   const q = s.includes("?") ? s.slice(s.indexOf("?") + 1) : s;
   const out: { name: string; values: string[] }[] = [];
@@ -168,7 +168,7 @@ export function parseFilters(strings: string[]): Filters | string {
     const q = s.includes("?") ? s.slice(s.indexOf("?") + 1) : s;
     for (const part of q.split("&")) {
       const p = parseFilter(part);
-      if (!p || !p.values.length) return `Filter "${s}" is not name=value (e.g. space=SIG or Task?space=SIG)`;
+      if (!p || !p.values.length) return `Filter "${s}" is not name=value (e.g. space=SIA or Task?space=SIA)`;
       fs[p.name] = fs[p.name] ? fs[p.name].filter((v) => p.values.includes(v)) : p.values;
     }
   }

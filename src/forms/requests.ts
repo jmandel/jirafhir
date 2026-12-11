@@ -4,7 +4,7 @@
 //   Task.code           issue-type | fill-form ("Form request")
 //   Task.input          type sdc-temp | questionnaire, valueCanonical = the form's url|version
 //   Task.owner          the person asked; Task.requester who asked
-//   Task.groupIdentifier the space; it also gets an issue key (SIG-131) like any issue
+//   Task.groupIdentifier the space; it also gets an issue key (SIA-17) like any issue
 //   Task.output         type sdc-temp | questionnaire-response, valueReference = the response
 //
 // A completed QuestionnaireResponse whose form-request extension names the Task moves the Task

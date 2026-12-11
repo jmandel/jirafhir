@@ -36,10 +36,10 @@ export interface Kind<T = any> {
   matches(r: any): boolean;
   /** FHIR resource -> the app's view of it. */
   parse(r: any): T;
-  /** Short handle shown in links and lists (SIG-23, a form's name). */
+  /** Short handle shown in links and lists (SIA-3, a form's name). */
   key(x: T): string;
   title(x: T): string;
-  /** Global URL of its detail page (/browse/SIG-23, /forms/<id>). */
+  /** Global URL of its detail page (/browse/SIA-3, /forms/<id>). */
   href(x: T): string;
   /** Key of the space it belongs to, if any. */
   space(x: T): string | undefined;

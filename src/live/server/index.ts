@@ -8,7 +8,7 @@
 //   - RULES.Subscription, which refuses Subscriptions inside transaction Bundles.
 //
 // API for presence (E3) and co-editing (E4):
-//   live.publishMessage({ topic: "presence", event: "presence", attrs: { subject: "Task/x", space: "SIG" }, data, actor })
+//   live.publishMessage({ topic: "presence", event: "presence", attrs: { subject: "Task/x", space: "SIA" }, data, actor })
 //     sends `event: presence` to every SSE connection whose Subscriptions are on that topic and
 //     whose filters accept the attrs (subject=…, space=…, doc=…). It is kept for Last-Event-ID
 //     replay unless replay: false. Returns the numbered event.

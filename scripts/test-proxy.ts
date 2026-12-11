@@ -46,19 +46,32 @@ function assert(name: string, cond: boolean, detail = "") {
 const tx = (entry: any[]) => ({ resourceType: "Bundle", type: "transaction", entry });
 const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`)).json.entry?.map((e: any) => e.resource) ?? [];
 
+// ---- fixtures ----
+// The checks use the SMART Imaging Access track (SIA, which has issues) and, for "another space", the PCT track;
+// they need one issue in PCT.
+if (!(await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id", undefined, { "cache-control": "no-cache" })).json.entry?.length) {
+  const g = (await req(null, "GET", "Group/cat44-pct")).json;
+  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
+  const res = await req(A, "POST", "", tx([
+    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/cat44-pct", ifMatch: `W/"${g.meta.versionId}"` } },
+    { resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test fixture issue", identifier: [{ system: SYS_ISSUE_KEY, value: `PCT-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "PCT" } }, request: { method: "POST", url: "Task" } },
+  ]));
+  if (res.status !== 200) throw new Error(`could not create the PCT fixture issue: ${JSON.stringify(res.json).slice(0, 500)}`);
+}
+
 // ---- what the app does ----
 console.log("# App writes still work");
-const proj = (await req(null, "GET", "Group/proj-sig")).json;
+const proj = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
 const n = (proj.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
 const bumped = { ...proj, extension: proj.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n }) };
 const task = {
   resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test issue",
-  identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${n}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" },
+  identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${n}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
   extension: [{ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${B}` } }],
 };
 let r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
-  { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${SYS_ISSUE_KEY}|SIG-${n}` } },
+  { resource: bumped, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${proj.meta.versionId}"` } },
+  { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${SYS_ISSUE_KEY}|SIA-${n}` } },
 ]), { prefer: "return=representation" });
 expect("create issue: counter bump + Task POST in one transaction", r.status, 200, r.json);
 assert("transaction response has only the caller's 2 entries", r.json.entry?.length === 2);
@@ -68,8 +81,8 @@ let prov = await provFor(`Task/${t1.id}`);
 assert("Provenance for the create", prov.length === 1 && prov[0].target[0].reference === `Task/${t1.id}/_history/1` && prov[0].agent[0].who.reference === `Practitioner/${A}` && prov[0].activity.coding[0].code === "CREATE",
   JSON.stringify(prov[0]?.target));
 r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${proj.meta.versionId}"` } },
-  { resource: { ...task, identifier: [{ system: SYS_ISSUE_KEY, value: "SIG-x" }] }, request: { method: "POST", url: "Task" } },
+  { resource: bumped, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${proj.meta.versionId}"` } },
+  { resource: { ...task, identifier: [{ system: SYS_ISSUE_KEY, value: "SIA-x" }] }, request: { method: "POST", url: "Task" } },
 ]));
 expect("create with a stale counter version is refused as a whole", r.status, 409, r.json);
 
@@ -89,13 +102,13 @@ r = await req(A, "PUT", `Communication/${c1.id}`, { ...c1, payload: [{ contentSt
 expect("edit own comment", r.status, 200, r.json);
 const c1v2 = r.json;
 
-r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Group/proj-sig" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
+r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Group/smart-imaging-2027-01-track" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
 expect("create sprint", r.status, 201, r.json);
 const sprint = r.json;
 r = await req(A, "PUT", `Basic/${sprint.id}`, { ...sprint, extension: [{ url: EXT.sprintState, valueCode: "active" }] });
 expect("anyone may edit a sprint", r.status, 200, r.json);
 
-r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "project = SIG" }] });
+r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "project = SIA" }] });
 expect("save filter", r.status, 201, r.json);
 const filter = r.json;
 assert("filter author is stamped with the actor", filter.author?.reference === `Practitioner/${A}`);
@@ -105,25 +118,25 @@ r = await req(B, "POST", "", tx([{ resource: { ...cur, status: "draft" }, reques
 expect("complete-sprint style transaction of Task PUTs", r.status, 200, r.json);
 
 // Spaces: anyone may add or remove members; each change leaves a Provenance.
-const g0 = (await req(null, "GET", "Group/proj-sig")).json;
+const g0 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
 const others = (g0.member || []).filter((m: any) => m.entity?.reference !== "Practitioner/u-importer");
-r = await req(B, "PUT", "Group/proj-sig", { ...g0, member: [...others, { entity: { reference: "Practitioner/u-importer" } }] }, { "if-match": `W/"${g0.meta.versionId}"` });
+r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g0, member: [...others, { entity: { reference: "Practitioner/u-importer" } }] }, { "if-match": `W/"${g0.meta.versionId}"` });
 expect("anyone may add a member to a space", r.status, 200, r.json);
 const g1 = r.json;
-assert("Provenance for the member change", (await provFor("Group/proj-sig")).some((p: any) => p.target[0].reference === `Group/proj-sig/_history/${g1.meta.versionId}` && p.agent[0].who.reference === `Practitioner/${B}`));
-r = await req(A, "PUT", "Group/proj-sig", { ...g1, member: others }, { "if-match": `W/"${g1.meta.versionId}"` });
+assert("Provenance for the member change", (await provFor("Group/smart-imaging-2027-01-track")).some((p: any) => p.target[0].reference === `Group/smart-imaging-2027-01-track/_history/${g1.meta.versionId}` && p.agent[0].who.reference === `Practitioner/${B}`));
+r = await req(A, "PUT", "Group/smart-imaging-2027-01-track", { ...g1, member: others }, { "if-match": `W/"${g1.meta.versionId}"` });
 expect("anyone may remove a member", r.status, 200, r.json);
 
 // Comments and links on any resource, not just issues.
-r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: "Group/proj-sig" }], payload: [{ contentString: "a comment on the space" }] });
+r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: "Group/smart-imaging-2027-01-track" }], payload: [{ contentString: "a comment on the space" }] });
 expect("comment on a non-issue resource", r.status, 201, r.json);
 const cg = r.json;
 expect("someone else cannot delete it", (await req(B, "DELETE", `Communication/${cg.id}`)).status, 403);
 expect("its author can", (await req(A, "DELETE", `Communication/${cg.id}`)).status, 200);
 const t2 = (await req(null, "GET", `Task/${t1.id}`)).json;
-r = await req(A, "PUT", `Task/${t1.id}`, { ...t2, extension: [...t2.extension, { url: EXT.link, extension: [{ url: "type", valueCode: "relates to" }, { url: "target", valueReference: { reference: "Group/proj-sig" } }] }] }, { "if-match": `W/"${t2.meta.versionId}"` });
+r = await req(A, "PUT", `Task/${t1.id}`, { ...t2, extension: [...t2.extension, { url: EXT.link, extension: [{ url: "type", valueCode: "relates to" }, { url: "target", valueReference: { reference: "Group/smart-imaging-2027-01-track" } }] }] }, { "if-match": `W/"${t2.meta.versionId}"` });
 expect("link an issue to a non-issue resource", r.status, 200, r.json);
-const inward = (await req(null, "GET", `Task?link-target=Group/proj-sig&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
+const inward = (await req(null, "GET", `Task?link-target=Group/smart-imaging-2027-01-track&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
 assert("Task?link-target= finds it", (inward.entry || []).some((e: any) => e.resource.id === t1.id), `${inward.total ?? inward.entry?.length} found`);
 
 // ---- what is refused ----
@@ -138,30 +151,30 @@ expect("delete someone else's comment", r.status, 403, r.json);
 assert("A's comment is untouched", (await req(null, "GET", `Communication/${c1.id}`)).json.payload[0].contentString === "hi, edited");
 r = await req(B, "POST", "", tx([{ request: { method: "DELETE", url: "Task?status=draft" } }]));
 expect("conditional DELETE inside a transaction", r.status, 403, r.json);
-r = await req(B, "POST", "", tx([{ resource: cur, request: { method: "PUT", url: `Task?identifier=${SYS_ISSUE_KEY}|SIG-${n}` } }]));
+r = await req(B, "POST", "", tx([{ resource: cur, request: { method: "PUT", url: `Task?identifier=${SYS_ISSUE_KEY}|SIA-${n}` } }]));
 expect("conditional PUT inside a transaction", r.status, 403, r.json);
-expect("conditional DELETE", (await req(B, "DELETE", "Communication?part-of=Task/sig-1")).status, 403);
-expect("conditional PUT", (await req(B, "PUT", `Task?identifier=${SYS_ISSUE_KEY}|SIG-${n}`, cur)).status, 403);
+expect("conditional DELETE", (await req(B, "DELETE", "Communication?part-of=Task/sia-1")).status, 403);
+expect("conditional PUT", (await req(B, "PUT", `Task?identifier=${SYS_ISSUE_KEY}|SIA-${n}`, cur)).status, 403);
 expect("POST to an existing id", (await req(B, "POST", `Task/${t1.id}`, cur)).status, 403);
 expect("batch Bundle", (await req(B, "POST", "", { resourceType: "Bundle", type: "batch", entry: [] })).status, 400);
 expect("GET entry inside a transaction", (await req(B, "POST", "", tx([{ request: { method: "GET", url: "Task" } }]))).status, 403);
 expect("unparsable JSON", (await req(B, "PUT", `Task/${t1.id}`, "{not json")).status, 400);
 expect("operation: $meta-delete", (await req(B, "POST", `Task/${t1.id}/$meta-delete`, { resourceType: "Parameters" })).status, 403);
 expect("operation: $expunge", (await req(B, "POST", `Task/$expunge`)).status, 403);
-expect("id in URL and body differ", (await req(B, "PUT", `Task/${t1.id}`, { ...cur, id: "sig-1" })).status, 400);
+expect("id in URL and body differ", (await req(B, "PUT", `Task/${t1.id}`, { ...cur, id: "sia-1" })).status, 400);
 expect("body type differs from URL", (await req(B, "PUT", `Task/${t1.id}`, { ...c1v2, id: t1.id })).status, 400);
-expect("write a Provenance directly", (await req(B, "POST", "Provenance", { resourceType: "Provenance", target: [{ reference: "Task/sig-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] })).status, 403);
-expect("write a Provenance in a transaction", (await req(B, "POST", "", tx([{ resource: { resourceType: "Provenance", target: [{ reference: "Task/sig-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] }, request: { method: "POST", url: "Provenance" } }]))).status, 403);
+expect("write a Provenance directly", (await req(B, "POST", "Provenance", { resourceType: "Provenance", target: [{ reference: "Task/sia-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] })).status, 403);
+expect("write a Provenance in a transaction", (await req(B, "POST", "", tx([{ resource: { resourceType: "Provenance", target: [{ reference: "Task/sia-1" }], recorded: new Date().toISOString(), agent: [{ who: { reference: `Practitioner/${A}` } }] }, request: { method: "POST", url: "Provenance" } }]))).status, 403);
 expect("edit a Practitioner", (await req(B, "PUT", `Practitioner/${A}`, { resourceType: "Practitioner", id: A, name: [{ text: "pwned" }] })).status, 403);
-const proj2 = (await req(null, "GET", "Group/proj-sig")).json;
+const proj2 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
 const ext2 = (p: any, url: string, v: any) => ({ ...p, extension: p.extension.map((e: any) => (e.url === url ? { url, ...v } : e)) });
-expect("rename a space", (await req(B, "PUT", "Group/proj-sig", { ...proj2, name: "pwned" })).status, 403);
-expect("change a space's colour", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.projectColor, { valueString: "#000000" }))).status, 403);
-expect("bump the counter by 2", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
-expect("reset the counter", (await req(B, "PUT", "Group/proj-sig", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
-expect("bump the counter and add a member at once", (await req(B, "PUT", "Group/proj-sig", { ...ext2(proj2, EXT.issueCounter, { valueInteger: n + 1 }), member: [...(proj2.member || []), { entity: { reference: "Practitioner/u-you" } }] })).status, 403);
-expect("add a non-Practitioner member", (await req(B, "PUT", "Group/proj-sig", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sig-1" } }] })).status, 403);
-expect("delete a space", (await req(B, "DELETE", "Group/proj-sig")).status, 403);
+expect("rename a space", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...proj2, name: "pwned" })).status, 403);
+expect("change a space's colour", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.projectColor, { valueString: "#000000" }))).status, 403);
+expect("bump the counter by 2", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
+expect("reset the counter", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
+expect("bump the counter and add a member at once", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...ext2(proj2, EXT.issueCounter, { valueInteger: n + 1 }), member: [...(proj2.member || []), { entity: { reference: "Practitioner/u-you" } }] })).status, 403);
+expect("add a non-Practitioner member", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sia-1" } }] })).status, 403);
+expect("delete a space", (await req(B, "DELETE", "Group/smart-imaging-2027-01-track")).status, 403);
 expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
@@ -175,7 +188,7 @@ const rnd = Math.random().toString(36).slice(2, 7);
 const fid = `pt-form-${rnd}`, furl = `${NS}/Questionnaire/${fid}`;
 const formBody = (extra: any = {}) => ({
   resourceType: "Questionnaire", id: fid, url: furl, version: "1", name: "ProxyTestForm", title: "Proxy test form", status: "draft",
-  useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/proj-sig" } }],
+  useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/smart-imaging-2027-01-track" } }],
   extension: [{ url: EXT_FORM.owner, valueReference: { reference: `Practitioner/${B}` } }],
   item: [{ linkId: "summary", type: "string", text: "Summary", required: true }, { linkId: "notes", type: "text", text: "Notes" }],
   ...extra,
@@ -206,7 +219,7 @@ assert("the owner cannot be changed by an edit", ownerOf(f1) === A);
 const qrBody = (extra: any = {}) => ({ resourceType: "QuestionnaireResponse", questionnaire: `${furl}|1`, status: "in-progress", author: { reference: `Practitioner/${B}` }, item: [{ linkId: "summary", answer: [{ valueString: "proxy test answer" }] }], ...extra });
 expect("anonymous response to a form that is not public", (await req(null, "POST", "QuestionnaireResponse", qrBody({ status: "completed" }))).status, 401);
 expect("response to a form that does not exist", (await req(A, "POST", "QuestionnaireResponse", qrBody({ questionnaire: `${NS}/Questionnaire/nope-${rnd}` }))).status, 422);
-r = await req(A, "POST", "QuestionnaireResponse", qrBody({ extension: [{ url: EXT_FORM.responseIssue, valueReference: { reference: "Task/sig-1" } }] }));
+r = await req(A, "POST", "QuestionnaireResponse", qrBody({ extension: [{ url: EXT_FORM.responseIssue, valueReference: { reference: "Task/sia-1" } }] }));
 expect("save a draft response", r.status, 201, r.json);
 let q1 = r.json;
 assert("author is stamped with the actor", q1.author?.reference === `Practitioner/${A}`);
@@ -253,13 +266,13 @@ expect("no new responses to a retired version", r.status, 403, r.json);
 
 // Form requests: a fill-form Task closed by the response that answers it (form-request extension).
 const bump = async () => {
-  const g = (await req(null, "GET", "Group/proj-sig", undefined, { "cache-control": "no-cache" })).json;
+  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
   const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-  return { k, entry: { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g.meta.versionId}"` } } };
+  return { k, entry: { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } } };
 };
 const fillTask = (k: number, extra: any = {}) => ({
   resourceType: "Task", status: "ready", intent: "order", priority: "urgent", description: "Fill in: proxy test form",
-  identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" },
+  identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
   code: { coding: [{ system: CS_ISSUE_TYPE, code: "fill-form" }] }, owner: { reference: `Practitioner/${B}` }, requester: { reference: `Practitioner/${A}` },
   input: requestInput(`${furl}|2`), ...extra,
 });
@@ -297,11 +310,11 @@ assert("…and the input is kept", requestedForm(askNow) === `${furl}|2`);
 const mid = `pt-bug-${rnd}`, murl = `${NS}/Questionnaire/${mid}`;
 const mapped = {
   ...formBody(), id: mid, url: murl, status: "active",
-  extension: [{ url: EXT_FORM.public, valueBoolean: true }, mappingExtension({ space: "SIG", fields: [{ target: "summary", linkId: "summary" }, { target: "description", linkId: "notes" }, { target: "type", value: "bug" }], labels: ["from-form"] })],
+  extension: [{ url: EXT_FORM.public, valueBoolean: true }, mappingExtension({ space: "SIA", fields: [{ target: "summary", linkId: "summary" }, { target: "description", linkId: "notes" }, { target: "type", value: "bug" }], labels: ["from-form"] })],
 };
 r = await req(A, "PUT", `Questionnaire/${mid}`, mapped);
 expect("create a form that creates issues", r.status, 201, r.json);
-const counter = async () => (await req(null, "GET", "Group/proj-sig", undefined, { "cache-control": "no-cache" })).json.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger;
+const counter = async () => (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger;
 const c0 = await counter();
 r = await req(null, "POST", "QuestionnaireResponse", { resourceType: "QuestionnaireResponse", questionnaire: `${murl}|1`, status: "completed", item: [{ linkId: "summary", answer: [{ valueString: "Anonymous bug from proxy test" }] }, { linkId: "notes", answer: [{ valueString: "details" }] }] });
 expect("anonymous bug report", r.status, 201, r.json);
@@ -309,7 +322,7 @@ const qBug = r.json;
 const issueRef = qBug.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
 assert("the response links to the new issue (response-issue)", /^Task\/[^/]+$/.test(issueRef ?? ""), issueRef);
 const made = issueRef ? (await req(null, "GET", issueRef)).json : {};
-assert("the issue is in the mapped space with the next key", made.groupIdentifier?.value === "SIG" && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIG-${c0 + 1}` && (await counter()) === c0 + 1,
+assert("the issue is in the mapped space with the next key", made.groupIdentifier?.value === "SIA" && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIA-${c0 + 1}` && (await counter()) === c0 + 1,
   `${made.identifier?.[0]?.value} counter ${c0}`);
 assert("summary, type and labels come from the mapping", made.description === "Anonymous bug from proxy test" && made.code?.coding?.[0]?.code === "bug" && made.extension?.some((e: any) => e.url === EXT.label && e.valueCoding?.code === "from-form"));
 assert("the issue links back to the response", made.extension?.some((e: any) => e.url === EXT.link && e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference === `QuestionnaireResponse/${qBug.id}`));
@@ -325,7 +338,7 @@ expect("submitting the draft", r.status, 200, r.json);
 qBug2 = r.json;
 const issue2 = qBug2.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
 const made2 = issue2 ? (await req(null, "GET", issue2)).json : {};
-assert("…creates the issue, reported by the author", made2.requester?.reference === `Practitioner/${A}` && made2.identifier?.[0]?.value === `SIG-${c0 + 2}`, made2.identifier?.[0]?.value);
+assert("…creates the issue, reported by the author", made2.requester?.reference === `Practitioner/${A}` && made2.identifier?.[0]?.value === `SIA-${c0 + 2}`, made2.identifier?.[0]?.value);
 r = await req(A, "PUT", `QuestionnaireResponse/${qBug2.id}`, { ...qBug2, status: "amended", extension: undefined });
 expect("amending it", r.status, 200, r.json);
 assert("…creates no second issue and keeps the link", (await counter()) === c0 + 2 && r.json.extension?.[0]?.valueReference?.reference === issue2);
@@ -413,7 +426,7 @@ const SIA = "smart-imaging-2027-01-track";
 console.log("# Wiki pages");
 {
   const C = "u-lloydbot";
-  const newPage = (over: any = {}) => pageComposition({ title: `Proxy test page ${Date.now()}`, space: "proj-sig", sections: markdownToSections("Intro\n\n## Notes\n\nSome notes."), author: A, ...over });
+  const newPage = (over: any = {}) => pageComposition({ title: `Proxy test page ${Date.now()}`, space: "smart-imaging-2027-01-track", sections: markdownToSections("Intro\n\n## Notes\n\nSome notes."), author: A, ...over });
   expect("anonymous page create", (await req(null, "POST", "Composition", newPage())).status, 401);
   expect("a page whose subject is not a space", (await req(A, "POST", "Composition", { ...newPage(), subject: { reference: "Practitioner/u-you" } })).status, 422);
   expect("a page in a space that does not exist", (await req(A, "POST", "Composition", { ...newPage(), subject: { reference: "Group/no-such-space" } })).status, 422);
@@ -434,14 +447,14 @@ console.log("# Wiki pages");
   const draftOf = (base: any, title: string, text: string) => draftComposition(pg, { title, sections: markdownToSections(text) }, base);
   expect("a draft at another id", (await req(B, "PUT", `Composition/${pg.id}-x`, { ...draftOf(undefined, "x", "x"), id: `${pg.id}-x` })).status, 422);
   expect("a draft POSTed (its id is fixed)", (await req(B, "POST", "Composition", { ...draftOf(undefined, "x", "x"), id: undefined })).status, 422);
-  expect("a draft of a page in another space", (await req(B, "PUT", `Composition/${draftId}`, { ...draftOf(undefined, "x", "x"), subject: { reference: "Group/proj-igp" } })).status, 422);
+  expect("a draft of a page in another space", (await req(B, "PUT", `Composition/${draftId}`, { ...draftOf(undefined, "x", "x"), subject: { reference: "Group/cat44-pct" } })).status, 422);
   expect("anonymous draft", (await req(null, "PUT", `Composition/${draftId}`, draftOf(undefined, "x", "x"))).status, 401);
   r = await req(B, "PUT", `Composition/${draftId}`, draftOf(undefined, "Edited title", "Intro by B\n\n## Notes\n\nMore notes."));
   expect("another account starts the draft (PUT, no If-Match)", r.status, 201, r.json);
   let dr = r.json;
   assert("…its author list is the contributors (B), status preliminary, no attester", JSON.stringify(dr.author) === JSON.stringify([{ reference: `Practitioner/${B}` }]) && dr.status === "preliminary" && !dr.attester, JSON.stringify(dr.author));
   expect("a draft write naming someone else as author", (await req(A, "PUT", `Composition/${draftId}`, { ...dr, author: [{ reference: `Practitioner/${C}` }] }, { "if-match": `W/"${dr.meta.versionId}"` })).status, 403);
-  expect("a draft that moves to another space", (await req(A, "PUT", `Composition/${draftId}`, { ...dr, subject: { reference: "Group/proj-igp" } }, { "if-match": `W/"${dr.meta.versionId}"` })).status, 403);
+  expect("a draft that moves to another space", (await req(A, "PUT", `Composition/${draftId}`, { ...dr, subject: { reference: "Group/cat44-pct" } }, { "if-match": `W/"${dr.meta.versionId}"` })).status, 403);
   expect("a draft that stops being a draft", (await req(A, "PUT", `Composition/${draftId}`, { ...dr, extension: [] }, { "if-match": `W/"${dr.meta.versionId}"` })).status, 403);
   r = await req(A, "PUT", `Composition/${draftId}`, draftOf(dr, "Edited title", "Intro by B and A\n\n## Notes\n\nMore notes."), { "if-match": `W/"${dr.meta.versionId}"` });
   expect("a second contributor saves the draft (If-Match)", r.status, 200, r.json);
@@ -471,7 +484,7 @@ console.log("# Wiki pages");
   r = await req(A, "POST", "Composition", newPage({ parent: pg.id, title: "Child page" }));
   expect("a child page", r.status, 201, r.json);
   const child = r.json;
-  expect("a parent in another space", (await req(A, "POST", "Composition", { ...newPage(), subject: { reference: "Group/proj-igp" }, extension: child.extension })).status, 422);
+  expect("a parent in another space", (await req(A, "POST", "Composition", { ...newPage(), subject: { reference: "Group/cat44-pct" }, extension: child.extension })).status, 422);
   expect("a draft that would make a cycle", (await req(A, "PUT", `Composition/${draftId}`, draftComposition(pub, { title: "x", sections: [], parent: child.id }))).status, 422);
   expect("delete a page that has a child page", (await req(A, "DELETE", `Composition/${pg.id}`)).status, 409);
   r = await req(B, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${child.id}` }], payload: [{ contentString: "a comment on a page" }] });
@@ -532,26 +545,26 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   };
   let rt: { status: number; json: any };
   const rnd2 = Math.random().toString(36).slice(2, 7);
-  // Fixtures, as A: an issue in SIG and an active form in SIG.
-  const g = (await req(null, "GET", "Group/proj-sig")).json;
+  // Fixtures, as A: an issue in SIA and an active form in SIA.
+  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
   const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   const bumpG = (grp: any, n2: number) => ({ ...grp, extension: grp.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n2 }) });
-  const issueBody = (key: string, space = "SIG") => ({ resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "agent test issue", identifier: [{ system: SYS_ISSUE_KEY, value: key }], groupIdentifier: { system: SYS_SPACE_KEY, value: space } });
+  const issueBody = (key: string, space = "SIA") => ({ resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "agent test issue", identifier: [{ system: SYS_ISSUE_KEY, value: key }], groupIdentifier: { system: SYS_SPACE_KEY, value: space } });
   r = await req(A, "POST", "", tx([
-    { resource: bumpG(g, k), request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a1", resource: issueBody(`SIG-${k}`), request: { method: "POST", url: "Task" } },
+    { resource: bumpG(g, k), request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a1", resource: issueBody(`SIA-${k}`), request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("fixture: an issue", r.status, 200, r.json);
   const ti = r.json.entry[1].resource;
   const fid2 = `pt-agent-form-${rnd2}`, furl2 = `${NS}/Questionnaire/${fid2}`;
   r = await req(A, "PUT", `Questionnaire/${fid2}`, {
     resourceType: "Questionnaire", id: fid2, url: furl2, version: "1", name: "AgentTestForm", title: "Agent test form", status: "active",
-    useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/proj-sig" } }],
+    useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/smart-imaging-2027-01-track" } }],
     item: [{ linkId: "summary", type: "string", text: "Summary", required: true }],
   });
   expect("fixture: an active form", r.status, 201, r.json);
   const others = (await req(null, "GET", "Questionnaire?status=active&_count=50&_elements=url")).json.entry.map((e: any) => e.resource.url).filter((u: string) => u && u !== furl2);
-  const otherTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1")).json.entry[0].resource;
+  const otherTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1")).json.entry[0].resource;
 
   // Minting
   console.log("## Minting");
@@ -574,7 +587,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const dev = (await req(null, "GET", `Device/${tForm.device}`)).json;
   assert("one Device per token: type agent, named by the label, noting its owner", dev.type?.coding?.[0]?.code === "agent" && dev.deviceName?.[0]?.name === "Form agent" && dev.note?.[0]?.authorReference?.reference === `Practitioner/${A}`);
   const tIssue = await mint(`issue:${ti.id}`, "Issue agent");
-  const tSpace = await mint("space:proj-sig", "Space agent");
+  const tSpace = await mint("space:smart-imaging-2027-01-track", "Space agent");
   const tAcct = await mint("account", "Account agent");
   rt = await tok(null, { scope: "account" }, bearer(tAcct.token));
   expect("a token cannot mint tokens", rt.status, 403);
@@ -653,23 +666,23 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // space: scope
   console.log("## space: scope");
-  const g2 = (await req(null, "GET", "Group/proj-sig")).json;
+  const g2 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
   const k2 = (g2.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   r = await req(null, "POST", "", tx([
-    { resource: bumpG(g2, k2), request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g2.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a2", resource: issueBody(`SIG-${k2}`), request: { method: "POST", url: "Task" } },
+    { resource: bumpG(g2, k2), request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g2.meta.versionId}"` } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a2", resource: issueBody(`SIA-${k2}`), request: { method: "POST", url: "Task" } },
   ]), { ...bearer(tSpace.token), prefer: "return=representation" });
   expect("create an issue in its space (counter bump + Task)", r.status, 200, r.json);
   const ts = r.json.entry?.[1]?.resource;
-  expect("create an issue in another space", (await req(null, "POST", "Task", issueBody(`IGP-x${rnd2}`, "IGP"), bearer(tSpace.token))).status, 403);
+  expect("create an issue in another space", (await req(null, "POST", "Task", issueBody(`PCT-x${rnd2}`, "PCT"), bearer(tSpace.token))).status, 403);
   expect("comment on an issue in its space", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], payload: [{ contentString: "space agent" }] }, bearer(tSpace.token))).status, 201);
   expect("comment on an issue elsewhere", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${otherTask.id}` }], payload: [{ contentString: "x" }] }, bearer(tSpace.token))).status, 403);
   {
-    const page = pageComposition({ title: `Space agent page ${rnd2}`, space: "proj-sig", sections: markdownToSections("By an agent."), author: A });
+    const page = pageComposition({ title: `Space agent page ${rnd2}`, space: "smart-imaging-2027-01-track", sections: markdownToSections("By an agent."), author: A });
     r = await req(null, "POST", "Composition", page, bearer(tSpace.token));
     expect("create a page in its space", r.status, 201, r.json);
     const sp = r.json;
-    expect("create a page in another space", (await req(null, "POST", "Composition", { ...page, subject: { reference: "Group/proj-igp" } }, bearer(tSpace.token))).status, 403);
+    expect("create a page in another space", (await req(null, "POST", "Composition", { ...page, subject: { reference: "Group/cat44-pct" } }, bearer(tSpace.token))).status, 403);
     r = await req(null, "PUT", `Composition/${draftIdOf(sp.id)}`, draftComposition(sp, { title: sp.title, sections: markdownToSections("Edited by an agent.") }), bearer(tSpace.token));
     expect("start the page's draft (a PUT that creates needs no If-Match)", r.status, 201, r.json);
     expect("save the draft again without If-Match", (await req(null, "PUT", `Composition/${draftIdOf(sp.id)}`, r.json, bearer(tSpace.token))).status, 428);
@@ -736,15 +749,15 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
   // HAPI caches identical searches for a minute; these must see the latest Provenance.
   const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
-  const g = await get("Group/proj-sig");
+  const g = await get("Group/smart-imaging-2027-01-track");
   const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   r = await req(A, "POST", "", tx([
-    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "patch test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" }, extension: [{ url: EXT.rank, valueDecimal: 1 }] }, request: { method: "POST", url: "Task" } },
+    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "patch test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" }, extension: [{ url: EXT.rank, valueDecimal: 1 }] }, request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("fixture: an issue", r.status, 200, r.json);
   const tp = r.json.entry[1].resource;
-  r = await req(A, "POST", "Task", { resourceType: "Task", status: "draft", intent: "order", priority: "routine", description: "patch test issue 2", groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" } });
+  r = await req(A, "POST", "Task", { resourceType: "Task", status: "draft", intent: "order", priority: "routine", description: "patch test issue 2", groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" } });
   expect("fixture: a second Task", r.status, 201, r.json);
   const tq = r.json;
 
@@ -764,12 +777,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("a stale If-Match is a conflict", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/description", value: "stale" }], { "if-match": 'W/"2"' })).status, 409);
   expect("a path that doesn't exist", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/restriction/period/end", value: "2027-01-01" }])).status, 422);
   expect("an unknown op", (await jp(A, `Task/${tp.id}`, [{ op: "frobnicate", path: "/priority" }])).status, 400);
-  expect("a patch that changes the id", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/id", value: "sig-1" }])).status, 422);
+  expect("a patch that changes the id", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/id", value: "sia-1" }])).status, 422);
   expect("a patch that changes the resourceType", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/resourceType", value: "Basic" }])).status, 422);
   expect("a whole resource as the PATCH body", (await req(A, "PATCH", `Task/${tp.id}`, tp)).status, 415);
   expect("without an account", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 401);
   expect("PATCH a resource that doesn't exist", (await jp(A, "Task/no-such-task-xyz", [{ op: "replace", path: "/priority", value: "routine" }])).status, 404);
-  expect("conditional PATCH", (await jp(A, `Task?identifier=${SYS_ISSUE_KEY}|SIG-${k}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
+  expect("conditional PATCH", (await jp(A, `Task?identifier=${SYS_ISSUE_KEY}|SIA-${k}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
   expect("PATCH without an id (bulk)", (await jp(A, "Task", [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
   expect("PATCH an operation", (await jp(A, `Task/${tp.id}/$meta-add`, [])).status, 403);
 
@@ -818,7 +831,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   ]));
   expect("a transaction where one entry's test fails", r.status, 409, r.json);
   assert("…writes nothing", (await get(`Task/${tp.id}`)).meta.versionId === v0 && (await get(`Task/${tq.id}`)).description === "patch test issue 2");
-  expect("conditional PATCH inside a transaction", (await req(A, "POST", "", tx([{ resource: bin([]), request: { method: "PATCH", url: `Task?identifier=${SYS_ISSUE_KEY}|SIG-${k}` } }]))).status, 403);
+  expect("conditional PATCH inside a transaction", (await req(A, "POST", "", tx([{ resource: bin([]), request: { method: "PATCH", url: `Task?identifier=${SYS_ISSUE_KEY}|SIA-${k}` } }]))).status, 403);
 
   console.log("## Rules run on the computed result");
   r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${tp.id}` }], payload: [{ contentString: "A's comment" }] });
@@ -829,18 +842,18 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("someone else patches the comment's sender to themselves", (await jp(B, `Communication/${cA.id}`, [{ op: "replace", path: "/sender", value: { reference: `Practitioner/${B}` } }])).status, 403);
   r = await jp(A, `Communication/${cA.id}`, [{ op: "replace", path: "/sender", value: { reference: `Practitioner/${B}` } }, { op: "replace", path: "/sent", value: "2001-01-01T00:00:00Z" }]);
   assert("the author can't re-attribute or backdate it either (sender and sent are stamped)", r.status === 200 && r.json.sender.reference === `Practitioner/${A}` && r.json.sent === cA.sent, `${r.status} ${r.json?.sender?.reference} ${r.json?.sent}`);
-  const gp = await get("Group/proj-sig");
-  expect("patch a space's name", (await fp(B, "Group/proj-sig", [fpOp("replace", "Group.name", { value: ["String", "pwned"] })])).status, 403);
-  expect("patch a space's counter up by 2", (await fp(B, "Group/proj-sig", [fpOp("replace", `Group.extension.where(url = '${EXT.issueCounter}').value`, { value: ["Integer", (gp.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 2] })])).status, 403);
-  expect("patch a space's member to a non-Practitioner", (await fp(B, "Group/proj-sig", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Task/sig-1" } }] })])).status, 403);
-  r = await fp(B, "Group/proj-sig", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Practitioner/u-importer" } }] })]);
+  const gp = await get("Group/smart-imaging-2027-01-track");
+  expect("patch a space's name", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("replace", "Group.name", { value: ["String", "pwned"] })])).status, 403);
+  expect("patch a space's counter up by 2", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("replace", `Group.extension.where(url = '${EXT.issueCounter}').value`, { value: ["Integer", (gp.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 2] })])).status, 403);
+  expect("patch a space's member to a non-Practitioner", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Task/sia-1" } }] })])).status, 403);
+  r = await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Practitioner/u-importer" } }] })]);
   expect("patch a space: add a member (allowed)", r.status, 200, r.json);
-  if (r.status === 200) expect("…and remove it again", (await fp(B, "Group/proj-sig", [fpOp("delete", "Group.member.where(entity.reference = 'Practitioner/u-importer')")])).status, 200);
-  r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Patch test sprint" }, subject: { reference: "Group/proj-sig" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
+  if (r.status === 200) expect("…and remove it again", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("delete", "Group.member.where(entity.reference = 'Practitioner/u-importer')")])).status, 200);
+  r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Patch test sprint" }, subject: { reference: "Group/smart-imaging-2027-01-track" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
   const sp = r.json;
   expect("anyone patches a sprint", (await fp(A, `Basic/${sp.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.sprintState}').value`, { value: ["Code", "active"] })])).status, 200);
   expect("patch a sprint into another kind", (await jp(A, `Basic/${sp.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "project" }])).status, 403);
-  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "project = SIG" }] });
+  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "project = SIA" }] });
   const fl = r.json;
   expect("someone else patches your filter", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/code/text", value: "mine now" }])).status, 403);
   expect("…or its author", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/author", value: { reference: `Practitioner/${B}` } }])).status, 403);
@@ -855,7 +868,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     return x.json();
   };
   const tI = await tok(`issue:${tp.id}`, "Patch issue agent");
-  const tS = await tok("space:proj-sig", "Patch space agent");
+  const tS = await tok("space:smart-imaging-2027-01-track", "Patch space agent");
   const tF = await tok(`form:${NS}/Questionnaire/none`, "Patch form agent").catch(() => null);
   const cur0 = await get(`Task/${tp.id}`);
   r = await jp(null, `Task/${tp.id}`, [{ op: "test", path: "/priority", value: cur0.priority }, { op: "replace", path: "/priority", value: "stat" }], bearer(tI.token));
@@ -863,12 +876,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("…stamped via agent", r.json?.extension?.some((e: any) => e.url.endsWith("/agent-via") && e.valueReference?.reference === `Device/${tI.device}`));
   prov = await provFor(`Task/${tp.id}`);
   assert("…and its Provenance names the agent's Device as performer", prov[0]?.agent?.[1]?.who?.reference === `Device/${tI.device}`);
-  const otherSig = (await req(null, "GET", `Task?group-identifier=SIG&_count=2&_elements=id`)).json.entry.map((e: any) => e.resource.id).find((id: string) => id !== tp.id);
-  expect("issue token patches another issue", (await jp(null, `Task/${otherSig}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tI.token))).status, 403);
+  const otherSia = (await req(null, "GET", `Task?group-identifier=SIA&_count=2&_elements=id`)).json.entry.map((e: any) => e.resource.id).find((id: string) => id !== tp.id);
+  expect("issue token patches another issue", (await jp(null, `Task/${otherSia}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tI.token))).status, 403);
   expect("space token patches an issue in its space", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }], bearer(tS.token))).status, 200);
-  expect("space token patches an issue out of its space (judged on the result)", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/groupIdentifier/value", value: "IGP" }], bearer(tS.token))).status, 403);
-  const igp = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource.id;
-  expect("space token patches an issue in another space", (await jp(null, `Task/${igp}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tS.token))).status, 403);
+  expect("space token patches an issue out of its space (judged on the result)", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/groupIdentifier/value", value: "PCT" }], bearer(tS.token))).status, 403);
+  const pct = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource.id;
+  expect("space token patches an issue in another space", (await jp(null, `Task/${pct}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tS.token))).status, 403);
   if (tF?.token) expect("form token patches an issue", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tF.token))).status, 403);
 
   console.log("## Restore a version");
@@ -883,7 +896,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("restore with a stale If-Match", (await rs(A, `Task/${tp.id}`, "1", { "if-match": 'W/"1"' })).status, 409);
   expect("restore someone else's comment", (await rs(B, `Communication/${cA.id}`, "1")).status, 403);
   expect("the author restores their comment", (await rs(A, `Communication/${cA.id}`, "1")).status, 200);
-  expect("restore an old version of a space (rules forbid)", (await rs(B, "Group/proj-sig", "1")).status, 403);
+  expect("restore an old version of a space (rules forbid)", (await rs(B, "Group/smart-imaging-2027-01-track", "1")).status, 403);
   expect("restore header on a POST", (await req(A, "POST", "Task", { resourceType: "Task" }, { "x-stoke-restore-from": "1" })).status, 400);
 
   console.log("## Clean up PATCH fixtures");
@@ -922,18 +935,18 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   };
 
   // Create, own, change, delete
-  r = await create(A, sub("space-activity", ["space=SIG"]));
+  r = await create(A, sub("space-activity", ["space=SIA"]));
   expect("create an sse Subscription", r.status, 201, r.json);
   const s1 = r.json;
   assert("the owner is stamped (subscription-owner = the actor)", s1.extension?.find((e: any) => e.url === OWNER)?.valueReference?.reference === `Practitioner/${A}`);
   assert("it is active, with the backport profile, filter as Type?name=value and endpoint = $stream",
-    s1.status === "active" && s1.meta?.profile?.[0]?.endsWith("/backport-subscription") && s1._criteria?.extension?.[0]?.valueString === "Task?space=SIG" && /\/fhir\/\$stream$/.test(s1.channel?.endpoint ?? ""), JSON.stringify([s1.status, s1._criteria, s1.channel?.endpoint]));
+    s1.status === "active" && s1.meta?.profile?.[0]?.endsWith("/backport-subscription") && s1._criteria?.extension?.[0]?.valueString === "Task?space=SIA" && /\/fhir\/\$stream$/.test(s1.channel?.endpoint ?? ""), JSON.stringify([s1.status, s1._criteria, s1.channel?.endpoint]));
   const listed = (await req(null, "GET", "Subscription?status=active&_elements=id&_count=200", undefined, { "cache-control": "no-cache" })).json;
   assert("GET Subscription?status=active lists it", (listed.entry || []).some((e: any) => e.resource.id === s1.id));
-  r = await req(A, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=IGP"]), id: s1.id });
+  r = await req(A, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=PCT"]), id: s1.id });
   expect("its owner changes its filters", r.status, 200, r.json);
-  assert("…and the change is stored", r.json._criteria?.extension?.[0]?.valueString === "Task?space=IGP");
-  expect("someone else cannot change it", (await req(B, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=SIG"]), id: s1.id })).status, 403);
+  assert("…and the change is stored", r.json._criteria?.extension?.[0]?.valueString === "Task?space=PCT");
+  expect("someone else cannot change it", (await req(B, "PUT", `Subscription/${s1.id}`, { ...sub("space-activity", ["space=SIA"]), id: s1.id })).status, 403);
   expect("someone else cannot delete it", (await req(B, "DELETE", `Subscription/${s1.id}`)).status, 403);
   expect("someone else cannot ask its $status", (await req(B, "GET", `Subscription/${s1.id}/$status`)).status, 403);
   r = await req(A, "GET", `Subscription/${s1.id}/$status`);
@@ -975,45 +988,45 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("a conditional update", (await req(A, "PUT", "Subscription?criteria=x", sub("space-activity", []))).status, 403);
   expect("a Subscription inside a transaction", (await req(A, "POST", "", tx([{ resource: sub("space-activity", []), request: { method: "POST", url: "Subscription" } }]))).status, 403);
   expect("a Subscription not made through the proxy can't be changed here (or doesn't exist)", (await req(A, "DELETE", "Subscription/no-such-sub-xyz")).status, 404);
-  expect("rest-hook to plain http on a public host", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "http://example.org/hook"))).status, 422);
-  expect("rest-hook whose handshake fails", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "http://127.0.0.1:9/hook"))).status, 422);
+  expect("rest-hook to plain http on a public host", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIA"], "http://example.org/hook"))).status, 422);
+  expect("rest-hook whose handshake fails", (await req(A, "POST", "Subscription", sub("issue-changed", ["space=SIA"], "http://127.0.0.1:9/hook"))).status, 422);
 
   // Anonymous visitors
   console.log("## Subscriptions without an account");
-  r = await create(null, sub("object-activity", ["focus=Group/proj-sig"]));
+  r = await create(null, sub("object-activity", ["focus=Group/smart-imaging-2027-01-track"]));
   expect("anonymous sse Subscription", r.status, 201, r.json);
   const an = r.json;
   assert("…owned by Anonymous, ending within 15 minutes", an.extension?.find((e: any) => e.url === OWNER)?.valueReference?.display === "Anonymous" && Date.parse(an.end) - Date.now() <= 15 * 60_000 + 5000, an.end);
-  expect("anonymous rest-hook", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIG"], "https://example.org/hook"))).status, 401);
+  expect("anonymous rest-hook", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIA"], "https://example.org/hook"))).status, 401);
   expect("anonymous doc-update (needs write access)", (await req(null, "POST", "Subscription", sub("doc-update", ["doc=Task/x#description"]))).status, 401);
   expect("an account cannot delete an anonymous visitor's Subscription", (await req(A, "DELETE", `Subscription/${an.id}`)).status, 403);
   let capped = 0;
-  for (let i = 0; i < 11 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIG"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
+  for (let i = 0; i < 11 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIA"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
   assert("anonymous Subscriptions are capped per client address (9: three per tab)", capped > 0 && capped <= 10, `capped at ${capped}`);
   expect("the anonymous visitor deletes its own", (await req(null, "DELETE", `Subscription/${an.id}`)).status, 200);
   made.splice(made.findIndex((m) => m.id === an.id), 1);
 
   // Per-account cap
   let ownCap = 0;
-  for (let i = 0; i < 45 && !ownCap; i++) { const x = await create(B, sub("space-activity", ["space=SIG"])); if (x.status === 429) ownCap = i + 1; else if (x.status !== 201) { console.log(x.json); break; } }
+  for (let i = 0; i < 45 && !ownCap; i++) { const x = await create(B, sub("space-activity", ["space=SIA"])); if (x.status === 429) ownCap = i + 1; else if (x.status !== 201) { console.log(x.json); break; } }
   assert("Subscriptions per account are capped (40)", ownCap > 0 && ownCap <= 41, `the ${ownCap}th was refused`);
 
   // Token scopes
   console.log("## Subscriptions with agent tokens");
   const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Subscription test", expiresInDays: 1 }) })).json());
-  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
-  const igpTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource;
+  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  const pctTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource;
   const anyForm = (await req(null, "GET", "Questionnaire?status=active&_count=2&_elements=url")).json.entry.map((e: any) => e.resource.url);
-  const tI = await mint(`issue:${sigTask.id}`), tS = await mint("space:proj-sig"), tF = await mint(`form:${anyForm[0]}`);
-  r = await create(null, sub("object-activity", [`focus=Task/${sigTask.id}`]), bearer(tI.token));
+  const tI = await mint(`issue:${siaTask.id}`), tS = await mint("space:smart-imaging-2027-01-track"), tF = await mint(`form:${anyForm[0]}`);
+  r = await create(null, sub("object-activity", [`focus=Task/${siaTask.id}`]), bearer(tI.token));
   expect("issue token: object-activity on its Task", r.status, 201, r.json);
   assert("…stamped with the token and its owner", r.json.extension?.some((e: any) => e.url.endsWith("/subscription-token") && e.valueReference.reference === `Basic/${tI.id}`) && r.json.extension?.some((e: any) => e.url === OWNER && e.valueReference.reference === `Practitioner/${A}`));
   const tokSub = r.json;
-  expect("issue token: another Task", (await req(null, "POST", "Subscription", sub("object-activity", [`focus=Task/${igpTask.id}`]), bearer(tI.token))).status, 403);
-  expect("issue token: issue-changed for a whole space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIG"]), bearer(tI.token))).status, 403);
-  expect("space token: its space", (await create(null, sub("issue-changed", ["space=SIG"]), bearer(tS.token))).status, 201);
-  expect("space token: comments on an issue in its space", (await create(null, sub("comment-posted", [`focus=Task/${sigTask.id}`]), bearer(tS.token))).status, 201);
-  expect("space token: another space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=IGP"]), bearer(tS.token))).status, 403);
+  expect("issue token: another Task", (await req(null, "POST", "Subscription", sub("object-activity", [`focus=Task/${pctTask.id}`]), bearer(tI.token))).status, 403);
+  expect("issue token: issue-changed for a whole space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=SIA"]), bearer(tI.token))).status, 403);
+  expect("space token: its space", (await create(null, sub("issue-changed", ["space=SIA"]), bearer(tS.token))).status, 201);
+  expect("space token: comments on an issue in its space", (await create(null, sub("comment-posted", [`focus=Task/${siaTask.id}`]), bearer(tS.token))).status, 201);
+  expect("space token: another space", (await req(null, "POST", "Subscription", sub("issue-changed", ["space=PCT"]), bearer(tS.token))).status, 403);
   expect("space token: the whole site", (await req(null, "POST", "Subscription", sub("site-activity", []), bearer(tS.token))).status, 403);
   expect("form token: responses to its form", (await create(null, sub("form-response-submitted", [`form=${anyForm[0]}`]), bearer(tF.token))).status, 201);
   if (anyForm[1]) expect("form token: another form", (await req(null, "POST", "Subscription", sub("form-response-submitted", [`form=${anyForm[1]}`]), bearer(tF.token))).status, 403);
@@ -1027,7 +1040,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const got: any[] = [];
   const secrets: string[] = [];
   const hook = Bun.serve({ port: 0, async fetch(q) { secrets.push(q.headers.get("x-secret") ?? ""); got.push(await q.json()); return new Response(null, { status: 200 }); } });
-  const hookSub = sub("issue-changed", ["space=SIG"], `http://127.0.0.1:${hook.port}/hook`);
+  const hookSub = sub("issue-changed", ["space=SIA"], `http://127.0.0.1:${hook.port}/hook`);
   hookSub.channel.header = ["X-Secret: s3cr3t-value"];
   r = await create(A, hookSub);
   expect("rest-hook Subscription (handshake answered)", r.status, 201, r.json);
@@ -1035,11 +1048,11 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("channel.header is stored encrypted (Subscriptions are readable by anyone)", !JSON.stringify((await req(null, "GET", `Subscription/${r.json.id}`)).json).includes("s3cr3t-value"));
   assert("…and sent in clear to the endpoint", secrets[0] === "s3cr3t-value");
   assert("the receiver got the handshake first", got[0]?.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "handshake"));
-  const tk = (await req(null, "GET", `Task/${sigTask.id}`)).json;
+  const tk = (await req(null, "GET", `Task/${siaTask.id}`)).json;
   r = await req(A, "PUT", `Task/${tk.id}`, tk, { "if-match": `W/"${tk.meta.versionId}"` });
   for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((res) => setTimeout(res, 100));
   const note = got.find((b) => b.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "event-notification"));
-  assert("an issue change in SIG is POSTed as an event-notification Bundle", Boolean(note) && note.type === "history" && note.entry[1]?.fullUrl?.endsWith(`/Task/${tk.id}`), JSON.stringify(note?.entry?.[1]));
+  assert("an issue change in SIA is POSTed as an event-notification Bundle", Boolean(note) && note.type === "history" && note.entry[1]?.fullUrl?.endsWith(`/Task/${tk.id}`), JSON.stringify(note?.entry?.[1]));
   r = await req(A, "GET", `Subscription/${rh.id}/$events`);
   assert("$events returns it too", r.status === 200 && r.json.type === "history" && r.json.entry?.some((e: any) => e.fullUrl?.endsWith(`/Task/${tk.id}`)));
   hook.stop(true);
@@ -1064,8 +1077,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
   const pm = (as: string | null, body: any, headers: Record<string, string> = {}) => req(as, "POST", "$process-message", body, headers);
   const msg = (subject: string, x: any = {}) => presenceBundle({ subject, session: "test-proxy-session", state: "viewing", ...x });
-  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
-  const igpTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource;
+  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  const pctTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource;
   // What changed in HAPI since the start, by type (Subscriptions excluded: tabs and the sweeper
   // change those). HAPI caches type-level _history counts, so this searches _lastUpdated instead.
   const TYPES = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Practitioner", "Device", "Provenance", "MessageHeader", "Bundle"];
@@ -1075,7 +1088,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // A presence stream (anonymous visitors may watch), to see what others receive.
   const ps = await req(null, "POST", "Subscription", { resourceType: "Subscription", status: "requested", reason: "test-proxy presence", criteria: `${NS}/SubscriptionTopic/presence`,
-    _criteria: { extension: [{ url: `${BPX}/backport-filter-criteria`, valueString: `subject=Task/${sigTask.id}` }] },
+    _criteria: { extension: [{ url: `${BPX}/backport-filter-criteria`, valueString: `subject=Task/${siaTask.id}` }] },
     channel: { type: "rest-hook", _type: { extension: [{ url: `${BPX}/backport-channel-type`, valueCoding: { system: `${NS}/CodeSystem/subscription-channel-type`, code: "sse" } }] } } });
   expect("an anonymous visitor may subscribe to presence", ps.status, 201, ps.json);
   const frames: any[] = [];
@@ -1098,17 +1111,17 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const waitFor = async (pred: () => boolean, ms = 3000) => { for (let t = 0; t < ms && !pred(); t += 50) await new Promise((res) => setTimeout(res, 50)); return pred(); };
   await new Promise((res) => setTimeout(res, 300));
 
-  expect("anonymous visitors cannot broadcast presence", (await pm(null, msg(`Task/${sigTask.id}`))).status, 401);
-  expect("a bad token cannot either", (await pm(null, msg(`Task/${sigTask.id}`), bearer("jft_nope.nope"))).status, 401);
-  const forged = msg(`Task/${sigTask.id}`);
-  forged.entry[1].resource.parameter.push({ name: "who", valueReference: { reference: `Practitioner/${B}` } }, { name: "space", valueString: "IGP" });
+  expect("anonymous visitors cannot broadcast presence", (await pm(null, msg(`Task/${siaTask.id}`))).status, 401);
+  expect("a bad token cannot either", (await pm(null, msg(`Task/${siaTask.id}`), bearer("jft_nope.nope"))).status, 401);
+  const forged = msg(`Task/${siaTask.id}`);
+  forged.entry[1].resource.parameter.push({ name: "who", valueReference: { reference: `Practitioner/${B}` } }, { name: "space", valueString: "PCT" });
   r = await pm(A, forged);
   expect("presence from an account", r.status, 200, r.json);
   assert("…answered with a response message (ok) and the stamped payload", r.json?.type === "message" && r.json.entry?.[0]?.resource?.response?.code === "ok");
   const got = await waitFor(() => frames.some((f) => readPresence(f.data)?.session === "test-proxy-session"));
   const seen = frames.map((f) => readPresence(f.data)).find((x) => x?.session === "test-proxy-session");
   assert("subscribers get event: presence", got);
-  assert("a forged who (and space) is overwritten with the real principal", seen?.who === A && seen?.space === "SIG", `${seen?.who} ${seen?.space}`);
+  assert("a forged who (and space) is overwritten with the real principal", seen?.who === A && seen?.space === "SIA", `${seen?.who} ${seen?.space}`);
   assert("…and MessageHeader.sender is stamped", frames.at(-1)?.data?.entry?.[0]?.resource?.sender?.reference === `Practitioner/${A}`);
 
   // Late joiner: a second stream gets the current presence at once (replay buffer).
@@ -1123,42 +1136,42 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   // Shape and size.
   expect("not JSON", (await pm(A, "{nope")).status, 400);
   expect("not a message Bundle", (await pm(A, { resourceType: "Bundle", type: "transaction", entry: [] })).status, 422);
-  const other = msg(`Task/${sigTask.id}`); other.entry[0].resource.eventCoding.system = "http://example.org/events";
+  const other = msg(`Task/${siaTask.id}`); other.entry[0].resource.eventCoding.system = "http://example.org/events";
   expect("an event from another code system", (await pm(A, other)).status, 422);
-  const extra = msg(`Task/${sigTask.id}`); extra.entry[1].resource.parameter.push({ name: "html", valueString: "<b>x</b>" });
+  const extra = msg(`Task/${siaTask.id}`); extra.entry[1].resource.parameter.push({ name: "html", valueString: "<b>x</b>" });
   expect("an unknown parameter", (await pm(A, extra)).status, 422);
   expect("a subject that does not exist", (await pm(A, msg("Task/no-such-task-xyz"))).status, 422);
   expect("a subject type presence is not about", (await pm(A, msg("Patient/x"))).status, 422);
-  expect("a ttl out of range", (await pm(A, msg(`Task/${sigTask.id}`, { ttl: 99999 }))).status, 422);
-  expect("an oversize message", (await pm(A, msg(`Task/${sigTask.id}`, { section: "x".repeat(20_000) }))).status, 413);
+  expect("a ttl out of range", (await pm(A, msg(`Task/${siaTask.id}`, { ttl: 99999 }))).status, 422);
+  expect("an oversize message", (await pm(A, msg(`Task/${siaTask.id}`, { section: "x".repeat(20_000) }))).status, 413);
   expect("GET $process-message", (await req(A, "GET", "$process-message")).status, 405);
 
   // Token scope must cover the subject.
   const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Presence test", expiresInDays: 1 }) })).json());
-  const tI = await mint(`issue:${sigTask.id}`), tS = await mint("space:proj-sig");
-  r = await pm(null, msg(`Task/${sigTask.id}`, { session: "test-proxy-agent" }), bearer(tI.token));
+  const tI = await mint(`issue:${siaTask.id}`), tS = await mint("space:smart-imaging-2027-01-track");
+  r = await pm(null, msg(`Task/${siaTask.id}`, { session: "test-proxy-agent" }), bearer(tI.token));
   expect("issue token: presence on its Task", r.status, 200, r.json);
   const ag = readPresence(r.json);
   assert("…the response's MessageHeader carries the presence event", r.json.entry?.[0]?.resource?.eventCoding?.system === CS_PRESENCE);
   assert("…stamped as the owner via the agent's Device", ag?.who === A && Boolean(ag?.via?.device) && ag?.via?.label === "Presence test", JSON.stringify(ag?.via));
-  expect("issue token: another Task", (await pm(null, msg(`Task/${igpTask.id}`), bearer(tI.token))).status, 403);
-  expect("space token: the space itself", (await pm(null, msg("Group/proj-sig"), bearer(tS.token))).status, 200);
-  expect("space token: an issue in it", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tS.token))).status, 200);
-  expect("space token: an issue in another space", (await pm(null, msg(`Task/${igpTask.id}`), bearer(tS.token))).status, 403);
+  expect("issue token: another Task", (await pm(null, msg(`Task/${pctTask.id}`), bearer(tI.token))).status, 403);
+  expect("space token: the space itself", (await pm(null, msg("Group/smart-imaging-2027-01-track"), bearer(tS.token))).status, 200);
+  expect("space token: an issue in it", (await pm(null, msg(`Task/${siaTask.id}`), bearer(tS.token))).status, 200);
+  expect("space token: an issue in another space", (await pm(null, msg(`Task/${pctTask.id}`), bearer(tS.token))).status, 403);
   await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
-  expect("a revoked token cannot send presence", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tI.token))).status, 401);
+  expect("a revoked token cannot send presence", (await pm(null, msg(`Task/${siaTask.id}`), bearer(tI.token))).status, 401);
   await fetch(`${ORIGIN}/auth/agent-tokens/${tS.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
 
   // left removes it from the replay buffer.
-  expect("left", (await pm(A, msg(`Task/${sigTask.id}`, { state: "left" }))).status, 200);
+  expect("left", (await pm(A, msg(`Task/${siaTask.id}`, { state: "left" }))).status, 200);
 
   // Rate limit (per account): a burst is fine, a flood is refused.
   let limited = 0;
   const FLOOD = "u-importer"; // an account the app's tabs don't use, so its bucket starts full
-  for (let i = 0; i < 45 && !limited; i++) { const x = await pm(FLOOD, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood" })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
+  for (let i = 0; i < 45 && !limited; i++) { const x = await pm(FLOOD, msg(`Task/${siaTask.id}`, { session: "test-proxy-flood" })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
   assert("presence is rate limited per account (30 at once)", limited > 0 && limited <= 31, `number ${limited} in a burst was refused`);
   await new Promise((res) => setTimeout(res, 2100));
-  expect("…and refills (one every 2 s)", (await pm(FLOOD, msg(`Task/${sigTask.id}`, { session: "test-proxy-flood", state: "left" }))).status, 200);
+  expect("…and refills (one every 2 s)", (await pm(FLOOD, msg(`Task/${siaTask.id}`, { session: "test-proxy-flood", state: "left" }))).status, 200);
 
   ac.abort();
   await reading;
@@ -1177,7 +1190,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const pm = (as: string | null, body: any, headers: Record<string, string> = {}) => req(as, "POST", "$process-message", body, headers);
   const waitFor = async (pred: () => boolean, ms = 3000) => { for (let t = 0; t < ms && !pred(); t += 50) await new Promise((res) => setTimeout(res, 50)); return pred(); };
   // A fresh page to co-edit.
-  r = await req(A, "POST", "Composition", pageComposition({ title: `Co-edit test ${Date.now()}`, space: "proj-sig", sections: markdownToSections("Intro"), author: A }));
+  r = await req(A, "POST", "Composition", pageComposition({ title: `Co-edit test ${Date.now()}`, space: "smart-imaging-2027-01-track", sections: markdownToSections("Intro"), author: A }));
   expect("a page to co-edit", r.status, 201, r.json);
   const pg = r.json;
   const doc = `Composition/${draftIdOf(pg.id)}`;
@@ -1249,8 +1262,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // Token scope: a token must cover the page (same rules as writing its draft).
   const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Doc test", expiresInDays: 1 }) })).json());
-  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
-  const tS = await mint("space:proj-sig"), tO = await mint("space:proj-igp"), tI = await mint(`issue:${sigTask.id}`);
+  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  const tS = await mint("space:smart-imaging-2027-01-track"), tO = await mint("space:cat44-pct"), tI = await mint(`issue:${siaTask.id}`);
   expect("space token of the page's space: may co-edit", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tS.token))).status, 200);
   expect("space token of another space: refused", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tO.token))).status, 403);
   expect("issue token: refused", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tI.token))).status, 403);
@@ -1262,14 +1275,14 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   let limited = 0;
   for (let i = 0; i < 260 && !limited; i++) { const x = await pm(X, dm("awareness", { session: "test-proxy-rate", update: awareness("x") })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
   assert("doc messages are rate limited per account (a burst of 200 for typing)", limited > 150 && limited <= 202, `number ${limited} in a burst was refused`);
-  const sigT = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
-  expect("…while presence from the same account still goes through (its own allowance)", (await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "viewing" }))).status, 200);
+  const siaT = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  expect("…while presence from the same account still goes through (its own allowance)", (await pm(X, presenceBundle({ subject: `Task/${siaT.id}`, session: "test-proxy-rate", state: "viewing" }))).status, 200);
   let pLimited = 0;
-  for (let i = 0; i < 45 && !pLimited; i++) { const x = await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "viewing" })); if (x.status === 429) pLimited = i + 1; }
+  for (let i = 0; i < 45 && !pLimited; i++) { const x = await pm(X, presenceBundle({ subject: `Task/${siaT.id}`, session: "test-proxy-rate", state: "viewing" })); if (x.status === 429) pLimited = i + 1; }
   assert("…and presence floods hit presence's own limit", pLimited > 0 && pLimited <= 31, `number ${pLimited} refused`);
   await new Promise((res) => setTimeout(res, 200)); // the doc allowance refills 25 a second
   expect("…while typing goes on", (await pm(X, dm("awareness", { session: "test-proxy-rate", update: awareness("x") }))).status, 200);
-  await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "left" }));
+  await pm(X, presenceBundle({ subject: `Task/${siaT.id}`, session: "test-proxy-rate", state: "left" }));
 
   ac.abort();
   await reading;

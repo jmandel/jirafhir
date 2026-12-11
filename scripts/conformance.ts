@@ -1,6 +1,6 @@
 // Publishes the conformance resources the data refers to: CodeSystems and ValueSets
-// for every coded value, a StructureDefinition for every extension, and an "issue"
-// profile on Task. Each canonical URL resolves on this server, e.g.
+// for every coded value, a StructureDefinition for every extension, an "issue"
+// profile on Task, and the custom SearchParameters (run it before loading data). Each canonical URL resolves on this server, e.g.
 // https://stoke.exe.xyz/fhir/StructureDefinition/sprint is StructureDefinition/sprint.
 // Safe to re-run: everything is a PUT with a fixed id.
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
@@ -17,6 +17,7 @@ import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGE
 import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics";
 import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../src/live/presence";
 import { CS_DOC, DOC_CONCEPTS } from "../src/live/doc";
+import { SEARCH_PARAMS, searchParameter } from "./search-params";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -400,6 +401,9 @@ const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0"
     ]),
   );
 }
+
+// The custom SearchParameters (search-params.ts). Run this before loading data: HAPI indexes a resource when it is written.
+resources.push(...SEARCH_PARAMS.map(searchParameter));
 
 // Every canonical must resolve on this server, so the id is the last part of the URL.
 for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);

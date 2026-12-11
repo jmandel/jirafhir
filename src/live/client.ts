@@ -94,7 +94,7 @@ function bump(m: Map<string, number>, k: string, d: number) {
 export function watchSpace(key: string) { bump(spaces, key, 1); return () => bump(spaces, key, -1); }
 export function watchObject(ref: string) { bump(objects, ref, 1); return () => bump(objects, ref, -1); }
 export function onNotice(fn: (n: Notice) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
-/** Presence shown on the page: "space:SIG" (everyone in the space) or "subject:Task/x". */
+/** Presence shown on the page: "space:SIA" (everyone in the space) or "subject:Task/x". */
 export function watchPresence(key: string) { bump(presenceWatch, key, 1); return () => bump(presenceWatch, key, -1); }
 /** `event: presence` frames ({topic, attrs, actor, data: the message Bundle, replay?}). */
 export function onPresenceFrame(fn: (frame: any) => void) { presenceListeners.add(fn); return () => { presenceListeners.delete(fn); }; }

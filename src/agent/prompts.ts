@@ -38,7 +38,7 @@ const H_BODY = "Content-Type: application/fhir+json";
 const hAuth = (c: PromptContext) => `Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}`;
 
 interface Parts {
-  /** What the page is, in one sentence ("The issue SIG-4 in the space Signatures."). */
+  /** What the page is, in one sentence ("The issue SIA-4 in the space SMART Imaging Access."). */
   about: string;
   goal: string;
   /** The object's FHIR URL(s), its page on the site, related resources. */

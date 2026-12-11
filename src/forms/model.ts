@@ -76,7 +76,7 @@ export interface QuestionnaireResponse {
 export const canonicalOf = (q: Questionnaire) => (q.version ? `${q.url}|${q.version}` : q.url ?? "");
 export const formTitle = (q?: Questionnaire) => q?.title || q?.name || q?.id || "Untitled form";
 const ext = (r: any, url: string) => (r?.extension || []).find((e: any) => e.url === url);
-/** Space (Group id, e.g. "proj-sig") the form belongs to. */
+/** Space (Group id, e.g. "cat44-pct") the form belongs to. */
 export const spaceOf = (q: Questionnaire) =>
   q.useContext?.find((u: any) => u.valueReference?.reference?.startsWith("Group/"))?.valueReference.reference.slice(6) as string | undefined;
 export function withSpace(q: Questionnaire, spaceId?: string): Questionnaire {

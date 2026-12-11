@@ -3,7 +3,7 @@
 // through the proxy, one at a time (POST Subscription, PUT/DELETE Subscription/<id>). The rules:
 //
 //  - Shape: the R4 backport profile. criteria = a topic canonical (src/live/topics.ts), filters in
-//    criteria's backport-filter-criteria extensions ("Task?space=SIG"; only the topic's canFilterBy
+//    criteria's backport-filter-criteria extensions ("Task?space=SIA"; only the topic's canFilterBy
 //    names; `*` = any value), channel rest-hook (HTTPS endpoint) or our `sse` channel (channel.type
 //    rest-hook + backport-channel-type sse, endpoint = the proxy's $stream), content empty | id-only
 //    (default) | full-resource, heartbeatPeriod 5-3600 s.
