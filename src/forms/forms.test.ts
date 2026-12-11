@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { checkMapping, extractIssue, readMapping } from "./extract";
 import { buildItems, prefillState, responseFrom, stateFromResponse, validateState, answersByLinkId, type FillState } from "./model";
 import { fshSurvey, igpBugReport, signatureReport } from "./samples";
-import { columnsFor, rowsFor, summarize, toCsv } from "./summary";
+import { columnsFor, histogram, rowsFor, summarize, toCsv } from "./summary";
 import { checkForm, duplicateItem, moveItem, removeItem, renameLinkId } from "./tree";
 
 describe("extract", () => {
@@ -131,5 +131,13 @@ describe("summary", () => {
     expect(csv.split("\r\n")[0]).toStartWith("Response,Status,Author,Authored,Form version,Years working with FHIR,");
     expect(csv).toContain('"Error, ""quoted"""');
     expect(csv).toContain("Profiles; Instances");
+  });
+});
+
+describe("histogram", () => {
+  test("integers over a wide range get whole-number bins", () => {
+    const bins = histogram([1, 4, 7, 10], true);
+    expect(bins.map((b: any) => b.label)).toEqual(["1–4", "5–8", "9–10"]);
+    expect(bins.map((b: any) => b.count)).toEqual([2, 1, 1]);
   });
 });

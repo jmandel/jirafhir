@@ -851,7 +851,7 @@ label > .req:hover { background: none; }
 .fr-bar { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .fr-count { margin: 0; }
 .fr-empty { margin: 0; }
-.fr-sums { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.fr-sums { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
 .fr-sum { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fr-sum p { margin: 0; }
 .fr-sum-h { font-size: 14px; line-height: 18px; }

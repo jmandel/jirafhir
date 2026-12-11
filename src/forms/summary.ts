@@ -79,18 +79,27 @@ export function summarize(item: QItem, rows: Row[]): Summary {
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ""));
-/** Up to 8 equal-width bins; integers that span few values get one bin per value. */
+/** Integers spanning up to 7 values get one bar per value; otherwise up to 6 equal-width bins (whole-number edges for integers). */
 export function histogram(ns: number[], integer: boolean): { from: number; to: number; count: number; label: string }[] {
   const min = ns[0], max = ns[ns.length - 1];
   if (min === max) return [{ from: min, to: max, count: ns.length, label: fmt(min) }];
-  if (integer && max - min + 1 <= 10) {
+  if (integer && max - min + 1 <= 7) {
     return Array.from({ length: max - min + 1 }, (_, i) => ({ from: min + i, to: min + i, count: ns.filter((n) => n === min + i).length, label: String(min + i) }));
   }
-  const k = Math.min(8, Math.max(2, Math.ceil(Math.sqrt(ns.length))));
+  const k = Math.min(6, Math.max(2, Math.ceil(Math.sqrt(ns.length)) + 1));
+  if (integer) {
+    const w = Math.ceil((max - min + 1) / k);
+    const bins = [];
+    for (let from = min; from <= max; from += w) {
+      const to = Math.min(max, from + w - 1);
+      bins.push({ from, to, count: ns.filter((n) => n >= from && n <= to).length, label: from === to ? String(from) : `${from}–${to}` });
+    }
+    return bins;
+  }
   const w = (max - min) / k;
   return Array.from({ length: k }, (_, i) => {
     const from = min + i * w, to = i === k - 1 ? max : min + (i + 1) * w;
     const count = ns.filter((n) => n >= from && (i === k - 1 ? n <= to : n < to)).length;
-    return { from, to, count, label: `${fmt(from)} to ${i === k - 1 ? "" : "under "}${fmt(to)}` };
+    return { from, to, count, label: i === k - 1 ? `${fmt(from)} to ${fmt(to)}` : `${fmt(from)} to under ${fmt(to)}` };
   });
 }
