@@ -211,7 +211,9 @@ export function PageView({ id }: { id: string }) {
         {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
         {page.home && space && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
       </p>
-      {draft && <p className="wiki-meta wiki-draft-note">Unpublished changes by {names(draft.authors)} · <Link to={editHref(page)}>Open the draft</Link></p>}
+      {writable && draft && (draft.title.trim() !== page.title.trim() || sectionsToMarkdown(draft.sections) !== sectionsToMarkdown(page.sections)) && (
+        <p className="wiki-meta wiki-draft-note">Unpublished changes · <Link to={editHref(page)}>Open the editor</Link></p>
+      )}
       {template && <p><button className="btn btn-sm" onClick={async () => { if (await requireAccount()) setNewFrom(true); }}>New page from this template</button></p>}
       <Markdown text={stripHints(sectionsToMarkdown(page.sections))} space={space?.key} className="wiki-prose" />
       {children.length > 0 && (
@@ -275,16 +277,16 @@ export function PageEditor({ id }: { id: string }) {
     setBusy(true);
     const p = await attempt("Could not publish", () => s.publish());
     setBusy(false);
-    if (p) { toast("Published", "success"); refreshPages(); await s.leave(); navigate(back); }
+    if (p) { setPage(p); refreshPages(); } // a snapshot: everyone, this editor included, keeps editing
   };
   const discard = async () => {
-    if (!confirm("Discard the draft? Everyone's unpublished changes to this page are lost.")) return;
+    if (!confirm("Discard the unpublished changes? The draft goes back to the published page for everyone editing it.")) return;
     if (await attempt("Could not discard the draft", () => s.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
   };
   const editing = state.editors > 1 ? ` · ${state.editors} editing` : "";
   const status = !state.online ? "Offline — your changes are kept on this device"
     : state.error ? `Not saved: ${state.error}`
-    : state.saving || state.dirty ? `Saving…${editing}` : `Saved${editing}`;
+    : state.saving || state.dirty ? `Saving…${editing}` : state.published ? `Published${editing}` : `Saved${editing}`;
   return (
     <div className="page wiki-edit">
       <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}<Link to={pageHref(page)}>{page.title}</Link> / <span>Edit</span></div>
@@ -297,17 +299,16 @@ export function PageEditor({ id }: { id: string }) {
           <button className="btn btn-primary" onClick={publish} disabled={!state.changed || busy}>{busy ? "Publishing…" : "Publish"}</button>
         </div>
       </div>
-      {state.note && <p className="muted small wiki-edit-note" role="status">{state.note}</p>}
       {state.restore && (
         <p className="muted small wiki-edit-note" role="status">
           Unsaved text from this device ({timeAgo(new Date(state.restore.at).toISOString())}). <button className="link-btn" onClick={() => s.resolveCopy(true)}>Restore it</button> · <button className="link-btn" onClick={() => s.resolveCopy(false)}>Dismiss</button>
         </p>
       )}
-      {state.changed && (
-        <p className="muted small wiki-edit-note">
-          Readers see the published page until someone publishes. <button className="link-btn" onClick={discard}>Discard draft</button>
-        </p>
-      )}
+      <p className="muted small wiki-edit-note">
+        Readers see the published version until someone publishes.{" "}
+        {/* Kept in place (only invisible) when there is nothing to discard, so publishing moves nothing on screen. */}
+        <button className="link-btn" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
+      </p>
       <div className="wiki-tabs" role="tablist" aria-label="Editor view">
         <button role="tab" aria-selected={tab === "write"} className={`tab ${tab === "write" ? "on" : ""}`} onClick={() => setTab("write")}>Write</button>
         <button role="tab" aria-selected={tab === "preview"} className={`tab ${tab === "preview" ? "on" : ""}`} onClick={() => setTab("preview")}>Preview</button>

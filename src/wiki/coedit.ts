@@ -13,7 +13,10 @@
 //    leaderOf), on a pause (IDLE_MS) and at least every MAX_MS while typing goes on, and when it
 //    leaves. The PUT carries If-Match on the base and the session's lineage; success is announced
 //    with a `checkpoint` message (base + hash), so every editor knows what is saved.
-//  - Outside changes (an agent's PATCH or PUT, a publish or discard by someone else) arrive as
+//  - Publish is a snapshot: save, then $publish copies the saved draft into the page. The draft
+//    stays the session's document, so nothing changes for anyone editing; each editor only
+//    follows the published page's text to say "Published" and whether there is anything new.
+//  - Outside changes to the draft (an agent's PATCH or PUT, a discard by someone else) arrive as
 //    change events. The leader reads the draft: a version saved by this lineage is adopted as the
 //    base; anything else is merged 3-way (base -> theirs) into the live doc as one transaction,
 //    and its version becomes the base. A 409 on save does the same, then saves again.
@@ -28,7 +31,7 @@ import { docLive, onDocFrame, onDocReady, onNotice, watchDoc, watchObject } from
 import { presenceSession } from "../live/presenceClient";
 import { getPage } from "./api";
 import { discardDraft, fromText, getDraft, publishDraft, saveDraft, toText } from "./draft";
-import { EXT_PAGE, compositionToPage, draftComposition, draftIdOf, type Page } from "./model";
+import { EXT_PAGE, compositionToPage, draftComposition, draftIdOf, markdownToSections, type Page } from "./model";
 import { checkpointDue, leaderOf, threeWay, type Edit } from "./merge";
 
 const BATCH_MS = 40;
@@ -70,13 +73,13 @@ export interface CoState {
   ready: boolean; online: boolean; saving: boolean; dirty: boolean; editors: number; leader: boolean;
   /** The Y.Doc was replaced (a different lineage): editors bind again. */
   generation: number;
-  /** A quiet note (the page was published meanwhile). */
-  note?: string;
   error?: string;
   /** Unsaved text from this device, newer than the saved draft. */
   restore?: { at: number };
-  /** Whether there is anything to publish. */
+  /** Whether there is anything to publish (the text differs from the published page). */
   changed: boolean;
+  /** Saved, and the published page has exactly this text. */
+  published: boolean;
 }
 
 export class CoSession {
@@ -87,7 +90,7 @@ export class CoSession {
   page!: Page;
   base!: Base;
   baseHash = "";
-  state: CoState = { ready: false, online: false, saving: false, dirty: false, editors: 1, leader: true, generation: 0, changed: false };
+  state: CoState = { ready: false, online: false, saving: false, dirty: false, editors: 1, leader: true, generation: 0, changed: false, published: false };
   /** Request counters (tests and the status line read them). */
   readonly counts = { updates: 0, checkpoints: 0, merges: 0 };
 
@@ -108,7 +111,9 @@ export class CoSession {
   private localAt = 0;
   private sendFailed = false;
   private closed = false;
-  private publishing = false;
+  /** The published page's title and text (normalized hash), to tell whether there is anything to publish. */
+  private publishedHash = "";
+  private normMemo = { key: "", hash: "" };
   private copy?: { text: string; title: string; baseText: string; baseTitle: string; at: number };
   /** When each other editor (awareness client id) was last heard from. */
   private heard = new Map<number, number>();
@@ -140,6 +145,7 @@ export class CoSession {
     this.page = page;
     const from = draft ?? page;
     this.base = { ref: refOf(from), draft, page, title: from.title, text: toText(from) };
+    this.setPage(page);
     this.baseHash = hashText(from.title, this.base.text!);
     this.makeDoc(seedDoc(from.title, this.base.text!, this.lineage));
     this.synced = { title: from.title, text: this.base.text! };
@@ -250,7 +256,7 @@ export class CoSession {
         // The saved draft may have changed while no one was editing: the leader looks before saving.
         this.leaderCheck();
         if (this.state.leader) { const r = this.refresh().catch(() => {}); this.settling = r; r.finally(() => { if (this.settling === r) this.settling = undefined; }); }
-        else this.notePublished().catch(() => {});
+        else this.readPage().catch(() => {});
       } catch { this.sendFailed = true; }
       finally { this.joining = undefined; this.tick(); }
     })();
@@ -342,7 +348,8 @@ export class CoSession {
     if (dirty && !this.dirtySince) this.dirtySince = now;
     if (!dirty) this.dirtySince = 0;
     this.leaderCheck();
-    this.set({ dirty, online: this.joined && docLive() && !this.sendFailed, changed: Boolean(this.base.draft || /-draft\//.test(this.base.ref)) || dirty });
+    const changed = this.normHash() !== this.publishedHash;
+    this.set({ dirty, changed, published: !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
     if (this.state.leader && this.joined && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince }, now)) this.checkpoint().catch(() => {});
     this.writeCopy(dirty, now);
   }
@@ -401,20 +408,20 @@ export class CoSession {
 
   private refreshSoon(ms = 300) {
     clearTimeout(this.refreshTimer);
-    this.refreshTimer = setTimeout(() => { if (this.state.leader || this.publishing) this.refresh().catch(() => {}); else this.notePublished().catch(() => {}); }, ms);
+    this.refreshTimer = setTimeout(() => { if (this.state.leader) this.refresh().catch(() => {}); else this.readPage().catch(() => {}); }, ms);
   }
 
-  /** A non-leader only notes a publish; the leader merges outside changes. */
-  private async notePublished() {
-    const page = await getPage(this.pageId);
-    this.notePage(page);
-  }
-  private notePage(page: Page) {
-    const was = this.page;
+  /** A non-leader only follows the published page (for "Published"); the leader merges outside changes. */
+  private async readPage() { this.setPage(await getPage(this.pageId)); }
+  private setPage(page: Page) {
     this.page = page;
-    if (!this.publishing && Number(page.versionId) > Number(was.versionId) && page.publishedBy && page.publishedBy !== this.me.id) {
-      this.set({ note: "The page was published meanwhile. Your changes continue in a new draft." });
-    }
+    this.publishedHash = hashText(page.title.trim(), toText(page));
+  }
+  /** The doc's title and text as they would read back once saved (Markdown normalized by the section model). */
+  private normHash() {
+    const title = this.title, text = this.text.toString(), key = hashText(title, text);
+    if (this.normMemo.key !== key) this.normMemo = { key, hash: hashText(title.trim() || this.page.title, toText({ sections: markdownToSections(text) } as any)) };
+    return this.normMemo.hash;
   }
 
   /** Read the saved draft (or page); adopt our own lineage's save, merge anyone else's. One at a time. */
@@ -427,7 +434,7 @@ export class CoSession {
   private async readSaved() {
     if (this.closed) return;
     const [draft, page] = await Promise.all([getDraft(this.pageId), getPage(this.pageId)]);
-    this.notePage(page);
+    this.setPage(page);
     const latest = draft ?? page;
     const ref = refOf(latest);
     if (ref === this.base.ref) return;
@@ -450,29 +457,26 @@ export class CoSession {
     this.post("checkpoint", { base: ref, hash: this.baseHash }).catch(() => {});
   }
 
-  /** Save, then publish the draft. Returns the page's new version. */
+  /**
+   * Save, then publish that saved draft: a snapshot. The draft stays the shared working copy, so
+   * this editor and everyone else keep editing as before. Returns the page's new version.
+   */
   async publish(): Promise<Page | undefined> {
-    this.publishing = true;
-    try {
-      for (let tries = 0; tries < 4; tries++) {
-        await this.checkpoint();
-        await this.ensureBase();
-        const draft = this.base.draft;
-        if (!draft) return undefined;
-        try {
-          const p = await publishDraft(this.page, draft);
-          this.page = p;
-          this.base = { ref: refOf(p), page: p, title: p.title, text: toText(p) };
-          this.baseHash = hashText(p.title, this.base.text!);
-          this.post("checkpoint", { base: this.base.ref, hash: this.baseHash }).catch(() => {});
-          this.clearCopy();
-          return p;
-        } catch (e) {
-          if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
-          throw e;
-        }
+    for (let tries = 0; tries < 4; tries++) {
+      await this.checkpoint();
+      await this.ensureBase();
+      const draft = this.base.draft;
+      if (!draft) return undefined;
+      try {
+        const p = await publishDraft(this.page, draft);
+        this.setPage(p);
+        this.tick();
+        return p;
+      } catch (e) {
+        if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
+        throw e;
       }
-    } finally { this.publishing = false; }
+    }
   }
 
   /** Discard the draft (everyone's unpublished changes) and leave; the others' leader merges it. */

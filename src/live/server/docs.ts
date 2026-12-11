@@ -14,7 +14,8 @@
 //    per account or token sized for typing (DOC_BURST, then one per DOC_REFILL_MS), separate from
 //    presence's.
 //  - Contributors: everyone who sent an update to a doc is listed for its next saves (server.ts
-//    adds them to the draft's author[] and the Provenance), until the draft is deleted.
+//    adds them to the draft's author[] and the Provenance), until the page is published from the
+//    draft or the draft is deleted.
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
@@ -285,7 +286,7 @@ export function docService(d: Deps) {
   /** Practitioner ids who sent updates to the doc (for the draft's author[] and Provenance). */
   const contributorsOf = (doc: string) => [...(contributors.get(doc) ?? [])];
   /**
-   * The draft was deleted (published or discarded): its contributors start over, and a session no
+   * The draft was deleted (discarded): its contributors start over, and a session no
    * one is in any more goes (the next editor seeds from the page, not from the old session).
    */
   const forget = (doc: string) => {
@@ -299,6 +300,8 @@ export function docService(d: Deps) {
   (timer as any).unref?.();
   return {
     process, contributorsOf, forget, sweep,
+    /** The page was published from the doc: contributors count again from here. */
+    published: (doc: string) => { contributors.delete(doc); },
     session: (doc: string) => { const s = sessions.get(doc); return s && { lineage: s.lineage, base: s.base, editors: s.editors.size, text: s.ydoc.getText("markdown").toString() }; },
     count: () => sessions.size, stop: () => clearInterval(timer),
   };
