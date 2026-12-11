@@ -461,9 +461,19 @@ console.log("# Wiki pages");
   const pub = r.json;
   assert("…the page's next version has the draft's content, status amended", pub.id === pg.id && pub.meta.versionId === "2" && pub.title === "Edited title (patched)" && pub.status === "amended" && pub.section[0].extension[0].valueMarkdown === "Intro by B and A");
   assert("…authors: creator and contributors and publisher; attester: the publisher", pub.author.map((x: any) => x.reference).join() === [A, B, C].map((x) => `Practitioner/${x}`).join() && pub.attester[0].party.reference === `Practitioner/${C}`, JSON.stringify(pub.author));
-  expect("…the draft is gone", (await req(null, "GET", `Composition/${draftId}`)).status, 410);
+  const kept = (await req(null, "GET", `Composition/${draftId}`)).json;
+  assert("…the draft stays, untouched (it is the shared working copy; publishing is a snapshot)", kept?.meta?.versionId === dr.meta.versionId, `${kept?.meta?.versionId} vs ${dr.meta.versionId}`);
   const pp = (await provFor(`Composition/${pg.id}`)).find((p: any) => p.target[0].reference.endsWith("/_history/2"));
   assert("…one Provenance names the publisher and each contributor", pp && pp.agent.map((x: any) => x.who.reference).join() === [C, B, A].map((x) => `Practitioner/${x}`).join(), JSON.stringify(pp?.agent?.map((x: any) => x.who.reference)));
+  await new Promise((res) => setTimeout(res, 1100)); // Provenance.recorded is to the millisecond; keep the next save clearly after the publish
+  r = await req(B, "PATCH", `Composition/${draftId}`, [{ op: "replace", path: "/title", value: "Edited again by B" }], { "content-type": "application/json-patch+json", "if-match": `W/"${dr.meta.versionId}"` });
+  expect("keep editing the same draft after publishing", r.status, 200, r.json);
+  r = await req(A, "POST", `Composition/${pg.id}/$publish`, undefined, { "if-match": `W/"${r.json.meta.versionId}"` });
+  expect("publish again", r.status, 200, r.json);
+  const pp2 = (await provFor(`Composition/${pg.id}`)).find((p: any) => p.target[0].reference.endsWith("/_history/3"));
+  assert("…its Provenance credits only who wrote the draft since the last publish (A publishing, B editing)", pp2 && pp2.agent.map((x: any) => x.who.reference).join() === [A, B].map((x) => `Practitioner/${x}`).join(), JSON.stringify(pp2?.agent?.map((x: any) => x.who.reference)));
+  const pub2 = r.json;
+  expect("delete the draft (discard)", (await req(A, "DELETE", `Composition/${draftId}`)).status, 200);
   expect("publish with no draft", (await req(A, "POST", `Composition/${pg.id}/$publish`)).status, 409);
   expect("publish something that is not a page", (await req(A, "POST", `Composition/no-such-page/$publish`)).status, 404);
 
@@ -477,7 +487,7 @@ console.log("# Wiki pages");
   r = await req(B, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${child.id}` }], payload: [{ contentString: "a comment on a page" }] });
   expect("comment on a page", r.status, 201, r.json);
   expect("delete the child page with its comment", (await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Communication/${r.json.id}` } }, { request: { method: "DELETE", url: `Composition/${child.id}` } }]))).status, 200);
-  r = await req(B, "PUT", `Composition/${draftId}`, draftComposition(pub, { title: "x", sections: [] }));
+  r = await req(B, "PUT", `Composition/${draftId}`, draftComposition(pub2, { title: "x", sections: [] }));
   expect("…a new draft", r.status, 201, r.json);
   expect("delete the page with its draft (any account)", (await req(B, "POST", "", tx([{ request: { method: "DELETE", url: `Composition/${draftId}` } }, { request: { method: "DELETE", url: `Composition/${pg.id}` } }]))).status, 200);
   assert("…and their Provenance", (await provFor(`Composition/${pg.id}`)).length === 0);
@@ -496,7 +506,8 @@ console.log("# Wiki pages");
     const roleOptions = (q: any) => q.item.find((i: any) => i.linkId === "roles").answerOption.map((o: any) => o.valueCoding.display);
     assert("…the sign-up form offers the new role", roleOptions(q).includes("Proxy test role"), roleOptions(q).join(" | "));
     const now = (await req(null, "GET", `Composition/${home.id}`)).json;
-    expect("draft it back", (await req(A, "PUT", `Composition/${dId}`, draftComposition(now, { title: hp.title, sections: hp.sections }))).status, 201);
+    const kept = (await req(null, "GET", `Composition/${dId}`)).json;
+    expect("draft it back (the same draft: publishing kept it)", (await req(A, "PUT", `Composition/${dId}`, draftComposition(now, { title: hp.title, sections: hp.sections }, kept), { "if-match": `W/"${kept.meta.versionId}"` })).status, 200);
     expect("publish it", (await req(A, "POST", `Composition/${home.id}/$publish`)).status, 200);
     q = (await req(null, "GET", `Questionnaire?url=${encodeURIComponent(participationUrl(SIA))}`, undefined, { "cache-control": "no-cache" })).json.entry[0].resource;
     assert("…and no longer once it is removed", !roleOptions(q).includes("Proxy test role"));
@@ -675,7 +686,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     expect("save the draft again without If-Match", (await req(null, "PUT", `Composition/${draftIdOf(sp.id)}`, r.json, bearer(tSpace.token))).status, 428);
     expect("publish it", (await req(null, "POST", `Composition/${sp.id}/$publish`, undefined, bearer(tSpace.token))).status, 200);
     expect("an issue token can't write pages", (await req(null, "POST", "Composition", page, bearer(tIssue.token))).status, 403);
-    expect("delete the page", (await req(null, "DELETE", `Composition/${sp.id}`, undefined, bearer(tSpace.token))).status, 200);
+    expect("delete the page with its draft", (await req(null, "POST", "", tx([{ request: { method: "DELETE", url: `Composition/${draftIdOf(sp.id)}` } }, { request: { method: "DELETE", url: `Composition/${sp.id}` } }]), bearer(tSpace.token))).status, 200);
   }
   expect("a saved filter is outside any space", (await req(null, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "x" }, extension: [{ url: EXT.query, valueString: "x" }] }, bearer(tSpace.token))).status, 403);
 

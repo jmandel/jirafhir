@@ -76,7 +76,7 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 - **Restore** (`PUT Type/id` with `X-Stoke-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
 
 **Wiki pages** (`Composition`, rules in `server.ts`, checks in `scripts/test-proxy.ts` "Wiki pages")
-- Any account may create a page or template in an existing space and write a page's draft (`Composition/<page id>-draft`, `draft-of` → the page, same space, type and category). A published page is changed only by `POST Composition/<id>/$publish`, which the proxy builds itself from the draft; a client PUT or PATCH of a published page is refused, so the published version always came through a draft and a named publisher.
+- Any account may create a page or template in an existing space and write a page's draft (`Composition/<page id>-draft`, `draft-of` → the page, same space, type and category). A published page is changed only by `POST Composition/<id>/$publish` (If-Match: the draft's version), which the proxy builds itself from the draft (the draft is kept); its Provenance credits the publisher and everyone in the draft's Provenance since the page's previous version; a client PUT or PATCH of a published page is refused, so the published version always came through a draft and a named publisher.
 - `subject` (the space), `type`, `category` and `draft-of` never change; the home-page category can't be set through `/fhir`.
 - `author`, `attester`, `date` and the narrative are stamped; a body naming anyone who did not write the page or draft as author or attester is refused.
 - `parent-page` must be a page of the same space, without cycles; a page with child pages can't be deleted.
