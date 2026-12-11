@@ -45,7 +45,7 @@ export function kickoffTime(time?: string) {
 // ---------- writing ----------
 const has = (s?: string) => Boolean(s && s.trim());
 /** Not a placeholder left on the Confluence page ("TBD", "N/A", "-"). */
-const real = (s?: string) => has(s) && !/^\s*(?:tbd|tba|n\/?a|none|-+|—|\?+)\s*\.?\s*$/i.test(s!);
+const real = (s?: string) => has(s) && !/^\s*(?:tbd|tba|n\/?a|none|-+|—|\?+)\s*\.?\s*$/i.test(s!) && !isTemplateText(s);
 const esc = (s: string) => s.replace(/([\[\]])/g, "\\$1");
 const link = (label: string, url: string, title?: string) => `[${esc(label)}](${url.replace(/ /g, "%20")}${title && title !== label ? ` "${title.replace(/"/g, "'")}"` : ""})`;
 const bullets = (xs: string[]) => xs.filter(has).map((x) => `- ${x.trim().replace(/\n/g, "\n  ")}`).join("\n");
@@ -69,12 +69,12 @@ const TEMPLATE_TEXT: RegExp[] = [
   /^\s*Scenario Step \d+ Name:?\s*$/i,
   /^\s*(?:Action|Precondition|Success Criteria|Bonus point):?\s*$/i,
 ];
-const isTemplateText = (s?: string) => Boolean(s && TEMPLATE_TEXT.some((re) => re.test(s)));
+function isTemplateText(s?: string) { return Boolean(s && TEMPLATE_TEXT.some((re) => re.test(s))); }
 const hint = (s: string) => `<!-- ${s.replace(/--/g, "—").trim()} -->`;
 
 function stepText(st: Track["scenarios"][number]["steps"][number]) {
   // A field of several paragraphs or a list starts on the line after its label.
-  const f = (name: string, v?: string) => (has(v) ? `**${name}:**${/\n/.test(v!.trim()) ? "\n\n" : " "}${v!.trim()}` : "");
+  const f = (name: string, v?: string) => (real(v) ? `**${name}:**${/\n/.test(v!.trim()) ? "\n\n" : " "}${v!.trim()}` : "");
   return [f("Action", st.action), f("Precondition", st.precondition), f("Success criteria", st.successCriteria), f("Bonus", st.bonus), f("Test scripts", st.testScripts)].filter(Boolean);
 }
 
@@ -84,7 +84,6 @@ export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): 
   // Spec and Zulip links labelled by what they are; the track's own Confluence page goes last, after the kickoff.
   const labelled = labelLinks([...t.specifications, ...t.zulip, ...(opts.confluenceUrl ? [{ url: opts.confluenceUrl, fixed: "Confluence page" }] : [])]);
   const own = opts.confluenceUrl && labelled.at(-1)?.url === fullUrl(opts.confluenceUrl) ? labelled.splice(-1) : [];
-  const shown = new Set([...labelled.map((x) => x.url), ...(k.link ? [fullUrl(k.link)] : [])]);
   const links = [
     ...labelled.map((x) => link(x.label, x.url, x.title)),
     ...(k.date ? [`Kickoff ${dayText(k.date)}${kickoffTime(k.time) ? `, ${kickoffTime(k.time)}` : ""}${k.link ? ` (${link("Join", k.link)})` : ""}`] : []),
@@ -124,7 +123,6 @@ export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): 
     ...field("Specifications without a link", refList(t.specifications.filter((x) => !x.url))),
     ...field("Zulip", refList(t.zulip.filter((x) => !x.url))),
     ...t.otherSections.flatMap((o) => field(o.heading || "Other", o.text)),
-    ...field("Other links", refList(t.links.filter((x) => !shown.has(fullUrl(x.url ?? ""))))),
   ];
   return [
     ...(has(t.shortDescription) ? [{ code: "summary", markdown: t.shortDescription!.trim() }] : []),
