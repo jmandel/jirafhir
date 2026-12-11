@@ -111,3 +111,14 @@ Decided Dec 11 (Josh): the site is for Connectathon only. The SIG, IGP and SUSHI
 | Deleted: `import.ts`, `enrich.ts`, `fetch-sources.sh`, `seed-forms.ts`, `migrate-spaces.ts`, `migrate-links.ts`, `migrate-resolution.ts`, `backfill-mentions.ts`, `data/sig-*.json`; SearchParameters now published by `conformance.ts` | done |
 | Examples, fixtures and docs use Connectathon data (query examples, /llms.txt, FHIR page examples, form samples, test-proxy, README) | done |
 | Production: deploy; `bun scripts/narrow-to-connectathon.ts http://localhost:8080/fhir --dry-run`, then with `--archive ~/backups/narrow-<date>`; optional `conformance.ts`; re-run the import over the tunnel (expect 1 QuestionnaireResponse updated: the jmandel-bot example sign-up) | open |
+
+# UX pass (Dec 2026)
+
+Josh: "make sure the whole UX looks good" (wide-window dead space, account chooser far top right).
+
+| Item | Status |
+|---|---|
+| Width system (`src/styles.css` `--frame` 1320, `--w-prose` 680, `--w-list` 920): top bar, sidebar and content share one frame centred on wide screens; `.page.w-prose` (event, track Overview and Participants), `.page.w-list` (Home, Inbox, forms, pages, tokens, How it works); boards, tables, issue/form/response pages and the FHIR page use the whole frame. Header rows, tabs and actions sit inside the page, so they end where the content ends. Footer trimmed, at the bottom of short pages | done |
+| Less is more: Home spaces as rows (no tile, counts, tagline); forms list only (gallery deleted); form requests sections only when non-empty; no FHIR bookkeeping text in dialogs; response and form Details without repeats | done |
+| Participants: "Testing as" select counting people, "3 people"; track overview: open decisions on the sign-up line; summary that repeats the title hidden | done |
+| Checked at 2560, 1920, 1440, 1280, 412 and 320 px with 130 % text | done |
