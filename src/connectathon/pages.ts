@@ -65,7 +65,8 @@ const isTemplateText = (s?: string) => Boolean(s && TEMPLATE_TEXT.some((re) => r
 const hint = (s: string) => `<!-- ${s.replace(/--/g, "—").trim()} -->`;
 
 function stepText(st: Track["scenarios"][number]["steps"][number]) {
-  const f = (name: string, v?: string) => (has(v) ? `**${name}:** ${v!.trim()}` : "");
+  // A field of several paragraphs or a list starts on the line after its label.
+  const f = (name: string, v?: string) => (has(v) ? `**${name}:**${/\n/.test(v!.trim()) ? "\n\n" : " "}${v!.trim()}` : "");
   return [f("Action", st.action), f("Precondition", st.precondition), f("Success criteria", st.successCriteria), f("Bonus", st.bonus), f("Test scripts", st.testScripts)].filter(Boolean);
 }
 

@@ -14,6 +14,7 @@ import { participationQuestionnaire, PP } from "./questionnaires";
 import { eventSections, keyDatesOf, kickoffOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
 import { eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource } from "./source";
 import { labelLinks, linkLabel, normalizeUrl } from "./linkLabels";
+import { textToMarkdown } from "./text";
 
 // ---------- data ----------
 function findData(): string | undefined {
@@ -177,6 +178,49 @@ describe("link labels", () => {
     expect(ls[0].title).toBe("CRD");
     expect(labelLinks([{ url: "https://x.org/a" }, { url: "https://x.org/a/b?q=1" }]).map((l) => l.label)).toEqual(["x.org: a", "x.org: b"]);
     expect(labelLinks([{ url: "https://x.org/" }, { url: "https://x.org/?q=1" }]).map((l) => l.label)).toEqual(["x.org", "x.org 2"]);
+  });
+});
+
+// ---------- field text to Markdown ----------
+describe("textToMarkdown", () => {
+  test("the PCT description: a lead-in and its items become a list", () => {
+    const pct = [
+      "This is to test and demonstrate implementation of the published Da Vinci PCT STU 2 including GFE Packets, AEOB Packets, and Multi-provider GFE Coordination. More specifically:",
+      "Test the profiles specified in the IG",
+      "Test workflow for GFE Coordination ",
+      "Test the request/response of the Advanced Explanation of Benefits (AEOB) API which includes the Good Faith Estimates (GFE)",
+      "Test Subscriptions capabilities for Task and Packet notifications",
+      "Advance testing with additional partners from pilot milestones 1 and 2",
+      "Through testing, validate PCT-defined GFE data can effectively be shared to enable accurate AEOB creation",
+      "Test Error Handling and non-happy path GFE submission",
+    ].join("\n");
+    expect(textToMarkdown(pct)).toBe([
+      "This is to test and demonstrate implementation of the published Da Vinci PCT STU 2 including GFE Packets, AEOB Packets, and Multi-provider GFE Coordination. More specifically:",
+      "",
+      "- Test the profiles specified in the IG",
+      "- Test workflow for GFE Coordination",
+      "- Test the request/response of the Advanced Explanation of Benefits (AEOB) API which includes the Good Faith Estimates (GFE)",
+      "- Test Subscriptions capabilities for Task and Packet notifications",
+      "- Advance testing with additional partners from pilot milestones 1 and 2",
+      "- Through testing, validate PCT-defined GFE data can effectively be shared to enable accurate AEOB creation",
+      "- Test Error Handling and non-happy path GFE submission",
+    ].join("\n"));
+  });
+  test("paragraphs stay paragraphs; a line broken mid-sentence is joined", () => {
+    expect(textToMarkdown("First paragraph ends here.\nSecond paragraph is\nwrapped in the middle.")).toBe("First paragraph ends here.\n\nSecond paragraph is wrapped in the middle.");
+  });
+  test("a title and its sentences; three unfinished short lines; the last item may end with a stop", () => {
+    expect(textToMarkdown("Advance End-to-End Testing\nExpand testing beyond conformance.\nExplore the prototype.")).toBe("Advance End-to-End Testing\n\n- Expand testing beyond conformance.\n- Explore the prototype.");
+    expect(textToMarkdown("Intro sentence.\nCanon\nEpic\nOptum")).toBe("Intro sentence.\n\n- Canon\n- Epic\n- Optum");
+    expect(textToMarkdown("Use cases:\nScreening,\nReferral\nClosure.")).toBe("Use cases:\n\n- Screening,\n- Referral\n- Closure.");
+  });
+  test("markers kept: numbered stay numbered, bullets under a numbered item nest, • and a) become bullets", () => {
+    expect(textToMarkdown("1. Create with:\n- Task.code: x\n- Task.status: ready\n2. Submit")).toBe("1. Create with:\n   - Task.code: x\n   - Task.status: ready\n2. Submit");
+    expect(textToMarkdown("• one\na) two")).toBe("- one\n- two");
+  });
+  test("a nested list run onto its lead-in is split; <Placeholders> are escaped, links are not", () => {
+    expect(textToMarkdown("Areas of interest include:SMART on FHIR\nAuthentication between payers\nAuthentication within workflows")).toBe("Areas of interest include:\n\n- SMART on FHIR\n- Authentication between payers\n- Authentication within workflows");
+    expect(textToMarkdown("<Patient> sends to <https://x.org/a> and <a@b.org>")).toBe("\\<Patient> sends to <https://x.org/a> and <a@b.org>");
   });
 });
 

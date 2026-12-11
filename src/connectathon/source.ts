@@ -8,10 +8,15 @@
 
 import type { EventPage, KeyDate, KeyDateKind, Lead, Scenario, Track } from "./model";
 import { slug } from "../forms/model";
+import { textToMarkdown } from "./text";
 
 const s = (v: any): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const URL_RE = /https?:\/\/[^\s)]+/i;
 const firstUrl = (v?: string) => v?.match(URL_RE)?.[0];
+/** A free-text field as Markdown (lists recovered, text.ts). */
+const md = (v: any) => { const t = s(v); return t && (textToMarkdown(t) || undefined); };
+/** A scenario step field, without the template's label repeated as its first line ("Action:", "Success Criteria"). */
+const stepMd = (v: any) => md(s(v)?.replace(/^(?:Actions?|Precondition(?:\(s\)|s)?|Success Criteria|Bonus points?|Steps|Test scripts?):?[ \t]*(?:\n|$)/i, ""));
 
 /**
  * What the extraction dropped but the reviewer's notes quote, restored as written on the page: OHIA's
@@ -50,9 +55,9 @@ export function trackFromSource(x: any, templates?: any): Track {
   const platform = s(k.platform);
   const t: Track = {
     title: s(x.title) ?? "",
-    shortDescription: s(x.shortDescription), longDescription: s(x.longDescription), type: s(x.type),
+    shortDescription: md(x.shortDescription), longDescription: md(x.longDescription), type: s(x.type),
     ...(report && /^https?:\/\//.test(report) ? { trackReport: report } : { trackReportText: report }),
-    workGroup: s(x.associatedWorkGroup), relatedTracks: s(x.relatedTracks), callForParticipants: s(x.callForParticipants), prerequisites: s(x.prerequisites),
+    workGroup: md(x.associatedWorkGroup), relatedTracks: md(x.relatedTracks), callForParticipants: md(x.callForParticipants), prerequisites: md(x.prerequisites),
     leads: (x.trackLeads || []).map((l: any): Lead => ({ name: s(l.name) ?? "", email: s(l.email), org: s(l.org), note: s(l.note) })),
     leadEmails: s(x.trackLeadEmailsRaw),
     specifications: (x.specifications || []).map((v: any) => ({ label: s(v.label), url: s(v.url) ?? linkFor(x.links, v.label) })),
@@ -63,16 +68,16 @@ export function trackFromSource(x: any, templates?: any): Track {
       platform: platform === "other" ? "Other" : platform,
       link: s(k.joinLink), meetingId: s(k.meetingId), passcode: s(k.passcode),
       recording: recUrl, recordingText: rec && rec !== recUrl ? rec : undefined,
-      slides: s(k.agendaOrSlides) ?? s(k.slidesLinkAsPosted), asWritten: s(k.raw),
+      slides: s(k.agendaOrSlides) ?? s(k.slidesLinkAsPosted), asWritten: md(k.raw),
     },
-    roles: (x.systemRoles || []).map((r: any) => ({ name: s(r.name) ?? "", description: s(r.description) })),
+    roles: (x.systemRoles || []).map((r: any) => ({ name: s(r.name) ?? "", description: md(r.description) })),
     scenarios: (x.scenarios || []).map((v: any): Scenario => ({
-      name: s(v.name) ?? "", description: s(v.description), roles: [],
-      steps: (v.steps || []).map((st: any) => ({ action: s(st.action), precondition: s(st.precondition), successCriteria: s(st.successCriteria), bonus: s(st.bonusPoint), testScripts: s(st.testScripts) }))
+      name: s(v.name) ?? "", description: md(v.description), roles: [],
+      steps: (v.steps || []).map((st: any) => ({ action: stepMd(st.action), precondition: stepMd(st.precondition), successCriteria: stepMd(st.successCriteria), bonus: stepMd(st.bonusPoint), testScripts: stepMd(st.testScripts) }))
         .filter((st: any) => Object.values(st).some(Boolean)), // a step with nothing in it is not stored by the form
     })),
-    testScripts: s(x.testScripts), testingTools: (x.testingTools || []).map(s).filter(Boolean), security: s(x.securityConsiderations),
-    otherSections: Object.entries(x.otherSections || {}).map(([heading, text]) => ({ heading, text: s(text) })),
+    testScripts: md(x.testScripts), testingTools: (x.testingTools || []).map(s).filter(Boolean), security: md(x.securityConsiderations),
+    otherSections: Object.entries(x.otherSections || {}).map(([heading, text]) => ({ heading, text: md(text) })),
     links: (x.links || []).map((l: any) => ({ label: s(l.label), url: s(l.url) })),
   };
   RESTORE[x.confluencePageId]?.(t, templates);
@@ -123,12 +128,12 @@ export function eventFromSource(e: any): EventPage {
   const leadDates: KeyDate[] = (e.trackLeadKeyDates || []).map((d: any): KeyDate => ({
     kind: keyDateKind(d.event), label: d.event, audience: "track-leads",
     start: d.date ?? d.dateRange?.[0], end: d.dateRange?.[1], asWritten: s(d.asWritten), link: s(d.joinUrl),
-    agenda: d.agenda || [], notes: s(d.instructions), resources: res(d.resources),
+    agenda: d.agenda || [], notes: md(d.instructions), resources: res(d.resources),
   }));
   const partDates: KeyDate[] = (e.participantTimeline || []).map((d: any): KeyDate => ({
     kind: keyDateKind(d.event), label: d.event, audience: "participants",
     start: d.date ?? d.dateRange?.[0], end: d.dateRange?.[1], asWritten: [d.time, d.joinLabel].filter(Boolean).join(" · ") || undefined,
-    link: s(d.joinUrl), agenda: [], notes: s(d.note), resources: res(d.resources),
+    link: s(d.joinUrl), agenda: [], notes: md(d.note), resources: res(d.resources),
   }));
   // The participants' copy of the kickoff window and event dates repeats the leads' rows; keep their own wording as "other".
   for (const d of partDates) if (d.kind === "kickoff-window" || d.kind === "event") d.kind = "other";
@@ -137,7 +142,7 @@ export function eventFromSource(e: any): EventPage {
     name: e.name, shortName: s(e.shortName), number: m ? Number(m[1]) : undefined, status: "confirmed" as const,
     start: e.dates?.start, end: e.dates?.end, datesAsWritten: s(e.dates?.asWritten), format: s(e.format), url: s(e.url),
     administrator: { name: s(e.administrator?.name), role: s(e.administrator?.role), emails: e.administrator?.emails || [] },
-    expectation: s(e.expectation),
+    expectation: md(e.expectation),
     registration: { url: s(e.registration?.url), earlyBird: s(e.registration?.earlyBirdCutoff), earlyBirdAsWritten: s(e.registration?.earlyBirdAsWritten), fees: s(e.registration?.fees) },
     keyDates: [...leadDates, ...partDates].sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "")),
     links: (e.links || []).map((l: any) => ({ label: l.label, url: s(l.url), note: s(l.note) })),
