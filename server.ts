@@ -404,7 +404,7 @@ const RULES: Record<string, Rule> = {
     const name = `Composition/${w.id ?? "(new)"}`;
     if (cur && !isPageResource(cur)) throw new Denied(403, `${name} is not a wiki page; only pages, templates and their drafts can be written`);
     if (w.method === "DELETE") {
-      if (isDraft(cur)) return;
+      if (!cur || isDraft(cur)) return; // nothing there (HAPI answers as for any delete), or a draft
       // A page with child pages can't go (unless they go in the same transaction).
       const siblings = ((await read(`Composition?subject=${encodeURIComponent(cur.subject?.reference ?? "")}&_elements=id,extension&_count=1000`))?.entry || []).map((e: any) => e.resource);
       const kids = siblings.filter((c: any) => !isDraft(c) && c.extension?.some((e: any) => e.url === EXT_PAGE.parent && e.valueReference?.reference === `Composition/${w.id}`)

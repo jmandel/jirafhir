@@ -34,6 +34,9 @@ import { checkpointDue, leaderOf, threeWay, type Edit } from "./merge";
 const BATCH_MS = 40;
 const TICK_MS = 250;
 const JOIN_WAIT_MS = 4_000;
+/** Each editor re-sends its awareness this often; one not heard from for ALIVE_MS is gone. */
+const RENEW_MS = 5_000;
+const ALIVE_MS = 12_000;
 const LOCAL_KEY = (doc: string) => `jirafhir.unsaved.${doc}`;
 /** Cursor colours: muted, and always shown with the person's name. */
 const COLORS = ["#2f6fb3", "#2e8a5b", "#8a5cc4", "#b85c2e", "#9a7a1c", "#2b8a96", "#b04a7a"];
@@ -107,6 +110,10 @@ export class CoSession {
   private closed = false;
   private publishing = false;
   private copy?: { text: string; title: string; baseText: string; baseTitle: string; at: number };
+  /** When each other editor (awareness client id) was last heard from. */
+  private heard = new Map<number, number>();
+  private renewedAt = 0;
+  private settling?: Promise<void>;
   private discarded = false;
   private joinedOnce!: () => void;
   private whenJoined = new Promise<void>((r) => { this.joinedOnce = r; });
@@ -170,8 +177,10 @@ export class CoSession {
       if (origin !== "remote") { this.pending.push(u); this.counts.updates++; this.scheduleFlush(); }
       else if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
     });
+    this.heard.clear();
     this.awareness.on("update", ({ added, updated, removed }: any, origin: any) => {
       if (origin === "local" && [...added, ...updated, ...removed].includes(this.ydoc.clientID)) this.sendAwareness();
+      if (origin === "remote") { for (const id of [...added, ...updated]) this.heard.set(id, Date.now()); for (const id of removed) this.heard.delete(id); }
       this.leaderCheck();
     });
     this.set({ generation: this.state.generation + 1 });
@@ -223,7 +232,14 @@ export class CoSession {
           this.pending.splice(0, sent); // they were in the state just sent
         } else this.rebase(lineage, update);
         if (base && base !== this.base.ref) { this.base = { ref: base }; this.baseHash = hash ?? ""; }
-        for (const a of all("awareness")) applyAwarenessUpdate(this.awareness, fromBase64(a.valueBase64Binary), "remote");
+        // Others' cursors, aged as the server last heard from them (so a closed tab soon drops out).
+        for (const a of all("awareness")) {
+          const part = (n: string) => (a.part || []).find((x: any) => x.name === n);
+          const bytes = fromBase64(part("update")?.valueBase64Binary ?? "");
+          const before = new Set(this.awareness.getStates().keys());
+          applyAwarenessUpdate(this.awareness, bytes, "remote");
+          for (const id of this.awareness.getStates().keys()) if (!before.has(id)) this.heard.set(id, Date.now() - (part("age")?.valueInteger ?? 0));
+        }
         this.joined = true; this.sendFailed = false;
         this.joinedOnce();
         this.set({ error: undefined });
@@ -231,7 +247,10 @@ export class CoSession {
         for (const m of this.stash.splice(0)) if (m.lineage === this.lineage) this.apply(m);
         if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
         this.scheduleFlush();
-        this.refreshSoon(0); // the saved draft may have changed while no one was editing
+        // The saved draft may have changed while no one was editing: the leader looks before saving.
+        this.leaderCheck();
+        if (this.state.leader) { const r = this.refresh().catch(() => {}); this.settling = r; r.finally(() => { if (this.settling === r) this.settling = undefined; }); }
+        else this.notePublished().catch(() => {});
       } catch { this.sendFailed = true; }
       finally { this.joining = undefined; this.tick(); }
     })();
@@ -313,12 +332,16 @@ export class CoSession {
   private tick() {
     if (this.closed || !this.ydoc) return;
     const now = Date.now();
+    // Renew this editor's awareness, and drop editors not heard from (a closed or crashed tab).
+    if (this.joined && now - this.renewedAt >= RENEW_MS) { this.renewedAt = now; this.awareness.setLocalState(this.awareness.getLocalState()); }
+    const gone = [...this.awareness.getStates().keys()].filter((id) => id !== this.ydoc.clientID && now - (this.heard.get(id) ?? 0) > ALIVE_MS);
+    if (gone.length) removeAwarenessStates(this.awareness, gone, "gone");
     const dirty = this.isDirty();
     if (dirty && !this.dirtySince) this.dirtySince = now;
     if (!dirty) this.dirtySince = 0;
     this.leaderCheck();
     this.set({ dirty, online: this.joined && docLive() && !this.sendFailed, changed: Boolean(this.base.draft || /-draft\//.test(this.base.ref)) || dirty });
-    if (this.state.leader && this.joined && !this.discarded && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince }, now)) this.checkpoint().catch(() => {});
+    if (this.state.leader && this.joined && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince }, now)) this.checkpoint().catch(() => {});
     this.writeCopy(dirty, now);
   }
 

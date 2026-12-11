@@ -30,7 +30,8 @@ export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
 export const EDITOR_TTL_MS = 45_000;
 export const SESSION_IDLE_MS = 90_000;
-const REPLAY_AWARENESS_MS = 20_000;
+/** Replay cursors only of editors heard from this recently (a tab renews every RENEW_MS, src/wiki/coedit.ts). */
+const REPLAY_AWARENESS_MS = 12_000;
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 
 export interface DocPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
@@ -247,7 +248,9 @@ export function docService(d: Deps) {
         { name: "update", valueBase64Binary: toBase64(sv ? Y.encodeStateAsUpdate(s.ydoc, sv) : Y.encodeStateAsUpdate(s.ydoc)) },
         { name: "state", valueBase64Binary: toBase64(Y.encodeStateVector(s.ydoc)) },
         // Others' cursors, from editors heard from lately (a tab renews its awareness every 15 s).
-        ...[...s.editors].filter(([k, e]) => k !== m.session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS).map(([, e]) => ({ name: "awareness", valueBase64Binary: toBase64(e.awareness!) })),
+        ...[...s.editors].filter(([k, e]) => k !== m.session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS).map(([, e]) => ({
+          name: "awareness", part: [{ name: "update", valueBase64Binary: toBase64(e.awareness!) }, { name: "age", valueInteger: t - e.seen }],
+        })),
       );
     } else {
       if (!s) throw new DocError(409, `No one is editing ${m.doc} on this server now (it may have restarted): join first`, "conflict");
@@ -283,8 +286,16 @@ export function docService(d: Deps) {
 
   /** Practitioner ids who sent updates to the doc (for the draft's author[] and Provenance). */
   const contributorsOf = (doc: string) => [...(contributors.get(doc) ?? [])];
-  /** The draft was deleted (published or discarded): its contributors start over. */
-  const forget = (doc: string) => { contributors.delete(doc); };
+  /**
+   * The draft was deleted (published or discarded): its contributors start over, and a session no
+   * one is in any more goes (the next editor seeds from the page, not from the old session).
+   */
+  const forget = (doc: string) => {
+    contributors.delete(doc);
+    sweep();
+    const s = sessions.get(doc);
+    if (s && !s.editors.size) { s.ydoc.destroy(); sessions.delete(doc); }
+  };
 
   const timer = setInterval(sweep, 5_000);
   (timer as any).unref?.();
