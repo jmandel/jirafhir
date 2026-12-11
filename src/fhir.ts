@@ -1,0 +1,65 @@
+// Thin FHIR REST client. Every request is recorded so the UI can show
+// exactly which FHIR interactions back each screen.
+
+export const FHIR_BASE = "/fhir";
+
+let actingAs = "";
+/** Without GitHub sign-in the server attributes writes to the user picked in the UI. */
+export const setActingAs = (id: string) => { actingAs = id; };
+
+export interface LogEntry { id: number; method: string; url: string; status?: number; ms?: number; at: number; summary?: string; body?: any; response?: any }
+
+let seq = 0;
+const log: LogEntry[] = [];
+const listeners = new Set<() => void>();
+export const fhirLog = {
+  entries: () => log,
+  subscribe(fn: () => void) { listeners.add(fn); return () => listeners.delete(fn); },
+};
+const emit = () => listeners.forEach((f) => f());
+
+export class FhirError extends Error {
+  constructor(public status: number, public outcome: any) {
+    super(outcome?.issue?.map((i: any) => i.diagnostics).join("; ") || `HTTP ${status}`);
+  }
+}
+
+export async function fhir<T = any>(method: string, path: string, body?: any, headers: Record<string, string> = {}, quiet = false): Promise<T> {
+  const entry: LogEntry = { id: ++seq, method, url: path, at: Date.now(), body };
+  if (!quiet) { log.unshift(entry); if (log.length > 200) log.pop(); emit(); }
+  const t0 = performance.now();
+  const r = await fetch(`${FHIR_BASE}/${path}`, {
+    method,
+    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...(actingAs && method !== "GET" ? { "x-jirafhir-acting-as": actingAs } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await r.text();
+  const json = text ? JSON.parse(text) : null;
+  entry.status = r.status;
+  entry.ms = Math.round(performance.now() - t0);
+  entry.response = json;
+  if (json?.resourceType === "Bundle") entry.summary = `Bundle · ${json.total ?? json.entry?.length ?? 0} ${json.total != null ? "total" : "entries"}`;
+  else if (json?.resourceType) entry.summary = `${json.resourceType}/${json.id ?? ""}${json.meta?.versionId ? ` v${json.meta.versionId}` : ""}`;
+  if (!quiet) emit();
+  if (!r.ok) throw new FhirError(r.status, json);
+  return json as T;
+}
+
+/** Search and follow `next` links until the full result set is in hand. */
+export async function searchAll(path: string, quiet = false): Promise<any[]> {
+  const out: any[] = [];
+  let b = await fhir("GET", path, undefined, {}, quiet);
+  for (;;) {
+    for (const e of b.entry || []) if (e.search?.mode !== "include") out.push(e.resource);
+    const next = b.link?.find((l: any) => l.relation === "next")?.url;
+    if (!next) break;
+    b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""), undefined, {}, quiet);
+  }
+  return out;
+}
+
+/** Update with optimistic locking on the version we last saw. */
+export function update(resource: any) {
+  const v = resource.meta?.versionId;
+  return fhir("PUT", `${resource.resourceType}/${resource.id}`, resource, v ? { "if-match": `W/"${v}"` } : {});
+}

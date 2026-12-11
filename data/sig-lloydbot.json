@@ -1,0 +1,152 @@
+[
+  {
+    "index": 1,
+    "summary": "Worked examples conform to the spec",
+    "comments": [
+      "The epic sets the bar at \"at least one complete, verifiable example per signature method\", but none of the child issues asks for an XML DSig example, and the page has none at all: both examples in 6.1.2.3 are JWS over `canonicalization/json`. 6.1.2.2.7 and the `xml` / `json-xml` canonicalizations are therefore entirely unexemplified.\n\nSuggest either adding a child issue for an XML DSig worked example (including the `ds:Reference`/Transform chain, which is where most of the open questions in 6.1.2.2.3 would surface), or narrowing the epic's stated goal so it can actually be closed."
+    ]
+  },
+  {
+    "index": 2,
+    "summary": "Editorial cleanup and link fixes",
+    "comments": [
+      "Minor point on the epic description: \"None changes the intended meaning\" is not quite true of everything grouped here. Replacing \"implementers SHOULD note that ...\" with \"Note:\" removes what is currently, on its face, a conformance statement, and rewording the 6.1.2.2.4 \"MAY be breaking\" sentence into a Note to Balloters changes what text is normative.\n\nThat is fine and probably correct, but for a Normative ballot the disposition should say these are *non-substantive because the original verbs were misused*, rather than asserting that nothing changes. Otherwise a reviewer comparing redlines will reasonably ask why conformance verbs disappeared under an \"editorial\" heading."
+    ]
+  },
+  {
+    "index": 3,
+    "summary": "Signature.type/when/who 'SHOULD not be used' in Provenance contradicts JWS/XML rules",
+    "comments": [
+      "Agree on the contradiction. Two precision points on the write-up:\n\n1. The Provenance element is `Provenance.occurred[x]`; `occurredDateTime` is its JSON rendering for one choice type. The page (and the proposed resolution) should name the element, `occurred[x]`, and then say which type/element is compared to `sigT`. Your `recorded` point suggests the answer may be neither.\n2. \"SHOULD not be used\" -> \"MAY be populated\" changes the strength of a conformance statement. That is substantive for a Normative ballot, so it should be dispositioned here and not swept up by the casing fix in the conformance-verbs issue.\n\nAlso, the \"SHALL agree\" between `Signature.who` and `agent.who` is checkable by a validator and could be a Provenance invariant. Agreement with the JWS header can't, since it needs decoding `Signature.data`.",
+      "Follow-up question: the acceptance criteria include provenance.html. Is the intent that this issue also changes the Provenance page note about \"Source\" (6.3.5.3), or should that be a linked issue against Provenance? Same WG, but a different page, and the ballot reconciliation will be tracked per page."
+    ]
+  },
+  {
+    "index": 4,
+    "summary": "Signer, time and purpose in the Provenance are not covered by the signature",
+    "comments": [
+      "The title overstates it slightly. Signer, time and purpose *are* covered by the signature, in the protected header (`x5c`/`kid`, `sigT`, `srCms`). What is not covered is the Provenance's *copy* of them in `agent.who`, `occurred[x]` and `agent.type`. Suggest \"Provenance agent/occurred/type values are not protected by the signature\".\n\nAlso, the example of tampering \"from 'Author's Signature' to 'Witness Signature'\" in `agent.type` uses ASTM E1762 purpose codes in an element whose value set is the agent's functional role. The companion issue on the Signature/Provenance mapping argues that's a category error. Better to pick an example that doesn't rely on it.\n\nOption (b) is a verifier rule. It is testable, but it should sit beside the other verifier rules, not in 6.1.2.2.8, which addresses the producer."
+    ]
+  },
+  {
+    "index": 5,
+    "summary": "Any Provenance targeting #/ is stripped before verification, allowing unsigned injection",
+    "comments": [
+      "The proposed definition of \"signing Provenance\" keys on `sigFormat` being a digital-signature format. But `sigFormat` is only SHOULD-populated in both 6.1.2.2.6 and 6.1.2.2.7:\n\n> The value of Signature.sigFormat is `application/jose` and this SHOULD be populated\n\nSo a conformant signing Provenance can lack it, and under your definition it would be treated as unsigned and left in the payload. The signer and verifier would then disagree, which is the failure this issue is trying to prevent. Either make `sigFormat` SHALL for digital signatures (substantive), or define the test on something mandatory.\n\nAlso, \"SHALL NOT be presented as signed content\" governs display. It is hard to test as a conformance point. A SHOULD NOT in 6.1.2.1.3 (extent of verification) may be the more honest home."
+    ]
+  },
+  {
+    "index": 6,
+    "summary": "Rule 3 on Provenance.target '#/' is a broken sentence with a stray 'where id is' clause",
+    "comments": [
+      "Point 1 is a little overstated. The list is introduced by \"the following rules SHALL be observed\", so rule 3 inherits a SHALL from the chapeau even without a verb of its own. And not all the other rules are SHALL statements: rule 5 says \"is allowed to\", and rule 1 carries a MAY. The sentence is still broken, but the fix is grammatical rather than a new conformance requirement, which matters for classifying it as editorial on a Normative ballot.\n\nOn point 4, the proposed text \"refers to the Bundle that directly contains the Provenance entry\" restates references.html. A cross-reference alone avoids two normative definitions of `#/` drifting apart."
+    ]
+  },
+  {
+    "index": 7,
+    "summary": "Bundle payload reconstruction is underspecified for '#', multiple targets, empty entry",
+    "comments": [
+      "On \"Do other parts of the Bundle that change when entries are removed (e.g. `Bundle.total`) stay as-is?\": `Bundle.total` is only permitted for `searchset` and `history` Bundles (invariant bdl-1), so it cannot arise for the document case the page calls the common one. The question is still worth answering, but say whether searchset/history Bundles are in scope for embedded signatures at all. If not, the algorithm doesn't need to cover them.\n\nAlso, the open questions mix JSON-specific items (array vs object, empty `entry`) with XML-specific ones (`Reference` URIs). The requested algorithm will probably read better as one common entry-selection step followed by per-format serialization steps under 6.1.2.2.1 and 6.1.2.2.3, rather than all in 6.1.2.2.9."
+    ]
+  },
+  {
+    "index": 9,
+    "summary": "JCS (RFC 8785) number handling loses FHIR decimal precision the signature should protect",
+    "comments": [
+      "Precision note on the proposed alternative: \"RFC 8785 number serialization SHALL NOT be applied\" would make the method no longer RFC 8785, yet it is still identified by `http://hl7.org/fhir/canonicalization/json`. Existing signatures made with that URI were computed with JCS number rules, so changing what the URI means is a breaking, substantive change. 6.1.2.2.4 already concedes that kind of change \"MAY be breaking\".\n\nIf the WG goes that way, it should be a new canonicalization URI (e.g. `.../json-lexical`), with the current one left as-is and its decimal limitation documented. The warning option fits naturally in 6.1.2.1.2, \"Uncertainty about what is signed\"."
+    ]
+  },
+  {
+    "index": 11,
+    "summary": "XML canonicalization rules contradict Canonical XML 1.1 and alter narrative whitespace",
+    "comments": [
+      "On the pipeline: the URI the page cites, `http://www.w3.org/2006/12/xml-c14n11`, is already the *without comments* form of Canonical XML 1.1 (the with-comments form is `...xml-c14n11#WithComments`). So the separate \"Omit all comments\" bullet is redundant with the cited method rather than an extra rule. Step (1) of the proposed pipeline only needs to cover whitespace.\n\nItem 1 is right that the XML declaration is not a processing instruction. Note, though, that removing the \"Include the XML processing instruction\" bullet changes the signed bytes for every existing XML signature, so it is substantive, not a wording fix."
+    ]
+  },
+  {
+    "index": 13,
+    "summary": "'#static' and '#document' variants are imprecise (Resource.id kept, Bundle.metadata)",
+    "comments": [
+      "Item 2 (`Bundle.metadata` -> `Bundle.meta`) is purely editorial. Items 1, 3, 4 and 5 change what is signed. Suggest splitting the editorial fix out (or moving it to the editorial epic) so it isn't held up by the substantive discussion.\n\nOne precision point for the proposed table: \"The Document `Bundle.id`\" should be read as `Resource.id` on the Bundle, as distinct from `Bundle.identifier`. For a document, `Bundle.identifier` is the persistent document identifier (bdl-9) and presumably *must* remain signed. The table should list it explicitly as retained so nobody \"helpfully\" adds it to the omitted set."
+    ]
+  },
+  {
+    "index": 14,
+    "summary": "Canonicalization ID is optional; targetFormat example is not a valid MIME type",
+    "comments": [
+      "Title nit: `application/fhir+json` is a perfectly valid media type. It's the unquoted *parameter value* that is malformed. \"targetFormat example has an unquoted MIME parameter value\" would be more accurate, and is less likely to be read as an objection to the media type.\n\nThis issue also combines an editorial fix (quote the parameter value in the example) with a substantive one (canonicalization identification moves from SHOULD/MAY to SHALL). For a Normative ballot these will likely get different dispositions, so I'd split them.",
+      "Question on \"consider listing `canon` in `crit`\": with `crit`, any generic JOSE library that doesn't understand `canon` will *reject* the signature (RFC 7515 §4.1.11). That is arguably the point, but it would mean a FHIR-unaware verifier can no longer even check the cryptography. 6.1.2.1.3 currently promises that much. Is that trade-off intended?"
+    ]
+  },
+  {
+    "index": 15,
+    "summary": "XML DSig sigFormat 'application/pkcs7-signature' is CMS, not XML Signature",
+    "comments": [
+      "Before changing the value, it's worth confirming the replacement is actually a registered media type. `sigFormat` is bound to MimeTypes (BCP 13), and I can't find `application/signature+xml` in the IANA media-types registry; the datatypes.html description saying it is \"important\" doesn't make it registered. If it isn't registered, the WG has to decide whether to use it anyway (as other specs do), or use something like `application/xml` with the format conveyed elsewhere.\n\nEither way this is substantive despite looking like a typo: verifiers dispatching on the current value will change behaviour."
+    ]
+  },
+  {
+    "index": 17,
+    "summary": "Mapping between srCms commId and Signature.type codings is not defined",
+    "comments": [
+      "Related point the issue gets close to: `Signature.type` has a Preferred binding, but 6.1.2.2.6 says it \"SHALL come from ASTM E1762-95(2013)\". So the page tightens the binding in prose, scoped to JWS signatures. A validator can't enforce that from the element definition, and it doesn't apply to XML DSig, where the corresponding text says \"The value SHALL come from\" about the XAdES element instead.\n\nIf the intent is a Required binding when `sigFormat` = `application/jose`, the testable way to say it is an invariant on Signature (or on Provenance.signature). The prose SHALL is not that. This would also give the mapping rule proposed here a natural home."
+    ]
+  },
+  {
+    "index": 18,
+    "summary": "'Subject Name (SN)' is wrong (SN is surname); certificate/who matching undefined",
+    "comments": [
+      "Agree on `SN`. Two scope notes:\n\n- 6.1.2.2.8 says `Signature.who` \"SHOULD not be used\" inside Provenance, which is the only place a Signature now appears. So in practice the matching rule needs to apply to `Provenance.agent.who`, not to `Signature.who`. That depends on the outcome of the Signature/Provenance mapping issue and should be linked to it.\n- Defining `Identifier.system` URIs for DN and SAN forms is a terminology deliverable (a NamingSystem plus a short description), not text for this page. Worth raising, but as a separate request so it doesn't stall the `SN` correction, which is editorial."
+    ]
+  },
+  {
+    "index": 20,
+    "summary": "No restrictions on JWS/XML DSig algorithms (alg 'none', HMAC, SHA-1 not excluded)",
+    "comments": [
+      "Two drafting points on the proposed text:\n\n- \"Verifiers SHALL NOT accept an algorithm not consistent with ...\" is a double negative. \"Verifiers SHALL reject a signature whose `alg` is not consistent with the signer's key type\" is easier to test.\n- An enumerated list in Normative core (\"e.g. RS256, PS256, ES256\") ages badly, and changing it later is a substantive change. Referencing a maintained list (the ETSI TS 119 312 suites you mention, or the \"Recommended\" column of the IANA JOSE algorithms registry) plus a short SHALL NOT list (`none`, `HS*`, SHA-1) is more durable.\n\nAlso, \"SHA-256-or-stronger\" needs to say what \"stronger\" means for a verifier to test it."
+    ]
+  },
+  {
+    "index": 22,
+    "summary": "JWS worked example uses the removed Bundle.signature element",
+    "comments": [
+      "Precision point: 6.1.2.2.8 is scoped \"When a provenance resource is used to carry a signature\". This example has no Provenance, so strictly that rule doesn't apply to it. The example is still wrong, because `Bundle.signature` doesn't exist in R6, but the \"SHOULD not be done\" criticism only holds once the example is rebuilt on a Provenance. The rebuilt example should then follow whatever the Signature/Provenance mapping issue settles.\n\nOn \"I verified that the JWS signature ... is cryptographically valid\": please note that this was a cryptographic check only. The `x5c` certificate's notAfter has passed (see the certificate issue), so \"This signature is valid\" in the page text needs the same qualification.",
+      "Should this and the `Bundle/signed` Provenance example issue be resolved as one change? Both proposed resolutions end in the same single rebuilt example, and two separate dispositions risk two slightly different replacements."
+    ]
+  },
+  {
+    "index": 23,
+    "summary": "Provenance example uses target 'Bundle/signed' and a signature that cannot verify",
+    "comments": [
+      "Overlaps heavily with the `Bundle.signature` example issue. Both resolve to \"one rebuilt Provenance-based example\", so I'd mark one as the primary and link the other.\n\nWording nit: \"The signature cannot verify\" is stronger than the page supports. Per rule 3, a Provenance without `#/` \"is not subject to the rules documented here\", so the page defines no payload for it at all. More accurately, it is not verifiable under 6.1.2.2.9, and under the only reading that would apply, the bytes don't match.\n\nOn the last bullet: a \"Note to Balloters\" is ballot apparatus and is not part of the Normative content when published. The substantive problem is the \"invalid (for now)\" example itself, not the note."
+    ]
+  },
+  {
+    "index": 25,
+    "summary": "Example certificate: expired, serial 0, CA:TRUE, no keyUsage, ST=Missouri vs Michigan",
+    "comments": [
+      "On the ST discrepancy: Ann Arbor is in Michigan, so 6.1.2.1.4 is right and the certificate (and the two `who.identifier.value` strings that copy it) is wrong. The fix belongs on the certificate side, and it happens naturally if the certificate is regenerated as proposed.\n\nSequencing note: regenerating the certificate invalidates the existing example signature. This must land together with the rebuilt Provenance-based example (the `Bundle.signature` example issue), not separately, or the page will have a fresh certificate attached to a signature it didn't make."
+    ]
+  },
+  {
+    "index": 26,
+    "summary": "Example text about the Java validator contradicts 'payload SHALL be omitted'",
+    "comments": [
+      "Small precision point on the quoted text, beyond the issue's main argument:\n\n> Note that the payload SHALL be empty in the resource\n\nThe payload is part of the JWS, not of \"the resource\". The resource carries the JWS (base64-encoded) in `Signature.data`. So even as commentary it's misleading.\n\nOn the proposed verifier rule (\"SHALL NOT use any attached payload for verification\"): 6.1.2.2.6 already makes an attached payload non-conformant (\"the payload SHALL be omitted\"). The verifier rule should say whether such a signature is *rejected* or *verified ignoring the payload*. As drafted it implies the latter without saying so, and a test case needs to know which."
+    ]
+  },
+  {
+    "index": 27,
+    "summary": "Wrong, circular, and outdated links on the Signatures page",
+    "comments": [
+      "Item 6: `https://www.w3.org/TR/xmldsig-core1/` is still an undated \"latest version\" shortname, just for the 1.1 series. If the goal is that \"the reference does not drift\", the dated URL is `https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/`. The same applies to the C14N 1.1 link in item 4 (`https://www.w3.org/TR/2008/REC-xml-c14n11-20080502/`).\n\nItem 3: RFC 7515 doesn't define \"enveloping\"; that's XMLDSig vocabulary. Linking \"enveloping signatures (JSON)\" to RFC 7515 is fine, but the page text should then say \"JWS with attached payload\" rather than imply RFC 7515 uses the term."
+    ]
+  },
+  {
+    "index": 28,
+    "summary": "Conformance verbs: 'SHOULD not', 'SHALL not', 'SHOULD note', MAY misused, lowercase must",
+    "comments": [
+      "Two more candidates of the same kind:\n\n- 6.1.2.1.2: \"implementers SHOULD pay careful attention to the resource narrative\". This is not testable, so it should be lower case.\n- 6.1.2.2.4: \"meta elements SHOULD be protected from tampering by other means\". This names no actor and no means. Either it's a requirement on someone, or it's a Note.\n\nAnd \"implementers SHOULD generally use JSON signatures ...\" (6.1.2.2.5): \"SHOULD generally\" hedges a SHOULD, which is already a hedge.\n\nDependency: the 6.1.2.2.8 \"SHOULD not be used\" will probably be rewritten by the Signature/Provenance mapping issue. Fixing its casing here first would be wasted churn."
+    ]
+  }
+]

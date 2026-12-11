@@ -1,0 +1,122 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FIELDS, suggest, type SuggestKind, type Vocab } from "../jqlSuggest";
+import { useStore } from "../store";
+
+const KEYWORDS = new Set(["AND", "OR", "NOT", "IN", "IS", "EMPTY", "NULL", "ORDER", "BY", "ASC", "DESC"]);
+const FIELD_SET = new Set(FIELDS.map((f) => f.name));
+
+/** Token spans for the highlight layer underneath the textarea. */
+function highlight(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const re = /("[^"]*"?|'[^']*'?)|(!=|>=|<=|=|~|>|<)|([(),])|([^\s(),=!~<>"']+(?:\(\))?)|(\s+)/g;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = re.exec(text))) {
+    const [t, str, op, punct, word] = m;
+    const cls = str ? "hl-str" : op ? "hl-op" : punct ? "hl-punct" : word ? (KEYWORDS.has(word.toUpperCase()) ? "hl-kw" : FIELD_SET.has(word.toLowerCase()) ? "hl-field" : word.endsWith("()") ? "hl-fn" : "hl-val") : "";
+    out.push(cls ? <span key={k++} className={cls}>{t}</span> : t);
+  }
+  return out;
+}
+
+const KIND_LABEL: Record<SuggestKind, string> = { field: "Field", operator: "Op", value: "Value", keyword: "Keyword", function: "Fn" };
+
+export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: string; onChange: (v: string) => void; onSubmit: () => void; invalid: boolean }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const hlRef = useRef<HTMLDivElement>(null);
+  const [cursor, setCursor] = useState(value.length);
+  const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const projects = useStore((s) => s.projects);
+  const users = useStore((s) => s.users);
+  const data = useStore((s) => s.data);
+
+  // Projects named in the query scope label / sprint / epic suggestions.
+  const scope = useMemo(() => {
+    const keys = projects.map((p) => p.key);
+    const m = value.match(/project\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
+    const named = m ? m[1].split(/[\s,"']+/).map((x) => x.toUpperCase()).filter((x) => keys.includes(x)) : [];
+    return named.length ? named : keys;
+  }, [value, projects]);
+  const vocab: Vocab = useMemo(() => {
+    const issues = Object.entries(data).filter(([k]) => scope.includes(k)).flatMap(([, d]) => [...d.issues.values()]);
+    return {
+      projects: projects.map((p) => ({ key: p.key, name: p.name })),
+      users: [...users.values()].map((u) => ({ login: u.login ?? u.id, name: u.name })).sort((a, b) => a.name.localeCompare(b.name)),
+      labels: [...new Set(issues.flatMap((i) => i.labels))].sort(),
+      sprints: Object.entries(data).filter(([k]) => scope.includes(k)).flatMap(([key, d]) => d.sprints.map((s) => ({ name: s.name, state: s.state, project: key }))),
+      epics: issues.filter((i) => i.type === "epic").map((i) => ({ key: i.key, summary: i.summary })),
+    };
+  }, [projects, users, data, scope]);
+
+  const sugg = useMemo(() => suggest(value, cursor, vocab), [value, cursor, vocab]);
+  useEffect(() => setHi(0), [sugg.from, sugg.context, value]);
+  useLayoutEffect(() => {
+    // Keep the highlight layer the same height as the textarea content.
+    const ta = ref.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight + 4}px`;
+  }, [value]);
+
+  const accept = (ix: number) => {
+    const item = sugg.items[ix];
+    if (!item) return;
+    const before = value.slice(0, sugg.from);
+    const after = value.slice(sugg.to).replace(/^\s+/, "");
+    const glue = before && !/[\s(]$/.test(before) && item.insert !== "," && item.insert !== ")" ? " " : "";
+    const tail = item.insert.endsWith("(") ? "" : " ";
+    const insert = glue + item.insert + tail;
+    const next = before + insert + after;
+    // Put the caret inside quotes for free text, otherwise after the inserted token.
+    const caret = item.insert === '""' ? before.length + glue.length + 1 : before.length + insert.length;
+    onChange(next);
+    setCursor(caret);
+    setOpen(true);
+    requestAnimationFrame(() => { ref.current?.focus(); ref.current?.setSelectionRange(caret, caret); });
+  };
+
+  const show = open && sugg.items.length > 0;
+  return (
+    <div className={`jql-editor ${invalid ? "invalid" : ""}`}>
+      <div className="jql-input-wrap">
+        <div className="jql-hl" ref={hlRef} aria-hidden>{highlight(value)}{"​"}</div>
+        <textarea ref={ref} value={value} spellCheck={false} rows={1} aria-label="JQL query" aria-autocomplete="list" aria-expanded={show}
+          placeholder='project = SIG AND status != Done ORDER BY priority'
+          onChange={(e) => { onChange(e.target.value); setCursor(e.target.selectionStart); setOpen(true); }}
+          onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
+          onClick={() => setOpen(true)}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 120)}
+          onScroll={(e) => { if (hlRef.current) hlRef.current.scrollTop = (e.target as HTMLElement).scrollTop; }}
+          onKeyDown={(e) => {
+            if (e.key === " " && e.ctrlKey) { e.preventDefault(); setOpen(true); return; }
+            if (show && e.key === "ArrowDown") { e.preventDefault(); setHi((h) => (h + 1) % sugg.items.length); return; }
+            if (show && e.key === "ArrowUp") { e.preventDefault(); setHi((h) => (h - 1 + sugg.items.length) % sugg.items.length); return; }
+            if (show && e.key === "Tab") { e.preventDefault(); accept(hi); return; }
+            if (e.key === "Escape" && show) { e.preventDefault(); e.stopPropagation(); setOpen(false); return; }
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              // Enter picks a suggestion only once the user has started typing one; otherwise it runs the search.
+              const typing = sugg.to > sugg.from;
+              if (show && typing) accept(hi);
+              else { setOpen(false); onSubmit(); }
+            }
+          }} />
+      </div>
+      {show && (
+        <div className="jql-suggest" role="listbox">
+          <div className="jql-suggest-h">{sugg.context ? `Suggestions · ${sugg.context}` : "Suggestions"}<span>Tab to insert · ↵ to search</span></div>
+          {sugg.items.map((it, ix) => (
+            <div key={it.label + ix} role="option" aria-selected={ix === hi} className={`jql-opt ${ix === hi ? "hi" : ""}`}
+              onMouseEnter={() => setHi(ix)} onMouseDown={(e) => { e.preventDefault(); accept(ix); }}>
+              <span className={`kind kind-${it.kind}`}>{KIND_LABEL[it.kind]}</span>
+              <span className="mono">{it.label}</span>
+              {it.hint && <span className="muted small ellipsis">{it.hint}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

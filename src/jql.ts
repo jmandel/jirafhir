@@ -1,0 +1,255 @@
+// A JQL subset compiled to one FHIR Task search.
+//
+//   query   := expr [ORDER BY field [ASC|DESC] (, field [ASC|DESC])*]
+//   expr    := term (OR term)*
+//   term    := factor (AND factor)*
+//   factor  := ( expr ) | clause
+//   clause  := field op value | field [NOT] IN (v, ...) | field IS [NOT] EMPTY
+//   op      := = | != | ~ | >= | <= | > | <
+//
+// Plain AND-only queries become ordinary search parameters (AND across parameters,
+// OR inside a comma list). Anything with OR or parentheses becomes a FHIR `_filter`
+// expression, which HAPI evaluates server-side. A few clause kinds (chained sprint
+// state, `_has` commenter, IS EMPTY, key, updated, resolved) have no `_filter` form on
+// HAPI, so they must sit at the top level of the query, ANDed with the rest.
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL } from "./model";
+
+export interface JqlContext { me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined }
+export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string }
+
+type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
+function lex(s: string): Tok[] {
+  const out: Tok[] = [];
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1, v = "";
+      while (j < s.length && s[j] !== c) { if (s[j] === "\\") j++; v += s[j++]; }
+      if (j >= s.length) throw new Error("Unclosed quote");
+      out.push({ t: "str", v }); i = j + 1; continue;
+    }
+    if (c === "(") { out.push({ t: "lp", v: c }); i++; continue; }
+    if (c === ")") { out.push({ t: "rp", v: c }); i++; continue; }
+    if (c === ",") { out.push({ t: "comma", v: c }); i++; continue; }
+    const op = s.slice(i).match(/^(!=|>=|<=|=|~|>|<)/);
+    if (op) { out.push({ t: "op", v: op[1] }); i += op[1].length; continue; }
+    const fn = s.slice(i).match(/^[A-Za-z]\w*\(\)/);
+    if (fn) { out.push({ t: "word", v: fn[0] }); i += fn[0].length; continue; }
+    const w = s.slice(i).match(/^[^\s(),=!~<>"']+/);
+    if (!w) throw new Error(`Unexpected “${c}”`);
+    out.push({ t: "word", v: w[0] }); i += w[0].length;
+  }
+  return out;
+}
+
+interface Clause { kind: "clause"; field: string; op: string; values: string[] }
+type Node = Clause | { kind: "and" | "or"; items: Node[] };
+
+function parse(src: string) {
+  const toks = lex(src);
+  let p = 0;
+  const peek = () => toks[p];
+  const kw = (k: string) => peek()?.t === "word" && peek().v.toUpperCase() === k;
+  const value = () => {
+    const t = toks[p++];
+    if (!t || (t.t !== "word" && t.t !== "str")) throw new Error("Expected a value");
+    return t.v;
+  };
+  const list = () => {
+    if (peek()?.t === "word" && peek().v.endsWith("()")) return [toks[p++].v]; // e.g. sprint in openSprints()
+    if (toks[p++]?.t !== "lp") throw new Error("Expected ( after IN");
+    const vs: string[] = [];
+    while (peek() && peek().t !== "rp") { vs.push(value()); if (peek()?.t === "comma") p++; }
+    if (toks[p++]?.t !== "rp") throw new Error("Expected ) to close the IN list");
+    if (!vs.length) throw new Error("IN list is empty");
+    return vs;
+  };
+  const clause = (): Clause => {
+    const field = value().toLowerCase();
+    if (kw("IN")) { p++; return { kind: "clause", field, op: "in", values: list() }; }
+    if (kw("NOT")) { p++; if (!kw("IN")) throw new Error("Expected IN after NOT"); p++; return { kind: "clause", field, op: "not in", values: list() }; }
+    if (kw("IS")) {
+      p++;
+      const not = kw("NOT") ? (p++, true) : false;
+      if (!kw("EMPTY") && !kw("NULL")) throw new Error("Expected EMPTY after IS");
+      p++;
+      return { kind: "clause", field, op: not ? "is not empty" : "is empty", values: [] };
+    }
+    const t = toks[p++];
+    if (!t || t.t !== "op") throw new Error(`Expected an operator after “${field}”`);
+    return { kind: "clause", field, op: t.v, values: [value()] };
+  };
+  const factor = (): Node => {
+    if (peek()?.t === "lp") {
+      p++;
+      const e = expr();
+      if (toks[p++]?.t !== "rp") throw new Error("Missing )");
+      return e;
+    }
+    if (!peek()) throw new Error("Query ends too early");
+    return clause();
+  };
+  const term = (): Node => {
+    const items = [factor()];
+    while (kw("AND")) { p++; items.push(factor()); }
+    return items.length === 1 ? items[0] : { kind: "and", items };
+  };
+  const expr = (): Node => {
+    const items = [term()];
+    while (kw("OR")) { p++; items.push(term()); }
+    return items.length === 1 ? items[0] : { kind: "or", items };
+  };
+  const root = peek() && !kw("ORDER") ? expr() : null;
+  const order: { field: string; dir: "asc" | "desc" }[] = [];
+  if (kw("ORDER")) {
+    p++;
+    if (!kw("BY")) throw new Error("Expected BY after ORDER");
+    p++;
+    do {
+      if (peek()?.t === "comma") p++;
+      const field = value().toLowerCase();
+      let dir: "asc" | "desc" = "asc";
+      if (kw("ASC") || kw("DESC")) dir = toks[p++].v.toLowerCase() as any;
+      order.push({ field, dir });
+    } while (peek()?.t === "comma");
+  }
+  if (p < toks.length) throw new Error(`Expected AND, OR or ORDER BY near “${peek().v}”`);
+  return { root, order };
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
+function relDate(v: string): string {
+  const m = v.match(/^-?(\d+)([dwmh])$/i);
+  if (m) {
+    const n = Number(m[1]) * ({ h: 1 / 24, d: 1, w: 7, m: 30 } as any)[m[2].toLowerCase()];
+    return new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+  }
+  if (/^(now|startofday)\(\)$/i.test(v)) return new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}(-\d{2})?/.test(v)) throw new Error(`Not a date: ${v} (use 2026-01-31 or -7d)`);
+  return v;
+}
+
+const enc = (v: string) => encodeURIComponent(v).replace(/%2C/g, ",").replace(/%7C/g, "|").replace(/%2F/g, "/").replace(/%3A/g, ":");
+const fq = (v: string) => (/^[\w.|/:-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
+
+/** One leaf, in both renderings: ordinary params (always possible at top level) and a `_filter` fragment (when HAPI supports it). */
+interface Leaf { params: [string, string][]; filter?: string; why?: string }
+
+function compileClause(c: Clause, ctx: JqlContext): Leaf {
+  const neg = c.op === "!=" || c.op === "not in";
+  const eqLike = ["=", "!=", "in", "not in"].includes(c.op);
+  const missing = c.op === "is empty" ? "true" : c.op === "is not empty" ? "false" : null;
+  const or = (xs: string[]) => (xs.length === 1 ? xs[0] : `(${xs.join(" or ")})`);
+  const and = (xs: string[]) => (xs.length === 1 ? xs[0] : `(${xs.join(" and ")})`);
+  const leafFor = (param: string, codes: string[], sys = ""): Leaf => {
+    if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
+    if (!eqLike) throw new Error(`${c.field} supports =, !=, IN, NOT IN, IS EMPTY`);
+    const params: [string, string][] = neg ? codes.map((v) => [`${param}:not`, `${sys}${v}`] as [string, string]) : [[param, codes.map((v) => `${sys}${v}`).join(",")]];
+    return { params, filter: neg ? and(codes.map((v) => `${param} ne ${fq(v)}`)) : or(codes.map((v) => `${param} eq ${fq(v)}`)) };
+  };
+  const user = (v: string) => {
+    if (/^currentuser\(\)$/i.test(v)) return `Practitioner/${ctx.me}`;
+    const id = ctx.userByName(v);
+    if (!id) throw new Error(`No user matches “${v}”`);
+    return `Practitioner/${id}`;
+  };
+  const look = <T extends { id: string; name: string }>(xs: T[], label: string) => (v: string) => {
+    const x = xs.find((o) => norm(o.name) === norm(v) || o.id === norm(v));
+    if (!x) throw new Error(`Unknown ${label} “${v}”; use ${xs.map((o) => (o.name.includes(" ") ? `"${o.name}"` : o.name)).join(", ")}`);
+    return x.id;
+  };
+  switch (c.field) {
+    case "project":
+      if (missing) throw new Error("Every issue has a project");
+      return leafFor("group-identifier", c.values.map((v) => v.toUpperCase()));
+    case "status":
+      return leafFor("business-status", c.values.map(look(COLUMNS, "status")), `${CS_COLUMN}|`);
+    case "type": case "issuetype":
+      return leafFor("code", c.values.map(look(ISSUE_TYPES, "issue type")), `${CS_ISSUE_TYPE}|`);
+    case "priority":
+      return leafFor("priority", c.values.map(look(PRIORITIES, "priority")));
+    case "labels": case "label":
+      return leafFor("label", c.values.map((v) => v.toLowerCase()), `${CS_LABEL}|`);
+    case "assignee": return leafFor("owner", c.values.map(user));
+    case "reporter": return leafFor("requester", c.values.map(user));
+    case "parent": case "epic":
+      return leafFor("part-of", c.values.map((v) => { const id = ctx.issueIdByKey(v.toUpperCase()); if (!id) throw new Error(`No issue ${v}`); return `Task/${id}`; }));
+    case "sprint": {
+      const fnv = c.values.length === 1 ? c.values[0].toLowerCase() : "";
+      if (!neg && (fnv === "opensprints()" || fnv === "closedsprints()"))
+        return { params: [["sprint:Basic.sprint-state", fnv === "opensprints()" ? "active,future" : "closed"]], why: `sprint in ${c.values[0]} (chained search)` };
+      return leafFor("sprint", c.values.map((v) => { const id = ctx.sprintByName(v); if (!id) throw new Error(`No sprint named “${v}”`); return `Basic/${id}`; }));
+    }
+    case "commenter":
+      if (!eqLike || neg) throw new Error("commenter supports = and IN");
+      return { params: [["_has:Communication:part-of:sender", c.values.map(user).join(",")]], why: "commenter (_has reverse chain)" };
+    case "key": case "issuekey":
+      if (!eqLike || neg) throw new Error("key supports = and IN");
+      return { params: [["identifier", c.values.map((v) => v.toUpperCase()).join(",")]], why: "key" };
+    case "text": case "summary":
+      if (c.op !== "~") throw new Error(`Use ${c.field} ~ "words"`);
+      return { params: [[`${c.field}:contains`, c.values[0]]], filter: `${c.field} co ${fq(c.values[0])}` };
+    case "created": case "updated": case "resolved": {
+      const param = { created: "authored-on", updated: "_lastUpdated", resolved: "period" }[c.field]!;
+      if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
+      const pre = ({ ">=": "ge", "<=": "le", ">": "gt", "<": "lt", "=": "eq" } as any)[c.op];
+      if (!pre) throw new Error(`${c.field} supports >=, <=, >, <, =`);
+      const d = relDate(c.values[0]);
+      return c.field === "created" ? { params: [[param, pre + d]], filter: `${param} ${pre} ${d}` } : { params: [[param, pre + d]], why: c.field };
+    }
+    default:
+      throw new Error(`Unknown field “${c.field}”. Try project, status, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved.`);
+  }
+}
+
+export function compileJql(src: string, ctx: JqlContext): Compiled {
+  const { root, order } = parse(src);
+  const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority", status: "business-status", key: "identifier", summary: "summary" };
+  const sort = (order.length ? order : [{ field: "updated", dir: "desc" as const }]).map((o) => {
+    const f = SORTS[o.field];
+    if (!f) throw new Error(`Can't ORDER BY ${o.field}; try ${Object.keys(SORTS).join(", ")}`);
+    return (o.dir === "desc" ? "-" : "") + f;
+  }).join(",");
+
+  const params: [string, string][] = [];
+  let filter: string | undefined;
+  if (root) {
+    // Top-level conjuncts can always be plain params; only OR / nested groups need _filter.
+    const conjuncts = root.kind === "and" ? root.items : [root];
+    const complex: Node[] = [];
+    for (const n of conjuncts) {
+      if (n.kind === "clause") params.push(...compileClause(n, ctx).params);
+      else complex.push(n);
+    }
+    if (complex.length) {
+      const render = (n: Node, top: boolean): string => {
+        if (n.kind === "clause") {
+          const leaf = compileClause(n, ctx);
+          if (!leaf.filter) throw new Error(`${leaf.why} can't be used inside OR or parentheses (HAPI's _filter has no form for it); move it to the top level, joined with AND`);
+          return leaf.filter;
+        }
+        const inner = n.items.map((x) => render(x, false)).join(` ${n.kind} `);
+        return top ? inner : `(${inner})`;
+      };
+      filter = complex.map((n) => render(n, complex.length === 1)).join(" and ");
+    }
+  }
+  const qs = [...params.map(([k, v]) => `${k}=${enc(v)}`), ...(filter ? [`_filter=${encodeURIComponent(filter)}`] : []), `_sort=${sort}`];
+  return { query: `Task?${qs.join("&")}`, usesFilter: Boolean(filter), filter, sort };
+}
+
+export const JQL_EXAMPLES: { name: string; jql: string }[] = [
+  { name: "My open issues", jql: `assignee = currentUser() AND status != Done ORDER BY priority` },
+  { name: "Open bugs, highest first", jql: `type = Bug AND status != Done ORDER BY priority, updated DESC` },
+  { name: "In flight", jql: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
+  { name: "Unassigned in open sprints", jql: `sprint in openSprints() AND assignee is EMPTY AND status != Done` },
+  { name: "Urgent signature findings or anything mentioning JWS", jql: `project = SIG AND (priority in (Highest, High) OR text ~ "JWS") ORDER BY priority` },
+  { name: "IGP rendering bugs", jql: `project = IGP AND labels = rendering AND type = Bug` },
+  { name: "SUSHI bugs or IGP approved to-dos", jql: `(project = SUSHI AND type = Bug) OR (project = IGP AND labels = approved AND status = "To Do")` },
+  { name: "Mentions “canonical”", jql: `text ~ "canonical" ORDER BY created DESC` },
+  { name: "Issues lloydbot nitpicked", jql: `commenter = lloydbot ORDER BY priority` },
+  { name: "Grahame commented", jql: `commenter = grahamegrieve ORDER BY updated DESC` },
+  { name: "Created in the last 30 days", jql: `created >= -30d ORDER BY created DESC` },
+];

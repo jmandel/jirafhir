@@ -1,0 +1,411 @@
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { fhirLog, searchAll } from "./fhir";
+import { ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
+import { Link, match, navigate, useLocation } from "./router";
+import {
+  canWrite, createIssue, dismissToast, getState, loadAuth, loadBase, loadProject, pollProject, setLive, setMe, toast, useStore,
+} from "./store";
+import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
+import { Board } from "./views/Board";
+import { Backlog } from "./views/Backlog";
+import { SearchView } from "./views/Search";
+import { IssueModal, IssuePage } from "./views/Issue";
+import { Reports } from "./views/Reports";
+import { Home } from "./views/Home";
+import { FhirConsole } from "./views/FhirConsole";
+
+// ---------- shell ----------
+function App() {
+  const { path, query } = useLocation();
+  const loaded = useStore((s) => s.projectsLoaded);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [inspector, setInspector] = useState(() => localStorage.getItem("jirafhir.inspector") === "1");
+  const [help, setHelp] = useState(false);
+
+  useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach FHIR server: ${e.message}`, "error")); }, []);
+  useEffect(() => localStorage.setItem("jirafhir.inspector", inspector ? "1" : "0"), [inspector]);
+
+  const proj = match("/p/:key/:view", path) ?? match("/p/:key", path);
+  const projectKey = proj?.key;
+  useEffect(() => { if (projectKey && loaded) loadProject(projectKey); }, [projectKey, loaded]);
+  useEffect(() => {
+    if (!projectKey) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") pollProject(projectKey).catch(() => {}); }, 7000);
+    return () => clearInterval(t);
+  }, [projectKey]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      const typing = el.closest("input, textarea, select, [contenteditable]");
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen((o) => !o); return; }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector(".modal, .popover")) return;
+      if (e.key === "c") { e.preventDefault(); setCreateOpen(true); }
+      else if (e.key === "/") { e.preventDefault(); setPaletteOpen(true); }
+      else if (e.key === "?") setHelp(true);
+      else if (e.key === "i") setInspector((x) => !x);
+      else if (projectKey && e.key === "b") navigate(`/p/${projectKey}/board`);
+      else if (projectKey && e.key === "l") navigate(`/p/${projectKey}/backlog`);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [projectKey]);
+
+  const selected = query.get("selectedIssue");
+  let page: React.ReactNode;
+  if (!loaded) page = <div className="center-fill"><Spinner /></div>;
+  else if (path === "/") page = <Home />;
+  else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
+  else if (path === "/issues") page = <SearchView />;
+  else if (path === "/fhir-console") page = <FhirConsole />;
+  else if (proj) {
+    const view = proj.view ?? "board";
+    page = view === "backlog" ? <Backlog projectKey={proj.key} /> : view === "reports" ? <Reports projectKey={proj.key} /> : view === "issues" ? <SearchView projectKey={proj.key} /> : <Board projectKey={proj.key} />;
+  } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
+
+  return (
+    <div className={`app ${inspector ? "with-inspector" : ""}`}>
+      <TopBar onCreate={() => setCreateOpen(true)} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} />
+      <div className="body">
+        <Sidebar projectKey={projectKey} path={path} />
+        <main className="main">{page}</main>
+      </div>
+      {inspector && <Inspector onClose={() => setInspector(false)} />}
+      {selected && <IssueModal issueKey={selected} />}
+      {createOpen && <CreateIssue defaultProject={projectKey} onClose={() => setCreateOpen(false)} />}
+      {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); setCreateOpen(true); }} />}
+      {help && <Shortcuts onClose={() => setHelp(false)} />}
+      <Toasts />
+    </div>
+  );
+}
+
+function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { onCreate: () => void; onSearch: () => void; inspector: boolean; toggleInspector: () => void; onHelp: () => void }) {
+  const me = useStore((s) => s.me);
+  const auth = useStore((s) => s.auth);
+  const live = useStore((s) => s.live);
+  const writable = useStore(canWrite);
+  const userOptions = useUserOptions().filter((o) => o.value);
+  const signIn = `/auth/github?return=${encodeURIComponent(location.pathname + location.search)}`;
+  return (
+    <header className="topbar">
+      <Link to="/" className="brand" title="Home">
+        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
+          <defs><linearGradient id="lg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stopColor="#2684FF" /><stop offset="1" stopColor="#0052CC" /></linearGradient></defs>
+          <path d="M16 2 4 8.5v15L16 30l12-6.5v-15z" fill="url(#lg)" />
+          <path d="M16 9.5v13M10 13l6 3.5 6-3.5" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span>Jira<b>FHIR</b></span>
+      </Link>
+      <nav className="topnav">
+        <Link to="/">Your work</Link>
+        <Link to="/issues">Filters</Link>
+        <Link to="/fhir-console">FHIR console</Link>
+      </nav>
+      <button className="btn btn-primary create-btn" onClick={onCreate} disabled={!writable} title="Create issue (c)"><Icon name="plus" /> Create</button>
+      <div className="grow" />
+      <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search issues</span><kbd>⌘K</kbd></button>
+      <button className={`icon-btn ${live ? "live-on" : ""}`} onClick={() => setLive(!live)} title={live ? "Live updates on: polling FHIR _lastUpdated every 7 s" : "Live updates paused"}><Icon name="live" /></button>
+      <button className={`icon-btn ${inspector ? "active" : ""}`} onClick={toggleInspector} title="FHIR traffic inspector (i)"><Icon name="fhir" /></button>
+      <button className="icon-btn" onClick={onHelp} title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
+      {auth.user ? (
+        <div className="me">
+          <Avatar id={me} size={28} />
+          <a className="link-btn" href="/auth/logout">Sign out</a>
+        </div>
+      ) : auth.githubEnabled ? (
+        <a className="btn btn-github" href={signIn}><GithubMark /> Sign in with GitHub</a>
+      ) : auth.canWrite ? (
+        <Picker options={userOptions} value={me} onPick={(v) => v && setMe(v)} className="me-picker" title={`Acting as… (signed in to exe.dev as ${auth.exeUser ?? "you"})`} width={280} placeholder="Act as…">
+          <Avatar id={me} size={28} title={false} />
+        </Picker>
+      ) : (
+        <a className="btn" href={`/__exe.dev/login?redirect=${encodeURIComponent(location.pathname + location.search)}`}>Sign in to edit</a>
+      )}
+    </header>
+  );
+}
+export const GithubMark = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" /></svg>
+);
+
+function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
+  const projects = useStore((s) => s.projects);
+  const p = projects.find((x) => x.key === projectKey);
+  const [collapsed, setCollapsed] = useState(false);
+  if (collapsed) return <aside className="sidebar collapsed"><button className="icon-btn" onClick={() => setCollapsed(false)} title="Expand sidebar"><Icon name="right" /></button></aside>;
+  const item = (to: string, icon: string, label: string) => (
+    <Link to={to} className={`side-item ${path === to || (to.endsWith("/board") && path === `/p/${projectKey}`) ? "active" : ""}`}><Icon name={icon} /> {label}</Link>
+  );
+  return (
+    <aside className="sidebar">
+      {p ? (
+        <>
+          <div className="side-project">
+            <span className="proj-avatar" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
+            <div><div className="side-project-name">{p.name}</div><div className="muted small">Software project · {p.key}</div></div>
+          </div>
+          <div className="side-section">Planning</div>
+          {item(`/p/${p.key}/board`, "board", "Board")}
+          {item(`/p/${p.key}/backlog`, "backlog", "Backlog")}
+          {item(`/p/${p.key}/issues`, "list", "Issues")}
+          {item(`/p/${p.key}/reports`, "chart", "Reports")}
+          {p.source && <a className="side-item" href={p.source} target="_blank" rel="noreferrer"><Icon name="external" /> Source tracker</a>}
+        </>
+      ) : (
+        <>
+          <div className="side-section">Navigate</div>
+          {item("/", "home", "Your work")}
+          {item("/issues", "filter", "Filters & search")}
+          {item("/fhir-console", "fhir", "FHIR console")}
+        </>
+      )}
+      <div className="side-section">Projects</div>
+      {projects.map((x) => (
+        <Link key={x.id} to={`/p/${x.key}/board`} className={`side-item ${x.key === projectKey ? "current" : ""}`}>
+          <span className="proj-avatar sm" style={{ background: x.color }}>{x.key.slice(0, 2)}</span> {x.name}
+        </Link>
+      ))}
+      <div className="grow" />
+      <button className="side-item collapse-btn" onClick={() => setCollapsed(true)}><Icon name="menu" /> Collapse</button>
+    </aside>
+  );
+}
+
+// ---------- create issue ----------
+function CreateIssue({ defaultProject, onClose }: { defaultProject?: string; onClose: () => void }) {
+  const projects = useStore((s) => s.projects);
+  const me = useStore((s) => s.me);
+  const [project, setProject] = useState(defaultProject ?? projects[0]?.key);
+  const data = useStore((s) => s.data[project]);
+  const [type, setType] = useState<IssueType>("task");
+  const [summary, setSummary] = useState("");
+  const [description, setDescription] = useState("");
+  const [assignee, setAssignee] = useState<string | undefined>();
+  const [priority, setPriority] = useState<Priority>("urgent");
+  const [labels, setLabels] = useState<string[]>([]);
+  const [sprint, setSprint] = useState<string | undefined>();
+  const [parent, setParent] = useState<string | undefined>();
+  const [points, setPoints] = useState("");
+  const [another, setAnother] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const userOptions = useUserOptions();
+  useEffect(() => { loadProject(project); }, [project]);
+  const issues = data ? [...data.issues.values()] : [];
+  const allLabels = [...new Set(issues.flatMap((i) => i.labels))].sort();
+  const epics = issues.filter((i) => i.type === "epic");
+  const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
+
+  const submit = async () => {
+    if (!summary.trim()) return;
+    setBusy(true);
+    try {
+      const i = await createIssue(project, {
+        type, summary: summary.trim(), description, assignee, priority, labels, sprint, parent,
+        points: points ? Number(points) : undefined, column: sprint ? "todo" : "backlog",
+      });
+      if (i) {
+        toast(`Created ${i.key}`, "success", { label: "View", run: () => navigate(`/browse/${i.key}`) });
+        if (another) { setSummary(""); setDescription(""); } else onClose();
+      }
+    } finally { setBusy(false); }
+  };
+  const pr = projects.find((p) => p.key === project);
+  return (
+    <Modal onClose={onClose} label="Create issue" width={680}>
+      <form className="create-form" onSubmit={(e) => { e.preventDefault(); submit(); }}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(); }}>
+        <div className="modal-head"><h2>Create issue</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+        <div className="modal-body">
+          <div className="form-grid">
+            <label>Project</label>
+            <Picker options={projects.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={project} onPick={(v) => { setProject(v); setSprint(undefined); setParent(undefined); }} className="field-btn">
+              {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
+            </Picker>
+            <label>Issue type</label>
+            <Picker options={ISSUE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={setType} search={false} className="field-btn">
+              <TypeIcon type={type} /> {ISSUE_TYPES.find((t) => t.id === type)?.name}
+            </Picker>
+            <label htmlFor="c-summary">Summary <span className="req">*</span></label>
+            <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
+            <label htmlFor="c-desc">Description</label>
+            <textarea id="c-desc" className="input" rows={6} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Markdown supported" />
+            <label>Assignee</label>
+            <div className="row gap">
+              <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>
+              {assignee !== me && <button type="button" className="link-btn" onClick={() => setAssignee(me)}>Assign to me</button>}
+            </div>
+            <label>Priority</label>
+            <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={priority} onPick={setPriority} search={false} className="field-btn">
+              <PriorityIcon p={priority} /> {PRIORITIES.find((p) => p.id === priority)?.name}
+            </Picker>
+            <label>Labels</label>
+            <div className="row wrap gap-sm">
+              {labels.map((l) => <Label key={l} name={l} onRemove={() => setLabels(labels.filter((x) => x !== l))} />)}
+              <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={labels} multi onPick={(l) => setLabels(labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l])} onCreate={(t) => setLabels([...labels, t.toLowerCase().replace(/\s+/g, "-")])} className="field-btn subtle">+ Label</Picker>
+            </div>
+            <label>Sprint</label>
+            <Picker options={[{ value: undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]} value={sprint} onPick={setSprint} className="field-btn">
+              {sprints.find((s) => s.id === sprint)?.name ?? "Backlog (no sprint)"}
+            </Picker>
+            {type !== "epic" && <>
+              <label>Epic / parent</label>
+              <Picker options={[{ value: undefined, label: "None" }, ...epics.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type="epic" /> }))]} value={parent} onPick={setParent} className="field-btn">
+                {epics.find((e) => e.id === parent)?.summary ?? "None"}
+              </Picker>
+            </>}
+            <label htmlFor="c-points">Story points</label>
+            <input id="c-points" className="input narrow" type="number" min="0" value={points} onChange={(e) => setPoints(e.target.value)} />
+          </div>
+        </div>
+        <div className="modal-foot">
+          <label className="check-label"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Create another</label>
+          <div className="grow" />
+          <span className="muted small">POST Task · ⌘↵</span>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={!summary.trim() || busy}>{busy ? "Creating…" : "Create"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------- command palette ----------
+function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => void }) {
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const [remote, setRemote] = useState<Issue[]>([]);
+  const projects = useStore((s) => s.projects);
+  const data = useStore((s) => s.data);
+  useEffect(() => {
+    if (q.trim().length < 2) { setRemote([]); return; }
+    const t = setTimeout(async () => {
+      const key = q.trim().toUpperCase();
+      const isKey = /^[A-Z]+-\w+$/.test(key);
+      const rs = await searchAll(isKey ? `Task?identifier=${encodeURIComponent(key)}` : `Task?text:contains=${encodeURIComponent(q.trim())}&_count=12&_sort=-_lastUpdated`, true).catch(() => []);
+      setRemote(rs.slice(0, 12).map(taskToIssue));
+    }, 180);
+    return () => clearTimeout(t);
+  }, [q]);
+  type Item = { id: string; label: React.ReactNode; hint?: string; run: () => void; group: string };
+  const items: Item[] = useMemo(() => {
+    const ql = q.toLowerCase();
+    const local = Object.values(data).flatMap((d) => [...d.issues.values()])
+      .filter((i) => ql && (i.key.toLowerCase().startsWith(ql) || i.summary.toLowerCase().includes(ql)))
+      .slice(0, 8);
+    const seen = new Set(local.map((i) => i.id));
+    const issues = [...local, ...remote.filter((r) => !seen.has(r.id))].slice(0, 12);
+    const out: Item[] = issues.map((i) => ({ id: i.id, group: "Issues", hint: i.key, label: <><TypeIcon type={i.type} /> <span className="ellipsis">{i.summary}</span></>, run: () => navigate(`/browse/${i.key}`) }));
+    const nav: Item[] = [
+      { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
+      { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
+      { id: "console", group: "Actions", label: <><Icon name="fhir" /> FHIR console</>, run: () => navigate("/fhir-console") },
+      ...projects.flatMap((p) => [
+        { id: `b-${p.key}`, group: "Projects", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(`/p/${p.key}/board`) },
+        { id: `l-${p.key}`, group: "Projects", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(`/p/${p.key}/backlog`) },
+      ]),
+    ].filter((x) => !ql || String(x.id + " " + (x.label as any)?.props?.children?.toString()).toLowerCase().includes(ql) || x.group === "Actions");
+    return [...out, ...nav];
+  }, [q, remote, data, projects]);
+  useEffect(() => setHi(0), [q]);
+  const run = (i: Item) => { onClose(); i.run(); };
+  let lastGroup = "";
+  return (
+    <Modal onClose={onClose} label="Search" width={640} className="palette">
+      <div className="palette-input"><Icon name="search" />
+        <input autoFocus placeholder="Search issues by key or text, jump to a project…" value={q} onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(items.length - 1, h + 1)); }
+            if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
+            if (e.key === "Enter" && items[hi]) run(items[hi]);
+          }} />
+      </div>
+      <div className="palette-list">
+        {items.map((it, ix) => {
+          const head = it.group !== lastGroup ? <div className="palette-group" key={"g" + it.group}>{it.group}</div> : null;
+          lastGroup = it.group;
+          return (
+            <React.Fragment key={it.id}>
+              {head}
+              <div className={`palette-item ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => run(it)}>
+                {it.label}<span className="grow" />{it.hint && <span className="muted small mono">{it.hint}</span>}
+              </div>
+            </React.Fragment>
+          );
+        })}
+      </div>
+      <div className="palette-foot muted small">Server search: <code>Task?text:contains=…</code> · ↑↓ to move · ↵ to open</div>
+    </Modal>
+  );
+}
+
+function Shortcuts({ onClose }: { onClose: () => void }) {
+  const rows = [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a project)"], ["l", "Backlog (in a project)"], ["i", "Toggle FHIR inspector"], ["f", "Issue: switch between Issue and FHIR view"], ["?", "This help"], ["Esc", "Close dialogs"], ["⌘↵", "Submit forms / save description"]];
+  return (
+    <Modal onClose={onClose} label="Keyboard shortcuts" width={420}>
+      <div className="modal-head"><h2>Keyboard shortcuts</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+      <div className="modal-body"><table className="kbd-table"><tbody>{rows.map(([k, v]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{v}</td></tr>)}</tbody></table></div>
+    </Modal>
+  );
+}
+
+// ---------- FHIR inspector ----------
+function Inspector({ onClose }: { onClose: () => void }) {
+  const entries = useSyncExternalStore(fhirLog.subscribe, () => fhirLog.entries()[0]?.id + ":" + fhirLog.entries()[0]?.status);
+  const [open, setOpen] = useState<number | null>(null);
+  void entries;
+  const list = fhirLog.entries();
+  const cur = list.find((e) => e.id === open);
+  return (
+    <section className="inspector" aria-label="FHIR traffic">
+      <div className="inspector-head">
+        <Icon name="fhir" /> <b>FHIR traffic</b> <span className="muted small">every read and write this UI makes against the FHIR server</span>
+        <div className="grow" />
+        <Link to="/fhir-console" className="link-btn">Open console</Link>
+        <button className="icon-btn" onClick={onClose} aria-label="Close inspector"><Icon name="close" /></button>
+      </div>
+      <div className="inspector-body">
+        <div className="inspector-list">
+          {list.map((e) => (
+            <div key={e.id} className={`req ${open === e.id ? "sel" : ""}`} onClick={() => setOpen(e.id)}>
+              <span className={`method m-${e.method}`}>{e.method}</span>
+              <span className="mono ellipsis">{decodeURIComponent(e.url)}</span>
+              <span className={`status ${e.status && e.status >= 400 ? "bad" : ""}`}>{e.status ?? "…"}</span>
+              <span className="muted small">{e.ms != null ? `${e.ms} ms` : ""}</span>
+            </div>
+          ))}
+          {!list.length && <div className="muted pad">No requests yet.</div>}
+        </div>
+        <div className="inspector-detail">
+          {cur ? (
+            <>
+              <div className="mono small pad-b"><b>{cur.method}</b> /fhir/{decodeURIComponent(cur.url)} → {cur.status} {cur.summary && `· ${cur.summary}`}</div>
+              {cur.body && <><div className="small muted">Request body</div><pre className="json">{JSON.stringify(cur.body, null, 2).slice(0, 20000)}</pre></>}
+              <div className="small muted">Response</div>
+              <pre className="json">{JSON.stringify(cur.response, null, 2)?.slice(0, 40000)}</pre>
+            </>
+          ) : <div className="muted pad">Select a request to see the FHIR payload.</div>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Toasts() {
+  const toasts = useStore((s) => s.toasts);
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast toast-${t.kind}`}>
+          <span>{t.text}</span>
+          {t.action && <button className="link-btn" onClick={() => { t.action!.run(); dismissToast(t.id); }}>{t.action.label}</button>}
+          <button className="icon-btn" onClick={() => dismissToast(t.id)} aria-label="Dismiss"><Icon name="close" size={14} /></button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);

@@ -1,0 +1,79 @@
+import React, { useEffect, useState } from "react";
+import { fhir, searchAll } from "../fhir";
+import { taskToIssue, type Issue } from "../model";
+import { Link, setQuery } from "../router";
+import { useStore } from "../store";
+import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
+
+export function Home() {
+  const projects = useStore((s) => s.projects);
+  const me = useStore((s) => s.me);
+  const auth = useStore((s) => s.auth);
+  const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
+  const [mine, setMine] = useState<Issue[] | null>(null);
+  const [recent, setRecent] = useState<Issue[] | null>(null);
+  const [tab, setTab] = useState<"assigned" | "recent">("recent");
+
+  useEffect(() => {
+    projects.forEach(async (p) => {
+      const [all, open] = await Promise.all([
+        fhir("GET", `Task?group-identifier=${p.key}&_summary=count`),
+        fhir("GET", `Task?group-identifier=${p.key}&status:not=completed&_summary=count`),
+      ]);
+      setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: all.total } }));
+    });
+  }, [projects]);
+  useEffect(() => {
+    searchAll(`Task?owner=Practitioner/${me}&status:not=completed&_sort=-_lastUpdated&_count=20`).then((r) => setMine(r.map(taskToIssue)));
+    fhir("GET", "Task?_sort=-_lastUpdated&_count=12").then((b) => setRecent((b.entry || []).map((e: any) => taskToIssue(e.resource))));
+  }, [me]);
+  useEffect(() => { if (mine?.length) setTab("assigned"); }, [mine?.length]);
+
+  const list = tab === "assigned" ? mine : recent;
+  return (
+    <div className="page home-page">
+      <div className="page-head"><h1>Your work</h1>
+        <p className="muted">Hi {auth.user ? auth.user.name : <UserName id={me} />}. Every project, issue, sprint, comment and user here is a resource on a plain FHIR R4 server.</p>
+      </div>
+      <h2 className="section-h">Projects</h2>
+      <div className="project-cards">
+        {projects.map((p) => (
+          <Link key={p.id} to={`/p/${p.key}/board`} className="project-card">
+            <div className="row gap-sm">
+              <span className="proj-avatar lg" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
+              <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key} · lead <UserName id={p.lead} /></div></div>
+            </div>
+            <Markdown className="pc-desc" text={p.description.split("\n\n")[0]} />
+            <div className="pc-stats">
+              {counts[p.key] ? <><span><b>{counts[p.key].open}</b> open</span><span><b>{counts[p.key].total}</b> total</span></> : <span className="muted small">counting…</span>}
+              <span className="grow" />
+              <span className="pc-links"><span>Board</span> · <span>Backlog</span></span>
+            </div>
+          </Link>
+        ))}
+      </div>
+      <div className="tabs">
+        <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
+        <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
+      </div>
+      {!list ? <Spinner /> : !list.length ? (
+        <div className="empty-state small"><p className="muted">{tab === "assigned" ? "Nothing assigned to you. Pick something from a board, or use “Assign to me” on any issue." : "No activity yet."}</p></div>
+      ) : (
+        <div className="work-list">
+          {list.map((i) => (
+            <div key={i.id} className="work-row" onClick={() => setQuery("selectedIssue", i.key, false)}>
+              <TypeIcon type={i.type} />
+              <div className="grow">
+                <div className="ellipsis">{i.summary}</div>
+                <div className="muted small">{i.key} · {projects.find((p) => p.key === i.project)?.name}</div>
+              </div>
+              <StatusLozenge column={i.column} />
+              <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>
+              <Avatar id={i.assignee} size={24} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

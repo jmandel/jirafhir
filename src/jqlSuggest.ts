@@ -1,0 +1,188 @@
+// Context-aware JQL typeahead: decides what can come next at the cursor
+// (field, operator, value, keyword, ORDER BY field) and ranks matching options.
+import { COLUMNS, ISSUE_TYPES, PRIORITIES } from "./model";
+
+export interface Vocab {
+  projects: { key: string; name: string }[];
+  users: { login: string; name: string }[];
+  labels: string[];
+  sprints: { name: string; state: string; project: string }[];
+  epics: { key: string; summary: string }[];
+}
+export type SuggestKind = "field" | "operator" | "value" | "keyword" | "function";
+export interface Suggestion { label: string; insert: string; hint?: string; kind: SuggestKind }
+export interface SuggestResult { from: number; to: number; items: Suggestion[]; context: string }
+
+export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
+  { name: "project", hint: "Project key", ops: ["=", "in", "!="] },
+  { name: "status", hint: "Workflow column", ops: ["=", "!=", "in", "not in"] },
+  { name: "type", hint: "Issue type", ops: ["=", "!=", "in", "not in"] },
+  { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
+  { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
+  { name: "reporter", hint: "Task.requester", ops: ["=", "in"] },
+  { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
+  { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
+  { name: "sprint", hint: "Sprint (Basic)", ops: ["=", "in", "is EMPTY", "is not EMPTY"] },
+  { name: "parent", hint: "Epic / parent (part-of)", ops: ["=", "in", "is EMPTY"] },
+  { name: "text", hint: "Summary + description contains", ops: ["~"] },
+  { name: "summary", hint: "Summary contains", ops: ["~"] },
+  { name: "key", hint: "Issue key", ops: ["=", "in"] },
+  { name: "created", hint: "authored-on", ops: [">=", "<=", ">", "<", "="] },
+  { name: "updated", hint: "_lastUpdated", ops: [">=", "<=", ">", "<"] },
+  { name: "resolved", hint: "executionPeriod", ops: [">=", "<=", "is EMPTY", "is not EMPTY"] },
+];
+const ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary"];
+const OP_HINT: Record<string, string> = {
+  "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
+  "is EMPTY": "no value", "is not EMPTY": "has a value", ">=": "on or after", "<=": "on or before", ">": "after", "<": "before",
+};
+
+type Tok = { v: string; start: number; end: number; kind: "word" | "str" | "op" | "lp" | "rp" | "comma" };
+function lex(s: string): Tok[] {
+  const out: Tok[] = [];
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < s.length && s[j] !== c) j++;
+      out.push({ v: s.slice(i + 1, j), start: i, end: Math.min(j + 1, s.length), kind: "str" });
+      i = j + 1; continue;
+    }
+    if ("(),".includes(c)) { out.push({ v: c, start: i, end: i + 1, kind: c === "(" ? "lp" : c === ")" ? "rp" : "comma" }); i++; continue; }
+    const op = s.slice(i).match(/^(!=|>=|<=|=|~|>|<)/);
+    if (op) { out.push({ v: op[1], start: i, end: i + op[1].length, kind: "op" }); i += op[1].length; continue; }
+    const w = s.slice(i).match(/^[^\s(),=!~<>"']+(\(\))?/)!;
+    out.push({ v: w[0], start: i, end: i + w[0].length, kind: "word" }); i += w[0].length;
+  }
+  return out;
+}
+
+const quote = (v: string) => (/^[\w.@()-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
+const up = (t?: Tok) => t?.v.toUpperCase();
+
+function values(field: string, vocab: Vocab): Suggestion[] {
+  const v = (label: string, hint?: string, kind: SuggestKind = "value"): Suggestion => ({ label, insert: quote(label), hint, kind });
+  switch (field) {
+    case "project": return vocab.projects.map((p) => v(p.key, p.name));
+    case "status": return COLUMNS.map((c) => v(c.name, c.category === "done" ? "done category" : c.category === "new" ? "to-do category" : "in-progress category"));
+    case "type": case "issuetype": return ISSUE_TYPES.map((t) => v(t.name));
+    case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
+    case "assignee": case "reporter": case "commenter":
+      return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
+    case "labels": case "label": return vocab.labels.map((l) => v(l));
+    case "sprint":
+      return [
+        { label: "openSprints()", insert: "openSprints()", hint: "active + future", kind: "function" as SuggestKind },
+        { label: "closedSprints()", insert: "closedSprints()", hint: "completed sprints", kind: "function" as SuggestKind },
+        ...vocab.sprints.map((s) => v(s.name, `${s.project} · ${s.state}`)),
+      ];
+    case "parent": case "epic": case "key": return vocab.epics.map((e) => v(e.key, e.summary));
+    case "created": case "updated": case "resolved":
+      return [["-1d", "since yesterday"], ["-7d", "last week"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["startOfDay()", "today"], [new Date().toISOString().slice(0, 10), "a date"]]
+        .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
+    case "text": case "summary": return [{ label: '"…"', insert: '""', hint: "type words to search", kind: "value" }];
+  }
+  return [];
+}
+
+/** Suggestions for the cursor position. `from`/`to` is the span the chosen item replaces. */
+export function suggest(text: string, cursor: number, vocab: Vocab): SuggestResult {
+  const before = text.slice(0, cursor);
+  const toks = lex(before);
+  // The token being typed (touching the cursor) is the partial; everything before it is context.
+  let partial = "";
+  let from = cursor;
+  const last = toks[toks.length - 1];
+  const openQuote = last?.kind === "str" && (last.end - last.start === 1 || before[last.end - 1] !== before[last.start]);
+  if (last && last.end === cursor && (last.kind === "word" || openQuote || (last.kind === "op" && /^[!<>]$/.test(last.v)))) {
+    partial = last.kind === "str" ? before.slice(last.start) : last.v;
+    from = last.start;
+    toks.pop();
+  }
+  // Extend the replaced span over the rest of the word under the cursor.
+  const rest = text.slice(cursor).match(/^[^\s(),"]*/)?.[0] ?? "";
+  const to = cursor + (partial ? rest.length : 0);
+
+  const prev = toks[toks.length - 1];
+  const prev2 = toks[toks.length - 2];
+  let items: Suggestion[] = [];
+  let context = "";
+
+  const orderIdx = toks.findIndex((t, k) => up(t) === "ORDER" && up(toks[k + 1]) === "BY");
+  const fieldNames = FIELDS.map((f) => f.name);
+  // Field governing the current clause: walk back to the nearest field name before an operator/IN.
+  const clauseField = () => {
+    for (let k = toks.length - 1; k >= 0; k--) {
+      const t = toks[k];
+      if (t.kind === "word" && fieldNames.includes(t.v.toLowerCase()) && (toks[k + 1]?.kind === "op" || ["IN", "NOT", "IS"].includes(up(toks[k + 1]) ?? ""))) return t.v.toLowerCase();
+      if (["AND", "OR"].includes(up(t) ?? "")) return null;
+    }
+    return null;
+  };
+  const insideIn = () => {
+    let depth = 0;
+    for (let k = toks.length - 1; k >= 0; k--) {
+      if (toks[k].kind === "rp") depth++;
+      if (toks[k].kind === "lp") { if (depth === 0) return up(toks[k - 1]) === "IN"; depth--; }
+    }
+    return false;
+  };
+
+  if (orderIdx >= 0) {
+    context = "ORDER BY";
+    if (up(prev) === "BY" || prev?.kind === "comma") items = ORDER_FIELDS.map((f) => ({ label: f, insert: f, kind: "field" as SuggestKind }));
+    else if (prev && ORDER_FIELDS.includes(prev.v.toLowerCase())) items = [{ label: "DESC", insert: "DESC", kind: "keyword", hint: "newest / highest first" }, { label: "ASC", insert: "ASC", kind: "keyword" }, { label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
+    else if (["ASC", "DESC"].includes(up(prev) ?? "")) items = [{ label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
+  } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN") {
+    context = "field";
+    items = [...FIELDS.map((f) => ({ label: f.name, insert: f.name, hint: f.hint, kind: "field" as SuggestKind })), { label: "(", insert: "(", hint: "group with parentheses", kind: "keyword" }];
+    if (!prev) items.push({ label: "ORDER BY", insert: "ORDER BY", kind: "keyword" });
+  } else if (prev.kind === "word" && fieldNames.includes(prev.v.toLowerCase()) && !(prev2?.kind === "op")) {
+    const f = FIELDS.find((x) => x.name === prev.v.toLowerCase())!;
+    context = `operator for ${f.name}`;
+    items = f.ops.map((o) => ({ label: o, insert: o === "in" || o === "not in" ? `${o} (` : o, hint: OP_HINT[o], kind: "operator" as SuggestKind }));
+  } else if (up(prev) === "IS") {
+    items = [{ label: "EMPTY", insert: "EMPTY", kind: "keyword" }, { label: "not EMPTY", insert: "not EMPTY", kind: "keyword" }];
+  } else if (up(prev) === "NOT" && up(prev2) === "IS") {
+    items = [{ label: "EMPTY", insert: "EMPTY", kind: "keyword" }];
+  } else if (up(prev) === "NOT") {
+    items = [{ label: "in (", insert: "in (", kind: "operator" }];
+  } else if (prev.kind === "op" || (up(prev) === "IN" ) || (insideIn() && (prev.kind === "lp" || prev.kind === "comma"))) {
+    const f = clauseField();
+    context = f ? `value for ${f}` : "value";
+    if (up(prev) === "IN") items = [{ label: "(", insert: "(", kind: "keyword" }, ...(f === "sprint" ? values(f, vocab).filter((x) => x.kind === "function") : [])];
+    else items = f ? values(f, vocab) : [];
+  } else if (insideIn()) {
+    context = "list";
+    items = [{ label: ",", insert: ",", hint: "another value", kind: "keyword" }, { label: ")", insert: ")", hint: "close list", kind: "keyword" }];
+  } else {
+    // A complete clause precedes the cursor.
+    context = "keyword";
+    let depth = 0;
+    for (const t of toks) depth += t.kind === "lp" ? 1 : t.kind === "rp" ? -1 : 0;
+    items = [
+      { label: "AND", insert: "AND", kind: "keyword", hint: "both must match" },
+      { label: "OR", insert: "OR", kind: "keyword", hint: "either matches (_filter)" },
+      ...(depth > 0 ? [{ label: ")", insert: ")", kind: "keyword" as SuggestKind, hint: "close group" }] : []),
+      { label: "ORDER BY", insert: "ORDER BY", kind: "keyword", hint: "sort results" },
+    ];
+  }
+
+  const p = partial.replace(/^["']/, "").toLowerCase();
+  if (p) {
+    const scored = items
+      .map((it) => {
+        const l = it.label.toLowerCase(), h = (it.hint ?? "").toLowerCase();
+        const score = l.startsWith(p) ? 0 : l.split(/[\s._-]+/).some((w) => w.startsWith(p)) ? 1 : l.includes(p) ? 2 : h.includes(p) ? 3 : 9;
+        return { it, score };
+      })
+      .filter((x) => x.score < 9)
+      .sort((a, b) => a.score - b.score);
+    items = scored.map((x) => x.it);
+    // Don't offer exactly what is already typed as the only choice.
+    if (items.length === 1 && items[0].insert.toLowerCase() === partial.toLowerCase()) items = [];
+  }
+  return { from, to, items: items.slice(0, 14), context };
+}
