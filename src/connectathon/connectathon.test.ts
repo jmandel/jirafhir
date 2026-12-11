@@ -130,8 +130,8 @@ describe.skipIf(!hasData)("readiness on Connectathon 44 (docs/connectathon-resea
   test("26 tracks", () => expect(tracks.length).toBe(26));
   test("kickoff: 10 of 26 have no date; 3 dated outside Dec 8-18; only 10 give a join link", () => {
     expect(count("kickoff-dated")).toBe(10);
-    expect(count("kickoff-in-window") - count("kickoff-dated")).toBe(3);
-    expect(failing("kickoff-in-window").filter((id: string) => !failing("kickoff-dated").includes(id))).toEqual(["504662061", "506659213", "515408082"]); // FHIRcast Dec 7, Eye Care Nov 23, FAST Consent 2027
+    const outside = checks.filter((x: any) => !x.c["kickoff-in-window"].ok && x.c["kickoff-in-window"].severity !== "info").map((x: any) => x.id).sort();
+    expect(outside).toEqual(["504662061", "506659213", "515408082"]); // FHIRcast Dec 7, Eye Care Nov 23, FAST Consent "2027"
     expect(26 - count("kickoff-link")).toBe(10);
   });
   test("recording: 4 of the 9 tracks whose kickoff fell before Dec 11 have posted one", () => {

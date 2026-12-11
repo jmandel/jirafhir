@@ -6,7 +6,8 @@
 //
 // `detail` says what was found (with the offending text where there is some), so a failing check
 // can become a Task with enough context. Severity: error = the template requires it and a
-// participant can't prepare without it; warning = should be fixed; info = not due yet.
+// participant can't prepare without it; warning = should be fixed; info = not due yet or not
+// applicable (an info check is left out of readinessScore whether or not it is ok).
 
 import type { EventDates, EventPage, Scenario, Track } from "./model";
 
@@ -148,7 +149,8 @@ export function readiness(t: Track, ev: EventDates, asOf: string): Check[] {
     const inWindow = !w || (k.date! >= w.start && k.date! <= w.end);
     add("kickoff-in-window", "Kickoff call is in the event's kickoff window", inWindow, w ? `${k.date} ${inWindow ? "is" : "is not"} within ${w.start} – ${w.end}` : "the event gives no kickoff window", "error", "kickoff");
   } else {
-    add("kickoff-in-window", "Kickoff call is in the event's kickoff window", false, "no kickoff date to check", "error", "kickoff");
+    // Not applicable without a date (kickoff-dated already fails); info, so it doesn't count twice in the score.
+    add("kickoff-in-window", "Kickoff call is in the event's kickoff window", false, "no kickoff date to check", "info", "kickoff");
   }
   add("kickoff-link", "Kickoff call has a join link", has(k.link), has(k.link) ? k.link! : "no join link or joining instructions", "error", "kickoff");
   if (has(k.date) && k.date! < asOf) {
