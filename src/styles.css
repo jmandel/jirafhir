@@ -971,10 +971,14 @@ thead .fr-sticky { background: var(--bg-sunken); }
 /* connectathon event and track pages (src/connectathon/*): plain prose and lists */
 .cat-example { margin-left: 6px; vertical-align: 1px; }
 .cat-page-simple .page-head { margin-bottom: 20px; }
-.cat-page-simple .view-tabs { overflow-x: auto; scrollbar-width: none; margin-top: 14px; }
+.cat-page-simple .view-tabs { overflow-x: auto; scrollbar-width: none; margin-top: 22px; }
 .cat-page-simple .view-tab { white-space: nowrap; }
 .cat-head-row h1 { overflow-wrap: anywhere; min-width: 0; }
 .cat-lede { font-size: 16px; line-height: 24px; margin: 8px 0 0; max-width: 70ch; }
+.cat-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 14px 0 0; font-size: 14px; line-height: 21px; max-width: 70ch; }
+.cat-facts dt { color: var(--text-subtlest); font-weight: 500; }
+.cat-facts dd { margin: 0; color: var(--text); }
+.cat-page-simple .cat-draft-note { margin-top: 10px; }
 .cat-meta { color: var(--text-subtle); margin: 6px 0 0; max-width: 70ch; overflow-wrap: anywhere; }
 .page-head p.cat-meta { margin-top: 6px; }
 .cat-sep { color: var(--text-subtlest); }

@@ -103,12 +103,20 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
     <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
-        {leads.length > 0 && (
-          <p className="cat-meta">Led by {leads.map((l, i) => (
-            <React.Fragment key={l.id}>{i > 0 && (i === leads.length - 1 ? " and " : ", ")}{l.email ? <a href={`mailto:${l.email}`}>{l.name}</a> : l.name}</React.Fragment>
-          ))}</p>
+        {(leads.length > 0 || links.length > 0) && (
+          <dl className="cat-facts">
+            {leads.length > 0 && <>
+              <dt>{leads.length === 1 ? "Lead" : "Leads"}</dt>
+              <dd>{leads.map((l) => l.name).join(", ")}
+                {leads.some((l) => l.email) && <> <span className="cat-sep" aria-hidden>·</span> <a href={`mailto:${leads.filter((l) => l.email).map((l) => l.email).join(",")}`}>Email {leads.length === 1 ? "the lead" : "the leads"}</a></>}
+              </dd>
+            </>}
+            {links.length > 0 && <>
+              <dt>Links</dt>
+              <dd>{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</dd>
+            </>}
+          </dl>
         )}
-        {links.length > 0 && <p className="cat-meta cat-links-row">{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</p>}
         {t.draft && <p className="cat-meta cat-draft-note">Unpublished changes by {names(t.draft.authors)} · <Link to={editHref(page!, spaceHome(space.key))}>Open the draft</Link></p>}
       </TrackHead>
 
