@@ -63,11 +63,21 @@ export function prune(x: any): any {
 
 // ---------------- JSON Patch ----------------
 
+/**
+ * Names that reach JavaScript's object machinery instead of a FHIR element (`a.__proto__` is
+ * Object.prototype): never FHIR names, so a patch naming one is refused rather than walked.
+ */
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+function safeKey(k: string, path?: string) {
+  if (UNSAFE_KEYS.has(k)) throw new PatchError(`${path ?? k}: "${k}" is not an element name`, path, 400);
+  return k;
+}
+
 function pointer(path: string): string[] {
   if (typeof path !== "string") throw new PatchError("A JSON Patch path must be a string", undefined, 400);
   if (path === "") return [];
   if (!path.startsWith("/")) throw new PatchError(`Bad JSON Pointer ${path} (it must start with /)`, path, 400);
-  return path.slice(1).split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  return path.slice(1).split("/").map((s) => safeKey(s.replace(/~1/g, "/").replace(/~0/g, "~"), path));
 }
 
 function arrayIndex(arr: any[], tok: string, path: string, forAdd: boolean): number {
@@ -85,7 +95,7 @@ function locate(doc: any, path: string): { parent: any; key: string } {
   let cur = doc;
   for (const t of toks.slice(0, -1)) {
     if (Array.isArray(cur)) cur = cur[arrayIndex(cur, t, path, false)];
-    else if (cur && typeof cur === "object" && t in cur) cur = cur[t];
+    else if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, t)) cur = cur[t];
     else throw new PatchError(`${path}: there is nothing at ${"/" + toks.slice(0, toks.indexOf(t) + 1).join("/")}`, path);
   }
   if (cur === null || typeof cur !== "object") throw new PatchError(`${path}: the parent is not an object or array`, path);
@@ -217,7 +227,7 @@ export function parseFhirPath(src: string): Ast {
     if (/^\d/.test(t)) { p++; return { t: "lit", v: Number(t) }; }
     if (t === "true" || t === "false") { p++; return { t: "lit", v: t === "true" }; }
     if (t === "$this") { p++; return { t: "this" }; }
-    const name = t.startsWith("#") ? t.slice(1) : t;
+    const name = safeKey(t.startsWith("#") ? t.slice(1) : t, src);
     if (isIdent(t) || t.startsWith("#")) {
       p++;
       if (peek() === "(") return call({ t: "this" }, name);
@@ -231,7 +241,7 @@ export function parseFhirPath(src: string): Ast {
       if (peek() === ".") {
         p++;
         const t = eat();
-        const name = t.startsWith("#") ? t.slice(1) : t;
+        const name = safeKey(t.startsWith("#") ? t.slice(1) : t, src);
         if (!isIdent(t) && !t.startsWith("#")) throw new PatchError(`Expected a name after . in ${src}`, src);
         e = peek() === "(" ? call(e, name) : { t: "member", of: e, name };
       } else if (peek() === "[") {
@@ -345,6 +355,7 @@ function partsToElement(parts: any[]): any {
   const counts = new Map<string, number>();
   for (const q of parts) counts.set(q.name, (counts.get(q.name) ?? 0) + 1);
   for (const q of parts) {
+    safeKey(q.name);
     const v = partValue(q)?.value;
     if (v === undefined) continue;
     if (REPEATING.has(q.name) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
@@ -368,6 +379,7 @@ export function readFhirPathPatch(params: any): FpOp[] {
     if (!["add", "insert", "delete", "replace", "move"].includes(type)) throw new PatchError(`Operation ${k}: type must be add, insert, delete, replace or move (got ${type ?? "none"})`, undefined, 400);
     const op: FpOp = { type, path: str("path"), name: str("name"), value: partValue(part("value")), index: int("index"), source: int("source"), destination: int("destination") };
     if (!op.path) throw new PatchError(`Operation ${k} (${type}) needs a path`, undefined, 400);
+    if (op.name != null) safeKey(op.name, op.path);
     if (type === "add" && (!op.name || !op.value)) throw new PatchError(`Operation ${k} (add) needs a name and a value`, op.path, 400);
     if ((type === "insert" || type === "replace") && !op.value) throw new PatchError(`Operation ${k} (${type}) needs a value`, op.path, 400);
     if (type === "insert" && op.index == null) throw new PatchError(`Operation ${k} (insert) needs an index`, op.path, 400);
