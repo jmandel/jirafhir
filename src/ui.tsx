@@ -11,6 +11,8 @@ const TYPE_STYLE: Record<IssueType, { bg: string; path: string }> = {
   bug: { bg: "#E5493A", path: "M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" },
   improvement: { bg: "#63BA3C", path: "M8 3.5 12 8H9.5v4.5h-3V8H4z" },
   subtask: { bg: "#4BADE8", path: "M4.5 4.5h4v4h-4zM7.5 7.5h4v4h-4z" },
+  // A form request: a clipboard (dark, so it is told apart from the light-blue task by lightness too).
+  "fill-form": { bg: "#5E4DB2", path: "M6 2.5h4v1.5H6zM4.5 3.5h1v1h5v-1h1v10h-7zM6 7h4v1H6zm0 2.5h4v1H6z" },
 };
 export function TypeIcon({ type, size = 16 }: { type: IssueType; size?: number }) {
   const s = TYPE_STYLE[type] ?? TYPE_STYLE.task;

@@ -2,7 +2,10 @@
 // users in with GitHub. All application data lives in the FHIR server.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
-import { CS_KIND, EXT } from "./src/model";
+import { CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, issueToTask, type Issue } from "./src/model";
+import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
+import { extractIssue, readMapping } from "./src/forms/extract";
+import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -70,6 +73,12 @@ function sanitizePractitioner(body: any) {
 
 const practitionerId = (login: string) => "gh-" + login.toLowerCase().replace(/[^a-z0-9-]/g, "-");
 
+/** A read from the FHIR server that skips HAPI's search cache (counts and lists must be current). */
+async function read(path: string): Promise<any> {
+  const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+  return r.ok ? r.json() : undefined;
+}
+
 async function upstream(method: string, path: string, body?: any) {
   const r = await fetch(`${UPSTREAM}/${path}`, {
     method,
@@ -91,9 +100,26 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Basic: sprints are open to everyone; saved filters only to their author.
 //  - Group (spaces): no creates or deletes. An update may either bump the issue counter by
 //    one, or add and remove members (open to everyone for now); nothing else may change.
-//  - Provenance is written only by this proxy, with the acting user as the agent.
-// A new kind (forms, responses...) adds its resource type and rule to RULES.
+//  - Questionnaire (forms): a create is stamped with the form-owner extension and publisher
+//    (the acting user). Only the owner may change or delete a form; its url and version never
+//    change; a new version (new id, same url) may be added only by the owner; a form with
+//    responses cannot be deleted (retire it instead).
+//  - QuestionnaireResponse: a create is stamped with author = the acting user. Without an
+//    account a response is accepted only for a form with form-public = true, only submitted
+//    (completed), and recorded as author "Anonymous". The form (questionnaire canonical) must
+//    resolve and be active. Only the author may update one: in-progress -> in-progress or
+//    completed, completed or amended -> amended. The author or the form's owner may delete it.
+//    When a response becomes completed, in the same transaction:
+//      - the fill-form Task it answers (form-request extension) moves to Done, with the
+//        response as its output;
+//      - if the form has the form-creates-issue mapping, a new issue is created in the mapped
+//        space (counter bump on the Group under If-Match + Task POST), linked to the response,
+//        and the response gets a response-issue extension pointing at it.
+//  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
+// Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
+/** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */
+interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -124,14 +150,101 @@ function groupSettings(g: any): string {
 const counterOf = (g: any) => g?.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
 const membersOf = (g: any) => JSON.stringify((g?.member || []).map((m: any) => m.entity?.reference ?? "").sort());
 
-type Rule = (w: Write, who: string, all: Write[]) => void;
+type Rule = (w: Write, who: string | undefined, all: Write[], extra: Extra[]) => void | Promise<void>;
+
+/** Every version of a form, by its url. */
+const versionsOf = async (url: string): Promise<any[]> => ((await read(`Questionnaire?url=${encodeURIComponent(url)}&_count=100`))?.entry || []).map((e: any) => e.resource);
+/** The form a canonical names: url|version exactly, or the latest version of a plain url. */
+async function resolveForm(canonical: string | undefined) {
+  if (!canonical) return undefined;
+  const [url, version] = canonical.split("|");
+  const vs = (await versionsOf(url)).filter((q) => !version || q.version === version);
+  return vs.sort((a, b) => versionNumber(a) - versionNumber(b)).pop();
+}
+async function countResponses(canonical: string) {
+  return (await read(`QuestionnaireResponse?questionnaire=${encodeURIComponent(canonical)}&_summary=count`))?.total ?? 0;
+}
+const STATUS_NEXT: Record<string, string[]> = { "in-progress": ["in-progress", "completed"], completed: ["amended"], amended: ["amended"] };
+
+/**
+ * A response to a form request (form-request extension -> a fill-form Task): the request must
+ * ask for this form; once the response is submitted, the request moves to Done.
+ */
+async function closeRequests(qr: any, qrRef: string, form: any, who: string | undefined, all: Write[], extra: Extra[]) {
+  const reqs = (qr.extension || []).filter((e: any) => e.url === EXT_FORM.request);
+  if (reqs.length > 1) throw new Denied(422, "A response answers at most one form request", "invalid");
+  for (const e of reqs) {
+    const id = refId(e.valueReference?.reference, "Task");
+    const t = id ? await read(`Task/${id}`) : undefined;
+    if (!id || !t || !isFillForm(t)) throw new Denied(422, `form-request must point at a form request (a fill-form Task); ${e.valueReference?.reference ?? "nothing"} is not one`, "invalid");
+    const asked = requestedForm(t)?.split("|")[0];
+    if (asked !== form.url) throw new Denied(422, `Task/${id} asks for ${asked ?? "no form"}, not ${form.url}`, "invalid");
+    if (qr.status !== "completed") continue;
+    if (t.status === "completed" || t.status === "cancelled") continue;
+    if (all.some((w) => w.type === "Task" && w.id === id) || extra.some((x) => x.request.url === `Task/${id}`)) continue;
+    extra.push({ resource: completeRequest(t, qrRef, who), request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${t.meta.versionId}"` }, activity: "UPDATE" });
+  }
+}
+
+/** A submitted response to a form with the form-creates-issue mapping: create the issue and link both ways. */
+async function createIssueFrom(qr: any, qrRef: string, form: any, who: string | undefined, extra: Extra[]) {
+  const m = readMapping(form);
+  const x = m && extractIssue(form, qr, m);
+  if (!m || !x) return;
+  const groupId = form.useContext?.find((u: any) => u.valueReference?.reference?.startsWith("Group/"))?.valueReference.reference.slice(6);
+  const g = x.space
+    ? (await read(`Group?identifier=${encodeURIComponent(`${SYS_SPACE_KEY}|${x.space}`)}`))?.entry?.[0]?.resource
+    : groupId ? await read(`Group/${groupId}`) : undefined;
+  const key = g?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
+  if (!g || !key) throw new Denied(422, `The form creates issues in space ${x.space ?? groupId ?? "(none)"}, which does not exist`, "invalid");
+  const n = counterOf(g) + 1;
+  const group = { ...g, extension: (g.extension || []).filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n }) };
+  // New issues go to the bottom of the backlog.
+  const top = (await read(`Task?group-identifier=${encodeURIComponent(key)}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
+  const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
+  const now = new Date().toISOString();
+  const issue: Issue = {
+    id: "", key: `${key}-${n}`, space: key, summary: x.summary, description: x.description, type: x.type ?? "task", column: "backlog",
+    priority: x.priority ?? "urgent", labels: x.labels, links: [], rank, created: now, updated: now, reporter: who, modifiedBy: who,
+  };
+  const task = issueToTask(issue);
+  delete task.id;
+  // The link's target is the response; for a new response that is its urn:uuid in this transaction.
+  task.extension.push({ url: EXT.link, extension: [{ url: "type", valueCode: "relates to" }, { url: "target", valueReference: { reference: qrRef } }] });
+  const taskUrl = `urn:uuid:${crypto.randomUUID()}`;
+  extra.push({ resource: group, request: { method: "PUT", url: `Group/${g.id}`, ifMatch: `W/"${g.meta.versionId}"` }, activity: "UPDATE" });
+  extra.push({ resource: task, fullUrl: taskUrl, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${encodeURIComponent(`${SYS_ISSUE_KEY}|${issue.key}`)}` }, activity: "CREATE" });
+  qr.extension = [...(qr.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue), { url: EXT_FORM.responseIssue, valueReference: { reference: taskUrl } }];
+}
+
+async function practitionerName(id: string) {
+  const p = await read(`Practitioner/${id}?_elements=name`);
+  return p?.name?.[0]?.text ?? id;
+}
 /** The write rule for each writable resource type (see the list above). */
 const RULES: Record<string, Rule> = {
-  Task(w, who) {
+  async Task(w, who, all, extra) {
     const r = w.resource;
+    // Deleting an issue that a form response created: drop the response's response-issue
+    // reference in the same transaction, or HAPI would refuse the delete.
+    if (w.method === "DELETE") {
+      for (const l of (w.current?.extension || []).filter((e: any) => e.url === EXT.link)) {
+        const qrId = refId(l.extension?.find((x: any) => x.url === "target")?.valueReference?.reference, "QuestionnaireResponse");
+        const qr = qrId && !all.some((x) => x.type === "QuestionnaireResponse" && x.id === qrId) ? await read(`QuestionnaireResponse/${qrId}`) : undefined;
+        if (!qr?.extension?.some((e: any) => e.url === EXT_FORM.responseIssue && e.valueReference?.reference === `Task/${w.id}`)) continue;
+        const extension = qr.extension.filter((e: any) => e.url !== EXT_FORM.responseIssue);
+        const { extension: _e, ...rest } = qr;
+        extra.push({ resource: extension.length ? { ...rest, extension } : rest, request: { method: "PUT", url: `QuestionnaireResponse/${qrId}`, ifMatch: `W/"${qr.meta.versionId}"` }, activity: "UPDATE" });
+      }
+    }
     if (r) {
       r.extension = (r.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
       r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
+    }
+    // A form request names the form (input) and the person asked (owner).
+    if (r && isFillForm(r)) {
+      if (!/^Practitioner\/[^/]+$/.test(r.owner?.reference ?? "")) throw new Denied(422, "A form request (fill-form) needs owner = the Practitioner asked to fill it in", "invalid");
+      if (!(await resolveForm(requestedForm(r)))) throw new Denied(422, `A form request (fill-form) needs input.valueCanonical = an existing form (got ${requestedForm(r) ?? "none"})`, "invalid");
     }
   },
   Communication(w, who, all) {
@@ -168,12 +281,82 @@ const RULES: Record<string, Rule> = {
     if (!bump && !members) throw new Denied(403, "Spaces are read-only, apart from bumping the issue counter by one or changing the members");
     if ((r.member || []).some((m: any) => !/^Practitioner\/[^/]+$/.test(m.entity?.reference ?? "") || Object.keys(m).some((k) => k !== "entity"))) throw new Denied(403, "A space's members are Practitioner references, nothing else");
   },
+  async Questionnaire(w, who) {
+    const r = w.resource, cur = w.current;
+    if (cur) {
+      const owner = ownerOf(cur);
+      if (owner !== who) throw new Denied(403, `Only the form's owner (${owner ?? "nobody"}) can ${w.method === "DELETE" ? "delete" : "change"} Questionnaire/${w.id}`);
+      if (w.method === "DELETE") {
+        const only = (await versionsOf(cur.url)).length <= 1;
+        const n = await countResponses(only ? cur.url : `${cur.url}|${cur.version}`);
+        if (n) throw new Denied(409, `Questionnaire/${w.id} has ${n} response${n === 1 ? "" : "s"}; retire it instead of deleting it`, "conflict");
+        return;
+      }
+      if (r.url !== cur.url) throw new Denied(403, `A form's url cannot change (${cur.url}); save a new version instead`);
+      if (r.version !== cur.version) throw new Denied(403, `A form's version cannot change in place (${cur.version}); a new version is a new Questionnaire with the same url`);
+      // The owner and publisher stay as they were set when the form was created.
+      r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.owner), ...(cur.extension || []).filter((e: any) => e.url === EXT_FORM.owner)];
+      if (cur.publisher) r.publisher = cur.publisher; else delete r.publisher;
+      return;
+    }
+    // A create: a new form, or a new version of one (same url).
+    if (r.url) {
+      const versions = await versionsOf(r.url);
+      if (versions.length) {
+        const owner = ownerOf([...versions].sort((a, b) => versionNumber(a) - versionNumber(b)).pop());
+        if (owner !== who) throw new Denied(403, `Only the owner of ${r.url} (${owner ?? "nobody"}) can add a version of it`);
+        if (versions.some((v) => v.version === r.version)) throw new Denied(409, `Version ${r.version ?? "(none)"} of ${r.url} already exists`, "conflict");
+      }
+    } else r.url = `${NS}/Questionnaire/${w.id ?? crypto.randomUUID()}`;
+    r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.owner), { url: EXT_FORM.owner, valueReference: { reference: `Practitioner/${who}` } }];
+    r.publisher = await practitionerName(who!);
+  },
+  async QuestionnaireResponse(w, who, all, extra) {
+    const r = w.resource, cur = w.current;
+    const author = refId(cur?.author?.reference, "Practitioner");
+    if (w.method === "DELETE") {
+      if (author && author === who) return;
+      const form = await resolveForm(cur?.questionnaire);
+      if (form && ownerOf(form) === who) return;
+      throw new Denied(403, `Only the author of a response or the form's owner can delete it (QuestionnaireResponse/${w.id} is by ${author ?? cur?.author?.display ?? "nobody"})`);
+    }
+    let form: any;
+    if (cur) {
+      if (!author || author !== who) throw new Denied(403, `Only the author of a response can change it (QuestionnaireResponse/${w.id} is by ${author ?? cur.author?.display ?? "nobody"})`);
+      if (r.questionnaire !== cur.questionnaire) throw new Denied(403, "A response's form (questionnaire) cannot change");
+      const next = STATUS_NEXT[cur.status] ?? [];
+      if (!next.includes(r.status)) throw new Denied(403, `A ${cur.status} response can become ${next.join(" or ") || "nothing else"}, not ${r.status}`);
+      r.author = cur.author;
+      // The issue link is the proxy's to write; keep whatever the stored version has.
+      r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue), ...(cur.extension || []).filter((e: any) => e.url === EXT_FORM.responseIssue)];
+      form = await resolveForm(r.questionnaire);
+    } else {
+      form = await resolveForm(r.questionnaire);
+      if (!form) throw new Denied(422, `The form ${r.questionnaire ?? "(no questionnaire)"} does not exist on this server`, "invalid");
+      if (form.status !== "active") throw new Denied(403, `“${form.title ?? form.name ?? form.id}” is ${form.status}, not open for responses`);
+      if (!["in-progress", "completed"].includes(r.status)) throw new Denied(403, `A new response is in-progress or completed, not ${r.status}`);
+      if (!who) {
+        if (!isPublic(form)) throw new Denied(401, `“${form.title ?? form.id}” is not public; choose an account (X-JiraFHIR-Acting-As) to answer it`, "login");
+        if (r.status !== "completed") throw new Denied(403, "Without an account a response can only be submitted (completed), not saved as a draft");
+        if (r.extension?.some((e: any) => e.url === EXT_FORM.request)) throw new Denied(403, "A response to a form request needs an account");
+      }
+      r.author = who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" };
+      r.extension = (r.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue);
+    }
+    if (!r.extension.length) delete r.extension;
+    r.authored = new Date().toISOString();
+    const ref = w.method === "POST" ? w.fullUrl! : `QuestionnaireResponse/${w.id}`;
+    if (form) await closeRequests(r, ref, form, who, all, extra);
+    const submitted = r.status === "completed" && (!cur || cur.status === "in-progress");
+    if (submitted && form && !r.extension?.some((e: any) => e.url === EXT_FORM.responseIssue)) await createIssueFrom(r, ref, form, who, extra);
+  },
 };
 
 /** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
-function check(w: Write, who: string, all: Write[]) {
+async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[]) {
   const rule = RULES[w.type];
   if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
+  if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes", "login");
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
@@ -182,10 +365,10 @@ function check(w: Write, who: string, all: Write[]) {
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
   if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
-  rule(w, who, all);
+  await rule(w, who, all, extra);
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", who: string) {
+function provenance(target: string, activity: "CREATE" | "UPDATE", who: string | undefined) {
   return {
     resourceType: "Provenance",
     // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
@@ -195,15 +378,19 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", who: string) 
     activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
     agent: [{
       type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
-      who: { reference: `Practitioner/${who}` },
+      // Anonymous: a submission to a public form without an account.
+      who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
     }],
   };
 }
 
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
-async function buildTransaction(writes: Write[], who: string) {
+async function buildTransaction(writes: Write[], who: string | undefined) {
   await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
-  for (const w of writes) check(w, who, writes);
+  // Creates get their urn:uuid up front, so writes the rules add can refer to them.
+  for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
+  const extra: Extra[] = [];
+  for (const w of writes) await check(w, who, writes, extra);
   const entry: any[] = writes.map((w) => ({
     ...(w.fullUrl ? { fullUrl: w.fullUrl } : {}),
     ...(w.resource ? { resource: w.resource } : {}),
@@ -223,11 +410,16 @@ async function buildTransaction(writes: Write[], who: string) {
     const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
     entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", who), request: { method: "POST", url: "Provenance" } });
   }
-  return { resourceType: "Bundle", type: "transaction", entry };
+  // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
+  for (const x of extra) {
+    entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
+    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, who), request: { method: "POST", url: "Provenance" } });
+  }
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
 }
 
 /** A write from the browser: a single POST/PUT/DELETE or a transaction Bundle. */
-async function write(req: Request, path: string, json: any, who: string): Promise<Response> {
+async function write(req: Request, path: string, json: any, who: string | undefined): Promise<Response> {
   const single = path !== "";
   let writes: Write[];
   if (!single) {
@@ -243,13 +435,20 @@ async function write(req: Request, path: string, json: any, who: string): Promis
     const method = req.method as Write["method"];
     writes = [{ method, ...parseUrl(method, path), resource: json, ifMatch: req.headers.get("if-match") ?? undefined, ifNoneExist: req.headers.get("if-none-exist") ?? undefined }];
   }
-  const tx = await buildTransaction(writes, who);
-  const r = await fetch(UPSTREAM, {
-    method: "POST",
-    headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
-    body: JSON.stringify(tx),
-  });
-  const res = await r.json();
+  // An issue created from a form response bumps a space's counter under If-Match. If someone
+  // else took that number first (409), build the transaction again from fresh reads.
+  let r: Response, res: any;
+  for (let tries = 0; ; tries++) {
+    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), who);
+    r = await fetch(UPSTREAM, {
+      method: "POST",
+      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
+      body: JSON.stringify(tx),
+    });
+    res = await r.json();
+    if (r.status === 409 && bumpsCounter && tries < 4) continue;
+    break;
+  }
   const headers = new Headers({ "content-type": "application/fhir+json" });
   if (!r.ok) return fhirResponse(res, r.status, headers);
   if (!single) {
@@ -310,8 +509,8 @@ async function proxy(req: Request): Promise<Response> {
       const r = await fetch(`${UPSTREAM}/Practitioner`, { method: "POST", headers, body: JSON.stringify(p) });
       return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
     } else {
+      // No account: refused per write in check(), apart from answering a public form.
       const who = await actor(req);
-      if (!who) return Response.json(outcome("login", "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes"), { status: 401 });
       try {
         return await write(req, path, json, who);
       } catch (e) {

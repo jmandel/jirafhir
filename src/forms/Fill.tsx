@@ -4,7 +4,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { Markdown } from "../markdown";
 import { saveResponse } from "./api";
 import {
-  buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
+  EXT_FORM, buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
   keyOf, optionAnswer, optionLabel, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
   walkItems, type Answer, type PrefillValues, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
@@ -15,7 +15,7 @@ export interface FormFillProps {
   response?: QuestionnaireResponse;
   /** Practitioner id of the person filling it in; leave out for an anonymous response. */
   author?: string;
-  /** "Task/<id>" when the form is filled because someone asked for it. */
+  /** "Task/<id>" when the form is filled because someone asked for it (stored in the form-request extension). */
   basedOn?: string;
   /** What the response is about, e.g. "Group/track-imaging" for a track page or sign-up. */
   subject?: string;
@@ -80,7 +80,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
     questionnaire: canonicalOf(q),
     status,
     ...(author ? { author: { reference: `Practitioner/${author}` } } : {}),
-    ...(basedOn ? { basedOn: [{ reference: basedOn }] } : saved?.basedOn ? { basedOn: saved.basedOn } : {}),
+    ...(basedOn ? { extension: [{ url: EXT_FORM.request, valueReference: { reference: basedOn } }] } : saved?.extension ? { extension: saved.extension } : {}),
     ...(subject ? { subject: { reference: subject } } : saved?.subject ? { subject: saved.subject } : {}),
     item: buildItems(q, state),
   });

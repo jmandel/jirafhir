@@ -62,7 +62,7 @@ export const RESOLUTIONS: { id: Resolution; name: string; taskStatus: "completed
 export const resolutionName = (r?: Resolution) => RESOLUTIONS.find((x) => x.id === r)?.name;
 export const BOARD_COLUMNS: ColumnId[] = ["todo", "inprogress", "review", "done"];
 
-export type IssueType = "epic" | "story" | "task" | "bug" | "improvement" | "subtask";
+export type IssueType = "epic" | "story" | "task" | "bug" | "improvement" | "subtask" | "fill-form";
 export const ISSUE_TYPES: { id: IssueType; name: string }[] = [
   { id: "epic", name: "Epic" },
   { id: "story", name: "Story" },
@@ -70,7 +70,12 @@ export const ISSUE_TYPES: { id: IssueType; name: string }[] = [
   { id: "bug", name: "Bug" },
   { id: "improvement", name: "Improvement" },
   { id: "subtask", name: "Sub-task" },
+  // A request for someone to fill in a form (src/forms/requests.ts): Task.input is the form's
+  // canonical, Task.owner the person asked. Created from a form, never picked by hand.
+  { id: "fill-form", name: "Form request" },
 ];
+/** Issue types a person can pick when creating or retyping an issue. */
+export const PICKABLE_TYPES = ISSUE_TYPES.filter((t) => t.id !== "fill-form");
 
 // Task.priority only has four codes; Jira's labels sit on top of them.
 export type Priority = "stat" | "asap" | "urgent" | "routine";
@@ -203,6 +208,8 @@ export function issueToTask(i: Issue): any {
     ...(i.due ? { restriction: { period: { end: i.due } } } : {}),
     ...(i.description ? { note: [{ text: i.description }] } : {}),
   };
+  // Elements the issue fields don't cover (a form request's input and output) are kept as they are.
+  for (const k of ["input", "output", "focus", "for", "basedOn"]) if (i.raw?.[k]) t[k] = i.raw[k];
   return t;
 }
 
