@@ -11,6 +11,7 @@ import {
 } from "../ui";
 import { epicColor } from "./common";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -57,6 +58,8 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
     return () => document.removeEventListener("keydown", onKey);
   }, []);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const phone = useIsPhone();
+  const [detailsOpen, setDetailsOpen] = useState(false); // phones collapse Details; wider screens always show it
   const all = data ? [...data.issues.values()] : [];
   const epics = all.filter((x) => x.type === "epic" && x.id !== i.id);
   const parent = i.parent ? data?.issues.get(i.parent) : undefined;
@@ -94,6 +97,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               <LinkIssue issue={i} />
             </div>
           )}
+          {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           <h3 className="section-h">Description</h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
@@ -144,14 +148,16 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
         </div>
 
         <aside className="issue-side">
-          <div className="row gap-sm">
+          <div className="row gap-sm side-status">
             <Picker options={COLUMNS.map((c) => ({ value: c.id, label: c.name, icon: <StatusLozenge column={c.id} /> }))} value={i.column} onPick={(c: ColumnId) => save({ column: c })} search={false} className={`status-btn cat-${COLUMNS.find((c) => c.id === i.column)!.category}`} title="Change status">
               {COLUMNS.find((c) => c.id === i.column)!.name} <Icon name="chevron" size={12} />
             </Picker>
             {i.column !== "done" && writable && <button className="btn btn-sm" onClick={() => save({ column: "done" })}>✓ Done</button>}
           </div>
-          <div className="details">
-            <div className="details-head">Details</div>
+          <div className={`details ${phone && !detailsOpen ? "collapsed" : ""}`}>
+            {phone
+              ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>
+              : <div className="details-head">Details</div>}
             <Field label="Assignee">
               <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
                 <Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} />
@@ -172,6 +178,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                 </Picker>
               </Field>
             )}
+            {i.type !== "epic" && <>
             <Field label="Sprint">
               <Picker options={[{ value: undefined, label: "None (backlog)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state }))]} value={i.sprint} onPick={(v) => save({ sprint: v, ...(v && i.column === "backlog" ? { column: "todo" as ColumnId } : {}) })} className="field-btn">
                 {sprints.find((s) => s.id === i.sprint)?.name ?? <span className="muted">None</span>}
@@ -182,6 +189,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                 {i.points != null ? <span className="points">{i.points}</span> : <span className="muted">None</span>}
               </Picker>
             </Field>
+            </>}
             <Field label="Priority">
               <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
                 <PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}
