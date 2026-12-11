@@ -514,7 +514,7 @@ function ConditionValue({ cond, target, answerKey, label, onChange }: { cond: En
 }
 
 // ---------- create an issue on submit ----------
-const TARGET_VALUES: Partial<Record<IssueField, { id: string; name: string }[]>> = { type: ISSUE_TYPES.filter((t) => t.id !== "subtask" && t.id !== "epic"), priority: PRIORITIES };
+const TARGET_VALUES: Partial<Record<IssueField, { id: string; name: string }[]>> = { type: ISSUE_TYPES.filter((t) => t.id !== "subtask" && t.id !== "epic" && t.id !== "fill-form"), priority: PRIORITIES };
 
 function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spaces: Space[] }) {
   const m = readMapping(q);

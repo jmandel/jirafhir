@@ -23,7 +23,7 @@ describe("extract", () => {
 
   test("response -> issue fields", () => {
     const i = extractIssue(q, qr)!;
-    expect(i.project).toBe("IGP");
+    expect(i.space).toBe("IGP");
     expect(i.summary).toBe("Fragment link checker | reports false positives");
     expect(i.type).toBe("bug");
     expect(i.priority).toBe("asap");

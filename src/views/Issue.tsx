@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ISSUE_KIND } from "../kinds";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Issue, type IssueLink, type Resolution } from "../model";
+import { COLUMNS, ISSUE_TYPES, PICKABLE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Issue, type IssueLink, type Resolution } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
   canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, saveIssue, toast, useStore,
@@ -16,6 +16,7 @@ import { Activity } from "./kit/Activity";
 import { DetailLayout, Field } from "./kit/Detail";
 import { LinkedItems } from "./kit/Links";
 import { spaceHome, spaceUrl } from "./common";
+import { RequestPanel } from "../forms/pages";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -82,6 +83,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </div>
           )}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
+          {i.type === "fill-form" && <RequestPanel issue={i} />}
           <h3 className="section-h">Description</h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
@@ -162,9 +164,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               </Picker>
             </Field>
             <Field label="Type">
-              <Picker options={ISSUE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
+              {i.type === "fill-form" ? <span className="field-static"><TypeIcon type={i.type} /> {ISSUE_TYPES.find((t) => t.id === i.type)?.name}</span> : <Picker options={PICKABLE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
                 <TypeIcon type={i.type} /> {ISSUE_TYPES.find((t) => t.id === i.type)?.name}
-              </Picker>
+              </Picker>}
             </Field>
             <Field label="Due date">
               {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}

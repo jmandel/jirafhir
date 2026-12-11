@@ -2,7 +2,7 @@
 //
 // The mapping lives on the Questionnaire in one complex extension (form-creates-issue):
 //
-//   space          valueIdentifier   project key of the space the issue is created in (Task.groupIdentifier)
+//   space          valueIdentifier   key of the space the issue is created in (Task.groupIdentifier)
 //   field (0..*)   complex           one issue field:
 //     target         valueCode         summary | description | type | priority | labels
 //     linkId         valueString       the question whose answer fills it, or
@@ -25,7 +25,7 @@ export const ISSUE_FIELDS: { id: IssueField; name: string }[] = [
 ];
 export interface FieldMap { target: IssueField; linkId?: string; template?: string; value?: string; map?: { from: string; to: string }[] }
 export interface IssueMapping { space?: string; fields: FieldMap[]; labels?: string[]; appendAnswers?: boolean }
-export interface ExtractedIssue { project?: string; summary: string; description: string; type?: IssueType; priority?: Priority; labels: string[] }
+export interface ExtractedIssue { space?: string; summary: string; description: string; type?: IssueType; priority?: Priority; labels: string[] }
 
 const sub = (e: any, url: string) => (e?.extension || []).filter((x: any) => x.url === url);
 const one = (e: any, url: string) => sub(e, url)[0];
@@ -123,7 +123,7 @@ export function extractIssue(q: Questionnaire, qr: QuestionnaireResponse, m = re
   }
   const labels = [...(m.labels || []), ...field("labels").flatMap(valuesFor)].map(asLabel).filter(Boolean);
   return {
-    ...(m.space ? { project: m.space } : {}),
+    ...(m.space ? { space: m.space } : {}),
     summary: summary || `Response to ${q.title ?? q.name ?? "form"}`,
     description: parts.join("\n\n"),
     ...(asType(first("type")) ? { type: asType(first("type")) } : {}),

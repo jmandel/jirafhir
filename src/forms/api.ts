@@ -63,7 +63,7 @@ const enc = encodeURIComponent;
 
 // ---------- spaces ----------
 export interface SpaceRef { id: string; key: string; name: string }
-/** Spaces (Group with a project key), for the builder's space and "create issue in" pickers. */
+/** Spaces (Group with a space key), for the builder's space and "create issue in" pickers. */
 export async function listSpaces(): Promise<SpaceRef[]> {
   const gs = await searchAll<any>("Group?_count=200&_elements=id,name,identifier");
   return gs.map((g) => ({ id: g.id, name: g.name ?? g.id, key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value ?? g.id }))

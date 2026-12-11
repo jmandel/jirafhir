@@ -5,7 +5,10 @@
 //   Owner           -> extension form-owner (Reference(Practitioner)); publisher = their name
 //   Public fill     -> extension form-public (boolean): anonymous responses are accepted
 //   Help text       -> a `display` child item of the question (core R4, no itemControl)
-//   Response        -> QuestionnaireResponse (questionnaire = url|version, author, basedOn Task)
+//   Response        -> QuestionnaireResponse (questionnaire = url|version, author)
+//   Request it answers -> extension form-request (Reference(Task)) on the response. R4 limits
+//                      QuestionnaireResponse.basedOn to CarePlan | ServiceRequest, and HAPI enforces it.
+//   Issue it became -> extension response-issue (Reference(Task)) on the response, set by the proxy
 //
 // Every version of a form is its own Questionnaire resource with the same url, so the
 // canonical url|version in a response always resolves to the exact form that was filled.
@@ -16,6 +19,10 @@ export const EXT_FORM = {
   owner: `${NS}/StructureDefinition/form-owner`,
   public: `${NS}/StructureDefinition/form-public`,
   createsIssue: `${NS}/StructureDefinition/form-creates-issue`,
+  /** On a QuestionnaireResponse: the issue (Task) its submission created. Written only by the proxy. */
+  responseIssue: `${NS}/StructureDefinition/response-issue`,
+  /** On a QuestionnaireResponse: the form request (fill-form Task) it answers. */
+  request: `${NS}/StructureDefinition/form-request`,
 };
 /** UsageContext.code for "this form belongs to this space". */
 export const USAGE_CONTEXT_TYPE = "http://terminology.hl7.org/CodeSystem/usage-context-type";
@@ -350,6 +357,10 @@ export function answersByLinkId(qr: QuestionnaireResponse): Map<string, Answer[]
   return m;
 }
 
+/** The form request a response answers ("Task/<id>"), if any. */
+export const requestOf = (qr: QuestionnaireResponse) => ext(qr, EXT_FORM.request)?.valueReference?.reference as string | undefined;
+/** The issue a submitted response created ("Task/<id>"), if any. */
+export const issueOf = (qr: QuestionnaireResponse) => ext(qr, EXT_FORM.responseIssue)?.valueReference?.reference as string | undefined;
 export const authorOf = (qr: QuestionnaireResponse) => qr.author?.reference?.replace("Practitioner/", "") as string | undefined;
 
 // ---------- prefill ----------

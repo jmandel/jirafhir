@@ -2,7 +2,10 @@
 // app needs still works, everything else is refused, and each write leaves a Provenance.
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir
-import { CS_KIND, EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
+import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
+import { EXT_FORM, ownerOf } from "../src/forms/model";
+import { mappingExtension } from "../src/forms/extract";
+import { requestInput, requestedForm } from "../src/forms/requests";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -156,6 +159,186 @@ expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`
 expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { text: "anything" } })).status, 403);
 expect("edit someone else's filter", (await req(B, "PUT", `Basic/${filter.id}`, { ...filter, extension: [{ url: EXT.jql, valueString: "x" }] })).status, 403);
 expect("delete someone else's filter", (await req(B, "DELETE", `Basic/${filter.id}`)).status, 403);
+
+// ---- forms: Questionnaire and QuestionnaireResponse ----
+console.log("# Forms");
+const rnd = Math.random().toString(36).slice(2, 7);
+const fid = `pt-form-${rnd}`, furl = `${NS}/Questionnaire/${fid}`;
+const formBody = (extra: any = {}) => ({
+  resourceType: "Questionnaire", id: fid, url: furl, version: "1", name: "ProxyTestForm", title: "Proxy test form", status: "draft",
+  useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/proj-sig" } }],
+  extension: [{ url: EXT_FORM.owner, valueReference: { reference: `Practitioner/${B}` } }],
+  item: [{ linkId: "summary", type: "string", text: "Summary", required: true }, { linkId: "notes", type: "text", text: "Notes" }],
+  ...extra,
+});
+expect("create a form without an account", (await req(null, "PUT", `Questionnaire/${fid}`, formBody())).status, 401);
+r = await req(A, "PUT", `Questionnaire/${fid}`, formBody());
+expect("create a form (PUT to a new id)", r.status, 201, r.json);
+let f1 = r.json;
+assert("form-owner is stamped with the actor, not the body's value", ownerOf(f1) === A, JSON.stringify(f1.extension));
+assert("publisher is the actor's name", typeof f1.publisher === "string" && f1.publisher.length > 0 && f1.publisher !== B, f1.publisher);
+prov = await provFor(`Questionnaire/${fid}`);
+assert("Provenance for the form create", prov.length === 1 && prov[0].agent[0].who.reference === `Practitioner/${A}` && prov[0].activity.coding[0].code === "CREATE");
+expect("someone else cannot edit the form", (await req(B, "PUT", `Questionnaire/${fid}`, { ...f1, title: "B's title" })).status, 403);
+expect("someone else cannot delete the form", (await req(B, "DELETE", `Questionnaire/${fid}`)).status, 403);
+expect("the url cannot change", (await req(A, "PUT", `Questionnaire/${fid}`, { ...f1, url: `${furl}-x` })).status, 403);
+expect("the version cannot change in place", (await req(A, "PUT", `Questionnaire/${fid}`, { ...f1, version: "7" })).status, 403);
+r = await req(B, "PUT", `Questionnaire/${fid}-v2`, { ...f1, id: `${fid}-v2`, version: "2", meta: undefined });
+expect("someone else cannot add a version (same url, new id)", r.status, 403, r.json);
+r = await req(A, "PUT", `Questionnaire/${fid}-dup`, { ...f1, id: `${fid}-dup`, meta: undefined });
+expect("a second resource with the same url and version is refused", r.status, 409, r.json);
+r = await req(A, "POST", "QuestionnaireResponse", { resourceType: "QuestionnaireResponse", questionnaire: `${furl}|1`, status: "completed", item: [{ linkId: "summary", answer: [{ valueString: "x" }] }] });
+expect("no responses to a draft form", r.status, 403, r.json);
+r = await req(A, "PUT", `Questionnaire/${fid}`, { ...f1, status: "active", extension: [{ url: EXT_FORM.owner, valueReference: { reference: `Practitioner/${B}` } }] }, { "if-match": `W/"${f1.meta.versionId}"` });
+expect("owner publishes the form", r.status, 200, r.json);
+f1 = r.json;
+assert("the owner cannot be changed by an edit", ownerOf(f1) === A);
+
+const qrBody = (extra: any = {}) => ({ resourceType: "QuestionnaireResponse", questionnaire: `${furl}|1`, status: "in-progress", author: { reference: `Practitioner/${B}` }, item: [{ linkId: "summary", answer: [{ valueString: "proxy test answer" }] }], ...extra });
+expect("anonymous response to a form that is not public", (await req(null, "POST", "QuestionnaireResponse", qrBody({ status: "completed" }))).status, 401);
+expect("response to a form that does not exist", (await req(A, "POST", "QuestionnaireResponse", qrBody({ questionnaire: `${NS}/Questionnaire/nope-${rnd}` }))).status, 422);
+r = await req(A, "POST", "QuestionnaireResponse", qrBody({ extension: [{ url: EXT_FORM.responseIssue, valueReference: { reference: "Task/sig-1" } }] }));
+expect("save a draft response", r.status, 201, r.json);
+let q1 = r.json;
+assert("author is stamped with the actor", q1.author?.reference === `Practitioner/${A}`);
+assert("a client cannot set response-issue", !q1.extension?.some((e: any) => e.url === EXT_FORM.responseIssue));
+assert("Provenance for the response", (await provFor(`QuestionnaireResponse/${q1.id}`)).some((p: any) => p.agent[0].who.reference === `Practitioner/${A}`));
+expect("someone else cannot edit the response", (await req(B, "PUT", `QuestionnaireResponse/${q1.id}`, { ...q1, status: "completed" })).status, 403);
+expect("a response's form cannot change", (await req(A, "PUT", `QuestionnaireResponse/${q1.id}`, { ...q1, questionnaire: `${furl}|2` })).status, 403);
+r = await req(A, "PUT", `QuestionnaireResponse/${q1.id}`, { ...q1, status: "completed" }, { "if-match": `W/"${q1.meta.versionId}"` });
+expect("author submits the draft (in-progress -> completed)", r.status, 200, r.json);
+q1 = r.json;
+expect("completed -> in-progress is refused", (await req(A, "PUT", `QuestionnaireResponse/${q1.id}`, { ...q1, status: "in-progress" })).status, 403);
+r = await req(A, "PUT", `QuestionnaireResponse/${q1.id}`, { ...q1, status: "amended" });
+expect("completed -> amended", r.status, 200, r.json);
+q1 = r.json;
+expect("delete a form that has responses", (await req(A, "DELETE", `Questionnaire/${fid}`)).status, 409);
+expect("someone else cannot delete the response", (await req(B, "DELETE", `QuestionnaireResponse/${q1.id}`)).status, 403);
+
+// Public form: anonymous submissions.
+r = await req(A, "PUT", `Questionnaire/${fid}`, { ...f1, extension: [...f1.extension, { url: EXT_FORM.public, valueBoolean: true }] });
+expect("owner makes the form public", r.status, 200, r.json);
+f1 = r.json;
+expect("anonymous draft is refused", (await req(null, "POST", "QuestionnaireResponse", qrBody())).status, 403);
+r = await req(null, "POST", "QuestionnaireResponse", qrBody({ status: "completed" }));
+expect("anonymous submission to a public form", r.status, 201, r.json);
+const qAnon = r.json;
+assert("anonymous response's author is “Anonymous”", qAnon.author?.display === "Anonymous" && !qAnon.author?.reference, JSON.stringify(qAnon.author));
+prov = await provFor(`QuestionnaireResponse/${qAnon.id}`);
+assert("anonymous response has a Provenance with agent “Anonymous”", prov.length === 1 && prov[0].agent[0].who.display === "Anonymous");
+expect("anonymous edit is refused", (await req(null, "PUT", `QuestionnaireResponse/${qAnon.id}`, { ...qAnon, status: "amended" })).status, 401);
+expect("anonymous delete is refused", (await req(null, "DELETE", `QuestionnaireResponse/${qAnon.id}`)).status, 401);
+expect("the form's owner may delete any response to it", (await req(A, "DELETE", `QuestionnaireResponse/${qAnon.id}`)).status, 200);
+
+// New version: retire the old one (If-Match) and PUT the new one, in one transaction.
+const v2id = `${fid}-v2`;
+r = await req(A, "POST", "", tx([
+  { resource: { ...f1, status: "retired" }, request: { method: "PUT", url: `Questionnaire/${fid}`, ifMatch: `W/"${f1.meta.versionId}"` } },
+  { resource: { ...f1, id: v2id, version: "2", meta: undefined, item: [...f1.item, { linkId: "extra", type: "boolean", text: "Extra" }] }, request: { method: "PUT", url: `Questionnaire/${v2id}` } },
+]), { prefer: "return=representation" });
+expect("new version: retire old + PUT new in one transaction", r.status, 200, r.json);
+assert("…answered with both resources", r.json.entry?.length === 2 && r.json.entry[0].resource?.status === "retired" && r.json.entry[1].resource?.version === "2");
+const f2 = r.json.entry[1].resource;
+r = await req(A, "POST", "QuestionnaireResponse", qrBody({ status: "completed" }));
+expect("no new responses to a retired version", r.status, 403, r.json);
+
+// Form requests: a fill-form Task closed by the response that answers it (form-request extension).
+const bump = async () => {
+  const g = (await req(null, "GET", "Group/proj-sig", undefined, { "cache-control": "no-cache" })).json;
+  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
+  return { k, entry: { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g.meta.versionId}"` } } };
+};
+const fillTask = (k: number, extra: any = {}) => ({
+  resourceType: "Task", status: "ready", intent: "order", priority: "urgent", description: "Fill in: proxy test form",
+  identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" },
+  code: { coding: [{ system: CS_ISSUE_TYPE, code: "fill-form" }] }, owner: { reference: `Practitioner/${B}` }, requester: { reference: `Practitioner/${A}` },
+  input: requestInput(`${furl}|2`), ...extra,
+});
+let b0 = await bump();
+r = await req(A, "POST", "", tx([b0.entry, { resource: fillTask(b0.k, { owner: undefined }), request: { method: "POST", url: "Task" } }]));
+expect("form request without an owner is refused", r.status, 422, r.json);
+r = await req(A, "POST", "", tx([b0.entry, { resource: fillTask(b0.k, { input: requestInput(`${NS}/Questionnaire/nope-${rnd}`) }), request: { method: "POST", url: "Task" } }]));
+expect("form request for a form that does not exist is refused", r.status, 422, r.json);
+r = await req(A, "POST", "", tx([b0.entry, { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: fillTask(b0.k), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
+expect("ask someone to fill in a form (fill-form Task)", r.status, 200, r.json);
+const ask = r.json.entry[1].resource;
+const q2body = (extra: any = {}) => qrBody({ questionnaire: `${furl}|2`, status: "completed", extension: [{ url: EXT_FORM.request, valueReference: { reference: `Task/${ask.id}` } }], ...extra });
+expect("anonymous answer to a request is refused", (await req(null, "POST", "QuestionnaireResponse", q2body())).status, 403);
+// another form, same request -> refused
+const oid = `pt-other-${rnd}`;
+r = await req(A, "PUT", `Questionnaire/${oid}`, { ...formBody(), id: oid, url: `${NS}/Questionnaire/${oid}`, status: "active" });
+expect("create a second form", r.status, 201, r.json);
+expect("answering a request with another form is refused", (await req(B, "POST", "QuestionnaireResponse", q2body({ questionnaire: `${NS}/Questionnaire/${oid}|1` }))).status, 422);
+r = await req(B, "POST", "QuestionnaireResponse", q2body({ status: "in-progress" }));
+expect("a draft based on the request", r.status, 201, r.json);
+let qReq = r.json;
+assert("…leaves the request open", (await req(null, "GET", `Task/${ask.id}`)).json.status === "ready");
+r = await req(B, "PUT", `QuestionnaireResponse/${qReq.id}`, { ...qReq, status: "completed" }, { "if-match": `W/"${qReq.meta.versionId}"` });
+expect("submitting it", r.status, 200, r.json);
+qReq = r.json;
+let askNow = (await req(null, "GET", `Task/${ask.id}`)).json;
+assert("…moves the request to Done in the same transaction", askNow.status === "completed" && askNow.businessStatus?.coding?.[0]?.code === "done" && askNow.statusReason?.coding?.[0]?.code === "done",
+  `${askNow.status} ${askNow.businessStatus?.coding?.[0]?.code}`);
+assert("…with the response as its output", askNow.output?.some((o: any) => o.valueReference?.reference === `QuestionnaireResponse/${qReq.id}`));
+assert("…stamped and with a Provenance by the responder", askNow.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference === `Practitioner/${B}`
+  && (await provFor(`Task/${ask.id}`)).some((p: any) => p.target[0].reference === `Task/${ask.id}/_history/${askNow.meta.versionId}` && p.agent[0].who.reference === `Practitioner/${B}`));
+assert("…and the input is kept", requestedForm(askNow) === `${furl}|2`);
+
+// Form -> issue: a form with the form-creates-issue mapping.
+const mid = `pt-bug-${rnd}`, murl = `${NS}/Questionnaire/${mid}`;
+const mapped = {
+  ...formBody(), id: mid, url: murl, status: "active",
+  extension: [{ url: EXT_FORM.public, valueBoolean: true }, mappingExtension({ space: "SIG", fields: [{ target: "summary", linkId: "summary" }, { target: "description", linkId: "notes" }, { target: "type", value: "bug" }], labels: ["from-form"] })],
+};
+r = await req(A, "PUT", `Questionnaire/${mid}`, mapped);
+expect("create a form that creates issues", r.status, 201, r.json);
+const counter = async () => (await req(null, "GET", "Group/proj-sig", undefined, { "cache-control": "no-cache" })).json.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger;
+const c0 = await counter();
+r = await req(null, "POST", "QuestionnaireResponse", { resourceType: "QuestionnaireResponse", questionnaire: `${murl}|1`, status: "completed", item: [{ linkId: "summary", answer: [{ valueString: "Anonymous bug from proxy test" }] }, { linkId: "notes", answer: [{ valueString: "details" }] }] });
+expect("anonymous bug report", r.status, 201, r.json);
+const qBug = r.json;
+const issueRef = qBug.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
+assert("the response links to the new issue (response-issue)", /^Task\/[^/]+$/.test(issueRef ?? ""), issueRef);
+const made = issueRef ? (await req(null, "GET", issueRef)).json : {};
+assert("the issue is in the mapped space with the next key", made.groupIdentifier?.value === "SIG" && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIG-${c0 + 1}` && (await counter()) === c0 + 1,
+  `${made.identifier?.[0]?.value} counter ${c0}`);
+assert("summary, type and labels come from the mapping", made.description === "Anonymous bug from proxy test" && made.code?.coding?.[0]?.code === "bug" && made.extension?.some((e: any) => e.url === EXT.label && e.valueCoding?.code === "from-form"));
+assert("the issue links back to the response", made.extension?.some((e: any) => e.url === EXT.link && e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference === `QuestionnaireResponse/${qBug.id}`));
+assert("no reporter for an anonymous report", !made.requester);
+prov = issueRef ? await provFor(issueRef) : [];
+assert("the issue has a CREATE Provenance with agent “Anonymous”", prov.length === 1 && prov[0].activity.coding[0].code === "CREATE" && prov[0].agent[0].who.display === "Anonymous");
+r = await req(A, "POST", "QuestionnaireResponse", { resourceType: "QuestionnaireResponse", questionnaire: `${murl}|1`, status: "in-progress", item: [{ linkId: "summary", answer: [{ valueString: "Signed-in bug" }] }] });
+expect("signed-in draft bug report", r.status, 201, r.json);
+let qBug2 = r.json;
+assert("a draft creates no issue", !qBug2.extension && (await counter()) === c0 + 1);
+r = await req(A, "PUT", `QuestionnaireResponse/${qBug2.id}`, { ...qBug2, status: "completed" });
+expect("submitting the draft", r.status, 200, r.json);
+qBug2 = r.json;
+const issue2 = qBug2.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
+const made2 = issue2 ? (await req(null, "GET", issue2)).json : {};
+assert("…creates the issue, reported by the author", made2.requester?.reference === `Practitioner/${A}` && made2.identifier?.[0]?.value === `SIG-${c0 + 2}`, made2.identifier?.[0]?.value);
+r = await req(A, "PUT", `QuestionnaireResponse/${qBug2.id}`, { ...qBug2, status: "amended", extension: undefined });
+expect("amending it", r.status, 200, r.json);
+assert("…creates no second issue and keeps the link", (await counter()) === c0 + 2 && r.json.extension?.[0]?.valueReference?.reference === issue2);
+r = await req(B, "DELETE", issue2!);
+expect("deleting the issue (anyone may delete an issue)", r.status, 200, r.json);
+assert("…drops the response's link to it in the same transaction", !(await req(null, "GET", `QuestionnaireResponse/${qBug2.id}`)).json.extension);
+
+// Reads and $validate stay open.
+expect("Questionnaire/$validate needs no account", (await req(null, "POST", "Questionnaire/$validate", { ...f2, meta: undefined })).status, 200);
+expect("QuestionnaireResponse/$validate needs no account", (await req(null, "POST", "QuestionnaireResponse/$validate", { ...qReq, meta: undefined })).status, 200);
+r = await req(null, "GET", `Questionnaire?url=${encodeURIComponent(furl)}`);
+expect("search forms by url", r.status, 200);
+assert("…finds both versions", r.json.total === 2 || r.json.entry?.length === 2);
+
+// Clean up: the issue + response pairs go together (they refer to each other).
+console.log("# Clean up forms");
+r = await req(A, "POST", "", tx([{ request: { method: "DELETE", url: issueRef! } }, { request: { method: "DELETE", url: `QuestionnaireResponse/${qBug.id}` } }]));
+expect("delete an issue with the response that created it", r.status, 200, r.json);
+r = await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Task/${ask.id}` } }, { request: { method: "DELETE", url: `QuestionnaireResponse/${qReq.id}` } }]));
+expect("form owner deletes a request with its response", r.status, 200, r.json);
+for (const id of [q1.id, qBug2.id]) expect(`author deletes QuestionnaireResponse/${id}`, (await req(A, "DELETE", `QuestionnaireResponse/${id}`)).status, 200);
+for (const id of [v2id, fid, oid, mid]) expect(`owner deletes Questionnaire/${id} (no responses left)`, (await req(A, "DELETE", `Questionnaire/${id}`)).status, 200);
 
 // ---- read-only operations ----
 console.log("# Reads");

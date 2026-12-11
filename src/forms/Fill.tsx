@@ -4,7 +4,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { Markdown } from "../markdown";
 import { saveResponse } from "./api";
 import {
-  buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
+  EXT_FORM, buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
   keyOf, optionAnswer, optionLabel, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
   walkItems, type Answer, type PrefillValues, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
@@ -15,7 +15,7 @@ export interface FormFillProps {
   response?: QuestionnaireResponse;
   /** Practitioner id of the person filling it in; leave out for an anonymous response. */
   author?: string;
-  /** "Task/<id>" when the form is filled because someone asked for it. */
+  /** "Task/<id>" when the form is filled because someone asked for it (stored in the form-request extension). */
   basedOn?: string;
   /** What the response is about, e.g. "Group/track-imaging" for a track page or sign-up. */
   subject?: string;
@@ -29,6 +29,8 @@ export interface FormFillProps {
   onCancel?: () => void;
   /** Hide the title and description (when the page around the form shows them). */
   hideHeader?: boolean;
+  /** Offer "Save draft" (default true; anonymous responses can only be submitted). */
+  allowDraft?: boolean;
 }
 
 /** An id attribute for an instance key such as "sec#1/q2". */
@@ -40,7 +42,7 @@ interface Ctx {
 }
 const FillCtx = createContext<Ctx>(null as any);
 
-export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader }: FormFillProps) {
+export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader, allowDraft = true }: FormFillProps) {
   const fresh = () => (prefill ? prefillState(q, prefill) : initialState(q));
   const [state, setState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : fresh()));
   const [saved, setSaved] = useState<QuestionnaireResponse | undefined>(response);
@@ -80,7 +82,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
     questionnaire: canonicalOf(q),
     status,
     ...(author ? { author: { reference: `Practitioner/${author}` } } : {}),
-    ...(basedOn ? { basedOn: [{ reference: basedOn }] } : saved?.basedOn ? { basedOn: saved.basedOn } : {}),
+    ...(basedOn ? { extension: [{ url: EXT_FORM.request, valueReference: { reference: basedOn } }] } : saved?.extension ? { extension: saved.extension } : {}),
     ...(subject ? { subject: { reference: subject } } : saved?.subject ? { subject: saved.subject } : {}),
     item: buildItems(q, state),
   });
@@ -144,7 +146,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
         {!retired && (
           <div className="ff-actions">
             <button type="submit" className="btn btn-primary" disabled={!!busy}>{busy === "submit" ? "Submitting…" : mode === "preview" ? "Check answers" : saved?.status === "completed" || saved?.status === "amended" ? "Save changes" : "Submit"}</button>
-            {mode === "fill" && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
+            {mode === "fill" && allowDraft && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
             {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
           </div>
         )}

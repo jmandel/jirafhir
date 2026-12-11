@@ -23,8 +23,8 @@ Design: docs/workspace-design.md. Decisions: space-first navigation; spaces beco
 | Stream | Scope | Status |
 |---|---|---|
 | R: generalize | kind registry, generic comments/history/links/FHIR view, space-first shell and URLs (with redirects), Group migration + proxy rules | merged to main (not yet deployed); verified on a local copy of production data (migration, proxy test, browser smoke and write tests at 1440 and 412 px). Production: deploy, then `migrate-spaces.ts` and `conformance.ts` against HAPI |
-| F: forms engine | builder, fill renderer (enableWhen, required), response table and summaries, $extract mapping, as standalone modules under src/forms | in progress |
-| I: integrate | Forms section in the space shell, form requests (fill-form Tasks), bug-report form → issue, Inbox, cross-kind search | after R and F |
+| F: forms engine | builder, fill renderer (enableWhen, required), response table and summaries, $extract mapping, as standalone modules under src/forms | merged |
+| I: integrate | Forms section in the space shell, form requests (fill-form Tasks), bug-report form → issue, Inbox, cross-kind search | done on branch ws-integrate (not merged, not deployed). Kinds `form` and `form-response`; `/s/<KEY>/forms`, `/forms/<id>` (Build / Fill in / Responses / Response page, comments, history, FHIR), `/forms/<id>/fill` (public links), `/responses/<id>`; proxy rules for Questionnaire and QuestionnaireResponse; form requests and form → issue applied by the proxy in the response's transaction; Inbox "Forms to fill"; forms in the search palette. Verified on the local copy: `test-proxy.ts` (all pass, incl. every forms rule), browser end-to-end and smoke at 1440 and 412 px. Production: deploy, `conformance.ts`, `seed-forms.ts` (on the VM, against HAPI). Open: JQL has no form fields (only `type = "Form request"`); the seeded IGP responses predate the proxy, so they have no issues |
 
 # Connectathon proof-out (Dec 2026)
 
