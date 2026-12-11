@@ -224,6 +224,8 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
       {item("/", "home", "Home")}
       {item("/inbox", "inbox", "Inbox")}
       {item("/issues", "search", "Search")}
+      {item("/fhir", "fhir", "FHIR")}
+      {item("/about", "list", "How it works")}
     </>
   );
   // Inside a Connectathon track: the event and its tracks (the current one highlighted). On the
@@ -314,33 +316,35 @@ function SiteFooter() {
   return (
     <footer className="site-footer small muted">
       <span>For agents:</span> <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="/fhir/metadata">FHIR CapabilityStatement</a>
-      <span aria-hidden> | </span> <Link to="/about">How it works</Link> · <Link to="/settings/agent-tokens">Agent tokens</Link>
+      <span aria-hidden> | </span> <Link to="/fhir">FHIR</Link> · <Link to="/about">How it works</Link> · <Link to="/settings/agent-tokens">Agent tokens</Link>
+      <span aria-hidden> | </span> Press <kbd>?</kbd> for keyboard shortcuts
     </footer>
   );
 }
 
 // ---------- accounts (Practitioner resources, no passwords) ----------
-/** The account menu: who you are, and the site's own pages and settings. */
-function AccountMenu({ onHelp }: { onHelp: () => void }) {
+/**
+ * Who you are. Signed out, the button opens the account chooser directly; signed in, it shows
+ * your name and a menu about your account only (site pages live in the sidebar and footer).
+ */
+function AccountMenu(_: { onHelp: () => void }) {
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const user = useStore((s) => s.users.get(s.me));
   const live = useStore((s) => s.live);
   const name = user?.name ?? me;
+  if (!me) return <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>;
   const items: MenuItem[] = [
-    ...(me ? [{ label: "My open issues", run: () => navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) }] : [{ label: "Choose account…", run: () => { requireAccount(); } }]),
-    { label: "FHIR", hint: "Query the server; this tab's requests", run: () => navigate("/fhir") },
-    { label: "How it works", run: () => navigate("/about") },
-    { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") },
-    { label: "Keyboard shortcuts", run: onHelp },
+    { label: "My open issues", run: () => navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
+    { label: "My agent tokens", run: () => navigate("/settings/agent-tokens") },
     { label: `Live updates: ${live ? "on" : "off"}`, run: () => setLive(!live) },
     ...(auth.user ? [{ label: "Sign out", run: () => { location.href = "/auth/logout"; } }]
-      : me ? [{ label: "Switch account…", run: () => { setMe(""); requireAccount(); } }, { label: `Stop acting as ${name}`, run: () => { setMe(""); toast("Signed out of this browser"); } }] : []),
+      : [{ label: "Switch account…", run: () => { setMe(""); requireAccount(); } }, { label: "Sign out", hint: "Browse without an account", run: () => { setMe(""); toast("Signed out: browsing without an account"); } }]),
   ];
-  const head = me ? <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{name}</b><div className="muted small mono">Practitioner/{me}</div></div></div> : undefined;
+  const head = <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{name}</b><div className="muted small">Everything you do here is recorded as {name}.</div></div></div>;
   return (
-    <MenuButton label={me ? `Account: ${name}` : "Account"} items={items} head={head} width={260} className={me ? "me-picker" : "btn btn-primary-subtle"}>
-      {me ? <Avatar id={me} size={28} title={false} /> : <><Icon name="user" /> <span>Choose account</span></>}
+    <MenuButton label={`Account: ${name}`} items={items} head={head} width={280} className="me-picker me-named">
+      <Avatar id={me} size={28} title={false} /> <span className="me-name ellipsis">{name}</span>
     </MenuButton>
   );
 }
@@ -409,6 +413,7 @@ function AccountChooser() {
           ? <button className="btn" onClick={() => { setMode("create"); setName(q.startsWith("@") ? "" : q); setLogin(q.startsWith("@") ? q.slice(1) : ""); }}><Icon name="plus" /> Create new account</button>
           : <button className="btn" onClick={() => setMode("pick")}>← Pick an existing one</button>}
         <div className="grow" />
+        {mode === "pick" && <button className="link-btn" onClick={() => { setMe(""); closeAccountPrompt(false); }}>Continue without an account</button>}
         {auth.githubEnabled && <a className="btn btn-github" href={`/auth/github?return=${encodeURIComponent(location.pathname + location.search)}`}><GithubMark /> Sign in with GitHub</a>}
         {mode === "create" && <button className="btn btn-primary" disabled={!name.trim() || busy} onClick={create}>{busy ? "Creating…" : "Create & continue"}</button>}
       </div>

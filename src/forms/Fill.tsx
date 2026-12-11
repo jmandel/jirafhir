@@ -2,6 +2,8 @@
 // answers, enableWhen / enableBehavior, required checks, draft save and submit.
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../markdown";
+import { requireAccount, setMe, useStore } from "../store";
+import { Avatar } from "../ui";
 import { saveResponse } from "./api";
 import {
   EXT_FORM, buildItems, canonicalOf, childItems, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
@@ -148,6 +150,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
             <button type="submit" className="btn btn-primary" disabled={!!busy}>{busy === "submit" ? "Submitting…" : mode === "preview" ? "Check answers" : saved?.status === "completed" || saved?.status === "amended" ? "Save changes" : "Submit"}</button>
             {mode === "fill" && allowDraft && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
             {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
+            {mode === "fill" && <SubmittingAs />}
           </div>
         )}
       </form>
@@ -405,3 +408,15 @@ function NumberInput({ item, common, value, onChange }: { item: QItem; common: a
 }
 
 /** True when the item at this key is shown with the current answers (for callers that render their own views). */
+
+/** Who a response will be recorded as, next to Submit, with a way to change it. */
+function SubmittingAs() {
+  const me = useStore((s) => s.me);
+  const name = useStore((s) => s.users.get(s.me)?.name ?? s.me);
+  if (!me) return <span className="ff-as muted small">Submitting anonymously · <button type="button" className="link-btn" onClick={() => requireAccount()}>Choose account</button></span>;
+  return (
+    <span className="ff-as muted small">
+      as <Avatar id={me} size={18} title={false} /> <b>{name}</b> · <button type="button" className="link-btn" onClick={() => { setMe(""); requireAccount(); }}>Change</button>
+    </span>
+  );
+}

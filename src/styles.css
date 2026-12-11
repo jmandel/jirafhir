@@ -1111,3 +1111,9 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-page-simple .title-row { font-size: 16px; max-width: 70ch; }
 .title-actions .btn { height: 28px; padding: 0 10px; font-size: 13px; }
 .title-row .overview-title { flex-wrap: nowrap; align-items: center; }
+
+/* account button shows who you are; forms say who they submit as */
+.me-named { display: inline-flex; align-items: center; gap: 8px; border-radius: 16px; padding: 2px 10px 2px 2px; }
+.me-name { max-width: 160px; font-weight: 500; }
+@media (max-width: 800px) { .me-name { display: none; } .me-named { padding: 2px; } }
+.ff-as { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
