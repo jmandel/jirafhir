@@ -485,3 +485,15 @@ textarea.input { resize: vertical; line-height: 20px; }
 .fhir-title .mono { font-size: 18px; }
 .fhir-map td { cursor: default; font-size: 13px; }
 .ellipsis-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* accounts */
+.btn-primary-subtle { background: var(--blue-subtle); color: var(--blue); }
+.btn-primary-subtle:hover { background: #cce0ff; color: var(--blue-hover); }
+.acct-note { margin: 0 0 12px; }
+.acct-list { margin-top: 8px; max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.acct-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--bg-neutral); }
+.acct-row.hi { background: var(--blue-subtle); }
+.acct-preview { width: 32px; height: 32px; border-radius: 50%; }
+.acct-head { display: flex; gap: 10px; align-items: center; padding: 12px; border-bottom: 1px solid var(--border); }
+.menu-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 12px; cursor: pointer; }
+.menu-item:hover { background: var(--bg-hover); }

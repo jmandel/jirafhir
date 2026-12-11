@@ -16,6 +16,7 @@ interface State {
   me: string;
   toasts: Toast[];
   live: boolean;
+  accountPrompt: boolean;
   auth: { githubEnabled: boolean; user: { login: string; practitioner: string; name: string; avatar?: string } | null; loaded: boolean; canWrite: boolean; exeUser?: string };
 }
 
@@ -24,10 +25,11 @@ let state: State = {
   projects: [],
   projectsLoaded: false,
   data: {},
-  me: localStorage.getItem("jirafhir.me") || "u-you",
+  me: localStorage.getItem("jirafhir.me") || "",
   toasts: [],
   live: true,
   auth: { githubEnabled: false, user: null, loaded: false, canWrite: false },
+  accountPrompt: false,
 };
 setActingAs(state.me);
 const subs = new Set<() => void>();
@@ -56,8 +58,31 @@ export async function loadAuth() {
   if (a.user) set({ me: a.user.practitioner });
 }
 
-/** Can the current visitor write? The server decides (GitHub session, or exe.dev login when GitHub is not configured). */
-export const canWrite = (s: State) => s.auth.canWrite;
+/** Anyone can write once they have picked (or created) an account; a GitHub session also counts. */
+export const canWrite = (s: State) => Boolean(s.auth.user || s.me);
+
+/** Open the account chooser; resolves once an account is picked (false if dismissed). */
+let accountWaiters: ((ok: boolean) => void)[] = [];
+export function requireAccount(): Promise<boolean> {
+  if (canWrite(state)) return Promise.resolve(true);
+  set({ accountPrompt: true });
+  return new Promise((res) => accountWaiters.push(res));
+}
+export function closeAccountPrompt(ok: boolean) {
+  set({ accountPrompt: false });
+  accountWaiters.forEach((f) => f(ok));
+  accountWaiters = [];
+}
+
+export async function createAccount(name: string, githubLogin?: string): Promise<User> {
+  const p = await fhir("POST", "Practitioner", {
+    resourceType: "Practitioner", name: [{ text: name }],
+    ...(githubLogin ? { extension: [{ url: EXT.githubLogin, valueString: githubLogin }] } : {}),
+  });
+  const u = practitionerToUser(p);
+  set((s) => ({ users: new Map(s.users).set(u.id, u) }));
+  return u;
+}
 
 export async function loadBase() {
   const [practs, basics] = await Promise.all([
@@ -72,7 +97,8 @@ export async function loadBase() {
 }
 
 export function setMe(id: string) {
-  localStorage.setItem("jirafhir.me", id);
+  if (id) localStorage.setItem("jirafhir.me", id);
+  else localStorage.removeItem("jirafhir.me");
   setActingAs(id);
   set({ me: id });
 }

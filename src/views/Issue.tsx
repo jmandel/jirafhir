@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  addComment, canWrite, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
+  addComment, canWrite, requireAccount, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
   loadComments, loadHistory, loadProject, saveIssue, toast, useStore,
 } from "../store";
 import {
@@ -62,7 +62,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const children = all.filter((x) => x.parent === i.id).sort((a, b) => a.rank - b.rank);
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed" || s.id === i.sprint);
-  const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : toast("Sign in to make changes", "info");
+  const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
   const copyLink = () => { navigator.clipboard.writeText(`${location.origin}/browse/${i.key}`); toast("Link copied", "success"); };
 
   return (
@@ -262,6 +262,7 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
   };
   return (
     <div className="comments">
+      {!writable && <button className="btn" onClick={() => requireAccount()}><Icon name="comment" /> Choose an account to comment</button>}
       {writable && (
         <div className="comment-new">
           <Avatar id={me} size={32} />

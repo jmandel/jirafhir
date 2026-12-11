@@ -4,9 +4,9 @@ import { fhirLog, searchAll } from "./fhir";
 import { ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
-  canWrite, createIssue, dismissToast, getState, loadAuth, loadBase, loadProject, pollProject, setLive, setMe, toast, useStore,
+  canWrite, closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadProject, pollProject, setLive, setMe, toast, useStore,
 } from "./store";
-import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
+import { Avatar, Icon, Label, Modal, Picker, Popover, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
@@ -23,6 +23,8 @@ function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspector, setInspector] = useState(() => localStorage.getItem("jirafhir.inspector") === "1");
   const [help, setHelp] = useState(false);
+  const accountPrompt = useStore((s) => s.accountPrompt);
+  const openCreate = () => { requireAccount().then((ok) => ok && setCreateOpen(true)); };
 
   useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach FHIR server: ${e.message}`, "error")); }, []);
   useEffect(() => localStorage.setItem("jirafhir.inspector", inspector ? "1" : "0"), [inspector]);
@@ -42,7 +44,7 @@ function App() {
       const typing = el.closest("input, textarea, select, [contenteditable]");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen((o) => !o); return; }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector(".modal, .popover")) return;
-      if (e.key === "c") { e.preventDefault(); setCreateOpen(true); }
+      if (e.key === "c") { e.preventDefault(); openCreate(); }
       else if (e.key === "/") { e.preventDefault(); setPaletteOpen(true); }
       else if (e.key === "?") setHelp(true);
       else if (e.key === "i") setInspector((x) => !x);
@@ -67,7 +69,7 @@ function App() {
 
   return (
     <div className={`app ${inspector ? "with-inspector" : ""}`}>
-      <TopBar onCreate={() => setCreateOpen(true)} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} />
+      <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} />
       <div className="body">
         <Sidebar projectKey={projectKey} path={path} />
         <main className="main">{page}</main>
@@ -75,8 +77,9 @@ function App() {
       {inspector && <Inspector onClose={() => setInspector(false)} />}
       {selected && <IssueModal issueKey={selected} />}
       {createOpen && <CreateIssue defaultProject={projectKey} onClose={() => setCreateOpen(false)} />}
-      {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); setCreateOpen(true); }} />}
+      {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate(); }} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
+      {accountPrompt && <AccountChooser />}
       <Toasts />
     </div>
   );
@@ -104,7 +107,7 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
         <Link to="/issues">Filters</Link>
         <Link to="/fhir-console">FHIR console</Link>
       </nav>
-      <button className="btn btn-primary create-btn" onClick={onCreate} disabled={!writable} title="Create issue (c)"><Icon name="plus" /> Create</button>
+      <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> Create</button>
       <div className="grow" />
       <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search issues</span><kbd>⌘K</kbd></button>
       <button className={`icon-btn ${live ? "live-on" : ""}`} onClick={() => setLive(!live)} title={live ? "Live updates on: polling FHIR _lastUpdated every 7 s" : "Live updates paused"}><Icon name="live" /></button>
@@ -115,14 +118,10 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
           <Avatar id={me} size={28} />
           <a className="link-btn" href="/auth/logout">Sign out</a>
         </div>
-      ) : auth.githubEnabled ? (
-        <a className="btn btn-github" href={signIn}><GithubMark /> Sign in with GitHub</a>
-      ) : auth.canWrite ? (
-        <Picker options={userOptions} value={me} onPick={(v) => v && setMe(v)} className="me-picker" title={`Acting as… (signed in to exe.dev as ${auth.exeUser ?? "you"})`} width={280} placeholder="Act as…">
-          <Avatar id={me} size={28} title={false} />
-        </Picker>
+      ) : me ? (
+        <AccountMenu />
       ) : (
-        <a className="btn" href={`/__exe.dev/login?redirect=${encodeURIComponent(location.pathname + location.search)}`}>Sign in to edit</a>
+        <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> Choose account</button>
       )}
     </header>
   );
@@ -171,6 +170,98 @@ function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
       <div className="grow" />
       <button className="side-item collapse-btn" onClick={() => setCollapsed(true)}><Icon name="menu" /> Collapse</button>
     </aside>
+  );
+}
+
+// ---------- accounts (Practitioner resources, no passwords) ----------
+function AccountMenu() {
+  const me = useStore((s) => s.me);
+  const user = useStore((s) => s.users.get(s.me));
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={ref} className="me-picker" onClick={() => setOpen(!open)} title={`Acting as ${user?.name ?? me}`} aria-haspopup="menu"><Avatar id={me} size={28} title={false} /></button>
+      {open && (
+        <Popover anchor={ref.current} onClose={() => setOpen(false)} width={260} align="right">
+          <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{user?.name ?? me}</b><div className="muted small mono">Practitioner/{me}</div></div></div>
+          <button className="menu-item" onClick={() => { setOpen(false); navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`); }}>My open issues</button>
+          <button className="menu-item" onClick={() => { setOpen(false); setMe(""); requireAccount(); }}>Switch account…</button>
+          <button className="menu-item" onClick={() => { setOpen(false); setMe(""); toast("Signed out of this browser"); }}>Stop acting as {user?.name ?? me}</button>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+function AccountChooser() {
+  const users = useStore((s) => s.users);
+  const auth = useStore((s) => s.auth);
+  const [q, setQ] = useState("");
+  const [mode, setMode] = useState<"pick" | "create">("pick");
+  const [name, setName] = useState("");
+  const [login, setLogin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [hi, setHi] = useState(0);
+  const list = [...users.values()]
+    .filter((u) => !q || u.name.toLowerCase().includes(q.toLowerCase()) || u.login?.toLowerCase().includes(q.toLowerCase().replace(/^@/, "")))
+    .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 60);
+  const pick = (id: string) => { setMe(id); closeAccountPrompt(true); toast(`Acting as ${users.get(id)?.name ?? id}`, "success"); };
+  const cleanLogin = login.trim().replace(/^@/, "");
+  const existing = cleanLogin && [...users.values()].find((u) => u.login?.toLowerCase() === cleanLogin.toLowerCase());
+  const create = async () => {
+    if (!name.trim()) return;
+    if (existing) return pick(existing.id);
+    setBusy(true);
+    try { const u = await createAccount(name.trim(), cleanLogin || undefined); pick(u.id); }
+    catch (e: any) { toast(`Could not create account: ${e.message}`, "error"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Modal onClose={() => closeAccountPrompt(false)} label="Choose an account" width={520}>
+      <div className="modal-head"><h2>{mode === "pick" ? "Who are you?" : "Create an account"}</h2><button className="icon-btn" onClick={() => closeAccountPrompt(false)} aria-label="Close"><Icon name="close" /></button></div>
+      <div className="modal-body">
+        <p className="muted small acct-note">Accounts are FHIR <code>Practitioner</code> resources. There are no passwords: pick anyone, and your edits are recorded as theirs. This browser remembers your choice.</p>
+        {mode === "pick" ? (
+          <>
+            <input autoFocus className="input" placeholder="Search people by name or GitHub login" value={q} onChange={(e) => { setQ(e.target.value); setHi(0); }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(list.length - 1, h + 1)); }
+                if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
+                if (e.key === "Enter" && list[hi]) pick(list[hi].id);
+              }} />
+            <div className="acct-list" role="listbox">
+              {list.map((u, ix) => (
+                <div key={u.id} role="option" aria-selected={ix === hi} className={`acct-row ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => pick(u.id)}>
+                  <Avatar id={u.id} size={32} title={false} />
+                  <div className="min0 grow"><div className="ellipsis">{u.name}</div><div className="muted small">{u.login ? `@${u.login}` : `Practitioner/${u.id}`}</div></div>
+                </div>
+              ))}
+              {!list.length && <div className="muted pad">Nobody matches “{q}”.</div>}
+            </div>
+          </>
+        ) : (
+          <div className="form-grid">
+            <label htmlFor="a-name">Display name <span className="req">*</span></label>
+            <input id="a-name" autoFocus className="input" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+            <label htmlFor="a-login">GitHub login</label>
+            <div className="row gap-sm">
+              <input id="a-login" className="input" placeholder="optional, for your avatar" value={login} onChange={(e) => setLogin(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
+              {/^[A-Za-z0-9-]{1,39}$/.test(cleanLogin) && <img className="acct-preview" src={`https://avatars.githubusercontent.com/${cleanLogin}?s=64`} alt="" />}
+            </div>
+            {existing && <><span /><span className="small">@{cleanLogin} already has an account ({existing.name}); Create will use it.</span></>}
+          </div>
+        )}
+      </div>
+      <div className="modal-foot">
+        {mode === "pick"
+          ? <button className="btn" onClick={() => { setMode("create"); setName(q.startsWith("@") ? "" : q); setLogin(q.startsWith("@") ? q.slice(1) : ""); }}><Icon name="plus" /> Create new account</button>
+          : <button className="btn" onClick={() => setMode("pick")}>← Pick an existing one</button>}
+        <div className="grow" />
+        {auth.githubEnabled && <a className="btn btn-github" href={`/auth/github?return=${encodeURIComponent(location.pathname + location.search)}`}><GithubMark /> Sign in with GitHub</a>}
+        {mode === "create" && <button className="btn btn-primary" disabled={!name.trim() || busy} onClick={create}>{busy ? "Creating…" : "Create & continue"}</button>}
+      </div>
+    </Modal>
   );
 }
 

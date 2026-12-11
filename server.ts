@@ -37,11 +37,37 @@ function session(req: Request): Session | undefined {
 }
 
 /** Who is writing: the GitHub session if GitHub sign-in is configured, else the user picked in the UI. */
-function actor(req: Request): string | undefined {
-  if (githubEnabled) return session(req)?.practitioner;
-  // Without GitHub configured the site stays private behind exe.dev login.
-  if (!req.headers.get("x-exedev-userid") && !process.env.ALLOW_ANON_WRITES) return;
-  return req.headers.get("x-jirafhir-acting-as") ?? "u-you";
+/**
+ * Who is writing. A GitHub session wins when present; otherwise anyone may act as any
+ * existing Practitioner they picked in the UI (sent as X-JiraFHIR-Acting-As). No passwords.
+ */
+const knownPractitioners = new Set<string>();
+async function actor(req: Request): Promise<string | undefined> {
+  const gh = githubEnabled ? session(req)?.practitioner : undefined;
+  if (gh) return gh;
+  const id = req.headers.get("x-jirafhir-acting-as");
+  if (!id || !/^[A-Za-z0-9.-]{1,64}$/.test(id)) return;
+  if (knownPractitioners.has(id)) return id;
+  const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
+  if (!r.ok) return;
+  knownPractitioners.add(id);
+  return id;
+}
+
+/** New accounts: keep only a display name and an optional GitHub login (for the avatar). */
+function sanitizePractitioner(body: any) {
+  const name = String(body?.name?.[0]?.text ?? "").trim().slice(0, 80);
+  const login = String(body?.extension?.find((e: any) => e.url === EXT.githubLogin)?.valueString ?? "").trim().replace(/^@/, "");
+  if (!name) return;
+  const okLogin = /^[A-Za-z0-9-]{1,39}$/.test(login) ? login : "";
+  return {
+    resourceType: "Practitioner", active: true, name: [{ text: name }],
+    ...(okLogin ? {
+      extension: [{ url: EXT.githubLogin, valueString: okLogin }],
+      identifier: [{ system: "https://github.com", value: okLogin }],
+      photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${okLogin}?s=96` }],
+    } : {}),
+  };
 }
 
 const practitionerId = (login: string) => "gh-" + login.toLowerCase().replace(/[^a-z0-9-]/g, "-");
@@ -78,6 +104,15 @@ function writeAllowed(method: string, path: string, body: any): boolean {
 }
 
 async function proxy(req: Request): Promise<Response> {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as",
+      "access-control-expose-headers": "etag, location, content-location, last-modified",
+      "access-control-max-age": "86400",
+    } });
+  }
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
   const headers = new Headers();
@@ -87,10 +122,19 @@ async function proxy(req: Request): Promise<Response> {
   }
   let body: string | undefined;
   if (req.method !== "GET" && req.method !== "HEAD") {
-    const who = actor(req);
-    if (!who) return Response.json(outcome("login", githubEnabled ? "Sign in with GitHub to make changes" : "Sign in to make changes"), { status: 401 });
     const text = await req.text();
     const json = text ? JSON.parse(text) : undefined;
+    // Creating an account needs no identity; it's how you get one.
+    if (req.method === "POST" && path.replace(/\?.*/, "") === "Practitioner") {
+      const p = sanitizePractitioner(json);
+      if (!p) return Response.json(outcome("invalid", "A new account needs a name"), { status: 400 });
+      headers.set("content-type", "application/fhir+json");
+      const r = await fetch(`${UPSTREAM}/Practitioner`, { method: "POST", headers, body: JSON.stringify(p) });
+      const created = await r.text();
+      return new Response(created.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status: r.status, headers: { "content-type": "application/fhir+json", "access-control-allow-origin": "*" } });
+    }
+    const who = await actor(req);
+    if (!who) return Response.json(outcome("login", "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes"), { status: 401 });
     if (!writeAllowed(req.method, path, json)) return Response.json(outcome("forbidden", "This FHIR interaction is read-only in JiraFHIR"), { status: 403 });
     if (json?.resourceType === "Bundle") for (const e of json.entry || []) stamp(e.resource, who);
     else stamp(json, who);
@@ -104,6 +148,7 @@ async function proxy(req: Request): Promise<Response> {
     if (v) out.set(h, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`));
   }
   out.set("access-control-allow-origin", "*");
+  out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
   const text = await r.text();
   return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status: r.status, headers: out });
 }
@@ -146,7 +191,7 @@ Bun.serve({
   routes: {
     "/fhir": proxy,
     "/fhir/*": proxy,
-    "/auth/me": (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: Boolean(actor(req)) }),
+    "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");

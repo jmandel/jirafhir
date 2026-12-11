@@ -16,4 +16,4 @@ Live at https://jirafhir.exe.xyz, with the FHIR API at https://jirafhir.exe.xyz/
 HAPI and Postgres run from `~/fhir/docker-compose.yml`. The app runs under the systemd unit `jirafhir` (port 8000, secrets in `~/.jirafhir.env`).
 `rsync -az --exclude node_modules --exclude data/raw ./ jirafhir.exe.xyz:app/ && ssh jirafhir.exe.xyz 'sudo systemctl restart jirafhir'`
 
-GitHub sign-in: set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `~/.jirafhir.env` (OAuth app callback `https://jirafhir.exe.xyz/auth/callback`). Without them, editing requires an exe.dev login.
+Accounts: anyone can read; to write, pick or create an account (a Practitioner) in the UI. The browser sends `X-JiraFHIR-Acting-As: <Practitioner id>`, and API clients can send it too. There are no passwords. Optional GitHub sign-in: set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `~/.jirafhir.env` (callback `https://jirafhir.exe.xyz/auth/callback`).
