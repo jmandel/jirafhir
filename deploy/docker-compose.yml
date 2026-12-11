@@ -1,5 +1,9 @@
 # HAPI FHIR (R4) + Postgres for Stoke. Postgres is only reachable on the internal
 # compose network; HAPI listens on localhost:8080 and the Bun server proxies it.
+#
+# Sized for a 2 vCPU / 4 GB VM shared with the Bun server (~150-300 MB) and Postgres
+# (docs/fhir-design.md, "Running it"). HAPI: 1 GB heap (it uses ~300-500 MB under a
+# Connectathon-day load) plus ~300 MB metaspace/code/threads; Postgres: 256 MB shared buffers.
 services:
   db:
     image: postgres:16-alpine
@@ -8,29 +12,72 @@ services:
       POSTGRES_PASSWORD: hapi
       POSTGRES_USER: hapi
       POSTGRES_DB: hapi
+    # HAPI's pool is 10 connections; the rest is headroom for psql and maintenance.
+    command: postgres -c shared_buffers=256MB -c effective_cache_size=1GB -c work_mem=8MB -c maintenance_work_mem=64MB -c max_connections=40 -c random_page_cost=1.1
     volumes: ["pgdata:/var/lib/postgresql/data"]
   hapi:
     image: hapiproject/hapi:latest
     restart: unless-stopped
     depends_on: [db]
     ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      # Full-text index (Hibernate Search, local Lucene). Mounted at the image's own nonroot home so
+      # the volume is writable by HAPI's user (65532). Rebuildable: see "Full-text search" in docs/fhir-design.md.
+      - hapi-lucene:/home/nonroot
     environment:
-      JAVA_TOOL_OPTIONS: "-Xmx1400m"
+      JAVA_TOOL_OPTIONS: "-Xms512m -Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k"
       spring.datasource.url: jdbc:postgresql://db:5432/hapi
       spring.datasource.username: hapi
       spring.datasource.password: hapi
       spring.datasource.driverClassName: org.postgresql.Driver
+      spring.datasource.hikari.maximum-pool-size: "10"
+      spring.datasource.hikari.minimum-idle: "2"
       spring.jpa.properties.hibernate.dialect: ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect
+      # Fewer request threads than Tomcat's 200: 2 cores, 10 DB connections.
+      server.tomcat.threads.max: "48"
+      hapi.fhir.search-coord-core-pool-size: "6"
+      hapi.fhir.search-coord-max-pool-size: "24"
       hapi.fhir.fhir_version: R4
       hapi.fhir.allow_multiple_delete: "true"
       hapi.fhir.delete_expunge_enabled: "true"
       hapi.fhir.expunge_enabled: "true"
       hapi.fhir.cors.allowed_origin: "*"
       hapi.fhir.allow_contains_searches: "true"
+      # HAPI's own search cache stays off: it is time-based (stale after a write), and the proxy's read
+      # cache (src/readCache.ts) is invalidated by writes and always asks HAPI with no-cache on a miss.
       hapi.fhir.reuse_cached_search_results_millis: "0"
       hapi.fhir.default_page_size: "200"
       hapi.fhir.max_page_size: "1000"
       hapi.fhir.client_id_strategy: ANY
       hapi.fhir.auto_create_placeholder_reference_targets: "false"
+      # Features Stoke does not use. Subscriptions: the proxy matches and delivers them (security
+      # model 5b); HAPI must never deliver them itself. No request/response validation interceptor
+      # ($validate on demand still works), no generated narratives (the proxy writes its own),
+      # no Swagger UI and no MCP endpoint.
+      hapi.fhir.subscription.resthook_enabled: "false"
+      hapi.fhir.subscription.websocket_enabled: "false"
+      hapi.fhir.narrative_enabled: "false"
+      hapi.fhir.validation.requests_enabled: "false"
+      hapi.fhir.validation.responses_enabled: "false"
+      hapi.fhir.openapi_enabled: "false"
+      hapi.fhir.mdm_enabled: "false"
+      hapi.fhir.cr.enabled: "false"
+      hapi.fhir.cdshooks.enabled: "false"
+      spring.ai.mcp.server.enabled: "false"
+      management.prometheus.metrics.export.enabled: "false"
+      # JVM and pool numbers for ops on localhost:8080/actuator/metrics (not reachable through the proxy).
+      management.endpoints.web.exposure.include: "health,metrics"
+      # Full-text search: _content and _text over every resource (wiki Markdown in extensions, issue
+      # descriptions, comments, forms), indexed by Hibernate Search into a local Lucene directory.
+      spring.jpa.properties.hibernate.search.enabled: "true"
+      spring.jpa.properties.hibernate.search.backend.type: lucene
+      spring.jpa.properties.hibernate.search.backend.analysis.configurer: ca.uhn.fhir.jpa.search.HapiHSearchAnalysisConfigurers$$HapiLuceneAnalysisConfigurer
+      spring.jpa.properties.hibernate.search.backend.directory.type: local-filesystem
+      spring.jpa.properties.hibernate.search.backend.directory.root: /home/nonroot/lucene
+      spring.jpa.properties.hibernate.search.backend.lucene_version: lucene_current
+      hapi.fhir.search_index_full_text_enabled: "true"
+      hapi.fhir.advanced_lucene_indexing: "false"
+      hapi.fhir.store_resource_in_lucene_index_enabled: "false"
 volumes:
   pgdata:
+  hapi-lucene:

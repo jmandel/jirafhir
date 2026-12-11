@@ -165,6 +165,25 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - Images are the only attachments: no other file types. Images by external URL still render.
 - Task-list checkboxes are read-only. There's no syntax highlighting, and other wiki markups and emoji shortcodes aren't supported.
 
+## Running it for a Connectathon
+
+Load-tested in Dec 2026 on a clone of production (2 vCPU, 4 GB) with ~300 accounts, all 27 tracks, ~460 issues, ~3,700 comments and edited wiki pages, and simulated Connectathon days, ramps to 500 users and a 400-person arrival spike.
+
+- **Sizing** (`deploy/docker-compose.yml`): HAPI with a 1 GB heap (it used 300-500 MB) and 48 request threads; Hikari pool 10; Postgres with 256 MB shared buffers. The Bun server's RSS rose to 0.6-0.9 GB under a day's load with the 64 MB read cache (garbage from large answers that the JS heap gives back slowly); `READ_CACHE_MB` trades it against hit rate.
+- **What HAPI no longer does:** store browser tabs' Subscriptions (57% of its writes in the baseline day), answer reads the proxy's cache holds (about 70% of reads), and its unused features (subscription delivery, request validation, narratives, Swagger, MCP) are off.
+- **Compression:** `/fhir` answers over 1 kB are gzipped (FHIR JSON shrinks 10-20 times). The app's 1.4 MB JS bundle is served uncompressed by Bun; browsers cache it (immutable), so it costs once per person. A venue's Wi-Fi is the first limit otherwise: in the tests the client's ~30 Mbit/s link saturated before the server did.
+- **Ops numbers:** `/ops/stats` (read cache hits and misses, open streams, live Subscriptions, process memory; `?heap` adds JS heap object counts); HAPI's JVM and pool numbers at `localhost:8080/actuator/metrics` on the VM.
+
+**Deploying these changes to an existing server**
+1. `docker compose -f deploy/docker-compose.yml up -d` (recreates HAPI and Postgres with the new settings; data volumes are kept; ~30 s of HAPI downtime, plus the full-text reindex below).
+2. Deploy the app and restart it. On its first start it deletes the browser-tab Subscriptions earlier versions stored in HAPI (one log line says how many); open tabs reconnect and make new ones in memory. Nothing else to migrate.
+3. Optional, for a venue behind one NAT: `ANON_SUBSCRIPTIONS_PER_ADDRESS` (docs/security-model.md, 5b).
+
+**Full-text search** (`_content`, `_text`; Hibernate Search with a local Lucene index on the `hapi-lucene` volume)
+- New and changed resources are indexed as they are written. Existing ones need a reindex once: `POST /fhir/$reindex` on HAPI itself (localhost:8080, not through the proxy) with a `url` parameter per type (`Task?`, `Communication?`, `Composition?`, `Questionnaire?`, `QuestionnaireResponse?`), then poll `$hapi.fhir.reindex-status?_jobId=…`.
+- What it covers: HAPI's `_content` indexes the resource's `string` values (an issue's summary and description, comment text, form and answer text, titles, coding displays), whole, however long. It does not index `markdown` values or section narratives, so a wiki page's body (Markdown in section extensions) is not found by `_content`; `_text` searches the resource narrative, which for a page is only its title. Making page bodies searchable needs the page text in a searched element, for example the whole page as the Composition's narrative (then `_text=`).
+- The index can be rebuilt at any time (delete the volume, reindex).
+
 ## How it worked
 
 **Fit well**
