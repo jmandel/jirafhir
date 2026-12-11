@@ -532,6 +532,39 @@ console.log("# Reads");
 r = await req(null, "POST", `Task/$validate?profile=${encodeURIComponent(`${EXT.sprint.replace("/sprint", "/issue")}`)}`, cur);
 expect("$validate needs no account", r.status, 200, null);
 
+// ---- the proxy's read cache (src/readCache.ts): shared by everyone, current after every write ----
+console.log("# Read cache");
+{
+  const get = async (path: string, headers: Record<string, string> = {}) => {
+    const x = await fetch(`${FHIR}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...headers } });
+    return { status: x.status, how: x.headers.get("x-stoke-cache"), type: x.headers.get("content-type") ?? "", text: await x.text() };
+  };
+  const taskUrl = `Task/${t1.id}`, commentsUrl = `Communication?part-of=Task/${t1.id}&_sort=sent&_count=500`;
+  await get(taskUrl);
+  const again = await get(taskUrl, { "x-stoke-acting-as": B });
+  assert("a second read (by someone else) is answered from the cache", again.how === "hit", `${again.how}`);
+  const before = JSON.parse(again.text).meta.versionId;
+  r = await req(B, "PATCH", taskUrl, [{ op: "replace", path: "/priority", value: "asap" }], { "content-type": "application/json-patch+json" });
+  expect("someone changes the issue", r.status, 200, r.json);
+  const after = await get(taskUrl);
+  assert("the next read sees the change at once (the write invalidated it)", after.how !== "hit" && JSON.parse(after.text).meta.versionId !== before && JSON.parse(after.text).priority === "asap");
+  await get(commentsUrl);
+  r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: taskUrl }], payload: [{ contentString: "read-cache check" }] });
+  expect("post a comment", r.status, 201, r.json);
+  const mine = await get(commentsUrl, { "x-stoke-acting-as": A });
+  assert("the writer's next read of the comment list has the new comment (read-your-writes)", mine.text.includes(r.json.id));
+  await req(A, "DELETE", `Communication/${r.json.id}`);
+  assert("…and after deleting it, it is gone from the list", !(await get(commentsUrl)).text.includes(r.json.id));
+  const xml = await get(taskUrl, { accept: "application/fhir+xml" });
+  assert("Accept is part of the key: XML stays XML", /xml/.test(xml.type) && xml.text.trimStart().startsWith("<"), xml.type);
+  assert("…and JSON stays JSON", (await get(taskUrl)).text.trimStart().startsWith("{"));
+  expect("a bad token is refused even for an answer the cache holds", (await get(taskUrl, { authorization: "Bearer jft_bad.nope" })).status, 401);
+  expect("an unknown acting-as account is refused even for an answer the cache holds", (await get(taskUrl, { "x-stoke-acting-as": "no-such-account-xyz" })).status, 401);
+  assert("Cache-Control: no-store goes to the FHIR server", (await get(taskUrl, { "cache-control": "no-store" })).how === "bypass");
+  const stats = await (await fetch(`${FHIR.replace(/\/fhir\/?$/, "")}/ops/stats`)).json();
+  assert("/ops/stats counts hits and misses", stats.readCache?.hits > 0 && stats.readCache?.misses > 0, JSON.stringify(stats.readCache));
+}
+
 // ---- clean up, as the app's delete does ----
 console.log("# Clean up");
 expect("owner deletes own filter", (await req(A, "DELETE", `Basic/${filter.id}`)).status, 200);
