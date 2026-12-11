@@ -36,4 +36,7 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 |---|---|
 | 1. Research (process, templates, report-outs, 26 tracks extracted to data/connectathon/) | done (docs/connectathon-research.md) |
 | 2. Feature design (docs/connectathon-design.md) | approved: form-backed track pages; sign-ups and results as QuestionnaireResponses; bot example participants in SMART Imaging |
-| 3. Build (after streams R and F merge) | after 2 is approved |
+| 3a. Data modules and import (forms, typed views, readiness, roster / FMM 2, examples, scripts/import-connectathon.ts) | done on main |
+| 3b. Screens, proxy rules, conformance (branch ws-connectathon-ui) | done, not merged or deployed. Event overview (key-date timeline, generated tracks dashboard with research counts and filters), track Overview / Participants / Results / Report-out / Decisions, decision issue type, proxy rules per connectathon form role (shared pages amendable by any account; participation and results author-only; no anonymous writes; connectathon Questionnaires refused through the proxy), conformance (space-kind, member-role, connectathon-form, resolution CodeSystems; part-of-event, member-role, organization-name, fmm2-evidence, connectathon-form, import-source extensions), test-proxy checks. Import keeps pages and issues edited in the app (`--overwrite-edits` to replace) |
+
+Open: the report-out's FMM 2 panel for a new report reflects the prefill, not unsaved typing; FMG acceptance of standalone-event evidence (decision D10) is unresolved; calendar, Confluence write-back and registration stay out of scope.
