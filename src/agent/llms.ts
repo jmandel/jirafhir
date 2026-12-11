@@ -114,7 +114,8 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 ## Endpoint
 - FHIR R4 API: ${o}/fhir (JSON: send \`Accept: application/fhir+json\`). CapabilityStatement: ${o}/fhir/metadata
 - Reads are open to anyone: any search, read, \`_history\`, \`$validate\`.
-- Writes are limited to ${ctx.writable.join(", ")} (plus creating a Practitioner account), one resource per request by id (POST Type, PUT Type/id with If-Match, DELETE Type/id) or a transaction Bundle POSTed to ${o}/fhir. The proxy checks who may change what, stamps the author, and records a Provenance for every write.
+- Writes are limited to ${ctx.writable.join(", ")} (plus creating a Practitioner account), one resource per request by id (POST Type, PUT Type/id with If-Match, PATCH Type/id, DELETE Type/id) or a transaction Bundle POSTed to ${o}/fhir. The proxy checks who may change what, stamps the author, and records a Provenance for every write.
+- Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
 - Issue = Task (identifier = key like SIG-23, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Audit = Provenance.
@@ -159,13 +160,25 @@ The rules as the proxy states them (server.ts):
 
 ${rules}
 
-Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not allowed), 409 (stale If-Match: re-read and retry), 422 (invalid reference), 428 (an agent PUT without If-Match).`,
+PATCH (JSON Patch or FHIRPath Patch) is applied by the proxy to the current version; every rule above runs on the result, as if you had PUT it.
+
+Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not allowed), 409 (stale If-Match, or a PATCH whose \`test\` failed: issue[0].expression names the path; re-read and decide), 415 (a PATCH body that is neither a JSON Patch nor a FHIRPath Patch), 422 (invalid reference, or a patch path that doesn't resolve), 428 (an agent PUT without If-Match).`,
 
     issues: `An issue is a Task with the issue profile (${f}/StructureDefinition/issue).
 - Read one: GET ${f}/Task?identifier=${SYS_ISSUE_KEY}|<KEY-n> (or GET ${f}/Task/<id>). Note the \`meta.versionId\`.
 - A space's issues: GET ${f}/Task?group-identifier=<space key>
 - Change status: set \`businessStatus.coding[0].code\` (system ${NS}/CodeSystem/workflow-column) to backlog, todo, inprogress, review or done, and mirror it into \`status\` (draft, ready, in-progress, in-progress, completed). A Done issue that was not done is \`status\` cancelled with the reason in \`statusReason\` (system ${NS}/CodeSystem/resolution: wontdo, duplicate, cannotreproduce).
-- Update: PUT ${f}/Task/<id> with the whole Task you read, changed, and \`If-Match: W/"<versionId>"\`. A 409 means someone saved first: GET it again, re-apply your change, PUT again.
+- Change fields: PATCH ${f}/Task/<id> with \`Content-Type: application/json-patch+json\` and a JSON Patch: first a \`test\` of each field you change, with the value you read, then the change. Example (priority from Medium to High):
+  [{"op": "test", "path": "/priority", "value": "urgent"}, {"op": "replace", "path": "/priority", "value": "asap"}]
+  Status: [{"op": "test", "path": "/businessStatus/coding/0/code", "value": "<column you read>"}, {"op": "test", "path": "/status", "value": "<status you read>"}, {"op": "replace", "path": "/businessStatus", "value": {"coding": [{"system": "${NS}/CodeSystem/workflow-column", "code": "<column>"}]}}, {"op": "replace", "path": "/status", "value": "<its status>"}]
+  Description: test and replace /note/0/text. Assignee: /owner ({"reference": "Practitioner/<id>"}; \`add\` it when the issue has none).
+  No If-Match is needed: the proxy reads the current version, applies your patch, runs the write rules on the result and saves it with If-Match on that version (re-reading and re-applying by itself if someone saves at the same moment). If you send If-Match anyway, it must be the current version.
+  409 means a \`test\` failed: someone changed that field since you read it. OperationOutcome.issue[0].expression is the path (e.g. /priority) and the diagnostics say what it is now. Nothing was saved. Re-read, tell the person who changed what, and re-send only if your change should still apply. Other people's edits to other fields never cause a 409.
+- Labels and links are sets: add one with {"op": "add", "path": "/extension/-", "value": {"url": "${EXT.label}", "valueCoding": {"system": "${NS}/CodeSystem/label", "code": "<label>"}}} (no test needed). Remove one by value with a FHIRPath Patch (a Parameters body, \`Content-Type: application/fhir+json\`): {"resourceType": "Parameters", "parameter": [{"name": "operation", "part": [{"name": "type", "valueCode": "delete"}, {"name": "path", "valueString": "Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')"}]}]}
+- FHIRPath Patch here supports add, insert, delete, replace and move, with paths that start at the resource type and use member access, [n], where(…) with =, !=, and, or, extension('<url>'), first(), last(), exists(), empty(), not(); choice elements by their base name (\`.value\`). Anything else is refused (422).
+- Whole-resource PUT ${f}/Task/<id> with \`If-Match: W/"<versionId>"\` still works, but a 409 then means anyone saved anything first; prefer PATCH.
+- Several issues at once: a transaction Bundle with PATCH entries (request.method PATCH, resource = a Parameters FHIRPath Patch, or a Binary with contentType application/json-patch+json and data = the base64 JSON Patch). All or nothing.
+- Restore an earlier version: PUT ${f}/Task/<id> with header \`X-JiraFHIR-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
 - Create (needs a space or account scope): one transaction that PUTs the space's Group with the \`${EXT.issueCounter}\` extension bumped by one (ifMatch its version) and POSTs the Task with identifier <KEY>-<new counter> (ifNoneExist on that identifier).
 - History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id>
 - Issue types (Task.code, ${CS_ISSUE_TYPE}): epic, story, task, bug, improvement, sub-task, fill-form (a form request), decision (Connectathon decision items).`,
@@ -176,7 +189,8 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - Edit your own: PUT ${f}/Communication/<id> with If-Match. Only the sender may edit or delete a comment.`,
 
     links: `Links are stored once, on the issue they were made from, as the complex extension ${EXT.link} with parts \`type\` (blocks, is blocked by, relates to, duplicates) and \`target\` (a Reference to any resource).
-- Add one: PUT the source Task with a new entry in \`extension\`: {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "relates to"}, {"url": "target", "valueReference": {"reference": "Task/<other id>"}}]}
+- Add one: PATCH the source Task (Content-Type: application/json-patch+json): [{"op": "add", "path": "/extension/-", "value": {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "relates to"}, {"url": "target", "valueReference": {"reference": "Task/<other id>"}}]}}]
+- Remove one by value: a FHIRPath Patch delete of Task.extension.where(url = '${EXT.link}' and extension.where(url = 'type').value = 'relates to' and extension.where(url = 'target').value.reference = 'Task/<other id>')
 - Inward links to something: GET ${f}/Task?link-target=<Type>/<id>`,
 
     forms: `${designSection(/^\*\*Forms\.\*\*/, /^A link is stored once/)}
@@ -212,9 +226,9 @@ ${conf}`,
 - An event is a Group (a space) with \`code\` ${CS_SPACE_KIND}|event; each track is a Group with \`code\` ${CS_SPACE_KIND}|track and the part-of-event extension pointing at its event. Find them: GET ${f}/Group?code=${CS_SPACE_KIND}|track
 - Landing pages are form responses: the event's and each track's page is a QuestionnaireResponse (subject = the Group) to the event page or track page form. GET ${f}/QuestionnaireResponse?subject=Group/<track id>
 - Leads are Group.member entries with the member-role extension = lead.
-- Sign-ups (participation), test results and the report-out are QuestionnaireResponses to the track's forms, with subject = the track Group: one participation response per system, one result response per recorded outcome (scenario, systems, pass/fail/partial, notes). The roster, results matrix and the FMM 2 check (at least three independent systems interoperating) are computed from them.
+- Sign-ups are QuestionnaireResponses to the track's participation form, with subject = the track Group: one response per system. The track's participants list is made from them.
 - Open questions are decision issues: Tasks with \`code\` ${CS_ISSUE_TYPE}|decision in the track space.
-- An agent helps a track by: signing a system up (fill the participation form), recording results (fill the result form once per outcome), drafting the report-out (fill the report-out form from the roster and results, then let the lead review), and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
+- An agent helps a track by: signing a system up (fill the participation form), amending the track page, and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
 ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
@@ -223,7 +237,7 @@ Scopes, enforced on every write:
 - issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
 - space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its sprints, its forms and their responses, the counter bump that creates an issue).
 - account: everything the account may write.
-Every agent PUT must carry If-Match. Reads stay open. Tokens cannot create or manage tokens.
+Every agent PUT must carry If-Match (a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
 
     subscriptions: `Instead of polling, subscribe. JiraFHIR implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).
@@ -239,7 +253,7 @@ Channels:
 Rules (the proxy's, for Subscriptions):
 - Created, changed and deleted only one at a time: POST ${f}/Subscription, PUT or DELETE ${f}/Subscription/<id>. Not in transactions, no conditional URLs.
 - The server stamps the owner (${EXT_SUB.owner}); a body naming someone else is refused. Only the owner may change, delete or stream it, or ask $status / $events.
-- With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>, track/event=<it>); account → anything. It stops when the token is revoked or expires.
+- With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>); account → anything. It stops when the token is revoked or expires.
 - At most 25 live Subscriptions per account. Without an account: sse only, at most 6 per client address, and they end after 15 minutes unless a stream keeps them alive.
 - end (optional) is when it stops; the server deletes ended Subscriptions.
 - Who listens to what is public: GET ${f}/Subscription?status=active
@@ -261,7 +275,10 @@ curl -s -H 'Accept: application/fhir+json' '${f}/Communication?part-of=Task/<id>
 # Comment on it
 curl -s -X POST '${f}/Communication' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' \\
   -d '{"resourceType":"Communication","status":"completed","partOf":[{"reference":"Task/<id>"}],"payload":[{"contentString":"<Markdown>"}]}'
-# Update it (the whole Task you read, changed)
+# Change one field: test the value you read, then set it (409 = someone changed that field since)
+curl -s -X PATCH '${f}/Task/<id>' -H 'Content-Type: application/json-patch+json' -H 'Authorization: Bearer <TOKEN>' \\
+  -d '[{"op":"test","path":"/priority","value":"<priority you read>"},{"op":"replace","path":"/priority","value":"<new priority>"}]'
+# Replace the whole Task you read (any change by anyone since is a 409)
 curl -s -X PUT '${f}/Task/<id>' -H 'Content-Type: application/fhir+json' -H 'If-Match: W/"<versionId>"' -H 'Authorization: Bearer <TOKEN>' -d @task.json
 # Validate, then submit, a form response
 curl -s -X POST '${f}/QuestionnaireResponse/$validate' -H 'Content-Type: application/fhir+json' -d @response.json

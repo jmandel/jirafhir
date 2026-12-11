@@ -4,9 +4,6 @@
 //   Track page      one form for every track, built from templates.json#trackTemplate; a track's
 //                   landing page is a response to it (subject = the track Group)
 //   Participation   one form per track: the sign-up, with that track's roles and scenarios as choices
-//   Result          one form per track: one response per recorded outcome (scenario x systems)
-//   Report-out      the FMG "Connectathon Track Report" (templates.json#reportOutTemplate), FMM 2 fields
-//                   marked with the fmm2-evidence extension and "(FMM 2)" in their text
 //
 // Everything here is pure: the builders take the template JSON or a Track and return a Questionnaire.
 // Canonical URLs are stable (no random ids), so the import can PUT them again and responses keep
@@ -17,26 +14,21 @@ import { computerName, slug, withHelp, USAGE_CONTEXT_TYPE, SPACE_CONTEXT_CODE, t
 import type { Track } from "./model";
 
 export const CAT_EXT = {
-  /** On a report-out item: this field is FMM 2 evidence (valueBoolean true). */
-  fmm2: `${NS}/StructureDefinition/fmm2-evidence`,
-  /** On a Questionnaire: what it is in the connectathon model (valueCode: event-page | track-page | participation | result | report-out). */
+  /** On a Questionnaire: what it is in the connectathon model (valueCode: event-page | track-page | participation). */
   formRole: `${NS}/StructureDefinition/connectathon-form`,
 };
-export type FormRole = "event-page" | "track-page" | "participation" | "result" | "report-out";
+export type FormRole = "event-page" | "track-page" | "participation";
 /** Shared pages: one response per subject (the event or track Group), and any account may amend it (server.ts). */
-export const SHARED_FORM_ROLES: FormRole[] = ["event-page", "track-page", "report-out"];
+export const SHARED_FORM_ROLES: FormRole[] = ["event-page", "track-page"];
 
-export const Q_ID = { eventPage: "connectathon-event-page", trackPage: "connectathon-track-page", reportOut: "connectathon-report-out" };
+export const Q_ID = { eventPage: "connectathon-event-page", trackPage: "connectathon-track-page" };
 export const Q_URL = {
   eventPage: `${NS}/Questionnaire/${Q_ID.eventPage}`,
   trackPage: `${NS}/Questionnaire/${Q_ID.trackPage}`,
-  reportOut: `${NS}/Questionnaire/${Q_ID.reportOut}`,
 };
 /** Per-track forms: ids are the track Group id plus a suffix (e.g. cat44-pct-participation). */
 export const participationId = (trackGroupId: string) => `${trackGroupId}-participation`.slice(0, 64);
-export const resultId = (trackGroupId: string) => `${trackGroupId}-result`.slice(0, 64);
 export const participationUrl = (trackGroupId: string) => `${NS}/Questionnaire/${participationId(trackGroupId)}`;
-export const resultUrl = (trackGroupId: string) => `${NS}/Questionnaire/${resultId(trackGroupId)}`;
 
 export const FORM_DATE = "2026-12-11T00:00:00Z";
 
@@ -161,8 +153,8 @@ export const PROPOSED_OR_CONFIRMED: [string, string][] = [["proposed", "Proposed
  * The track page form. Labels, order and help text come from templates.json#trackTemplate; the
  * template's "people" leads become a repeating name/email/org group, its kickoff a group with the date,
  * join link and recording as separate questions, and its role and scenario tables repeating groups.
- * Only the title, lead names, role names and scenario names are required: everything else is checked by
- * the readiness rules, so a lead can save a page that is still incomplete.
+ * Only the title, lead names, role names and scenario names are required, so a lead can save a page
+ * that is still incomplete.
  */
 export function trackPageQuestionnaire(template: any, eventGroups: string[] = []): Questionnaire {
   const sys = `${Q_URL.trackPage}/answers`;
@@ -172,7 +164,7 @@ export function trackPageQuestionnaire(template: any, eventGroups: string[] = []
   const col = (linkId: string, n: number) => f(linkId).columns?.[n] ?? {};
   const typeOptions = (f("type").observedValues || []).map((v: string) => [optionCodeStatic(v), v] as [string, string]);
   return form(Q_ID.trackPage, "Connectathon track page", "track-page",
-    "The landing page of a Connectathon track space, from the HL7 \"Propose a Track\" template (fields as on the Connectathon 44 pages). Leads edit it as a form; the readiness checklist is computed from it.",
+    "The landing page of a Connectathon track space, from the HL7 \"Propose a Track\" template (fields as on the Connectathon 44 pages). Leads edit it as a form.",
     [
       heading("h-track", "Track"),
       item(TP.title, label("title", "Title"), "string", { required: true, help: help("title") }),
@@ -250,7 +242,7 @@ const optionCodeStatic = (label: string) => slug(label, 40) || "option";
 
 // ---------- participation (per track) ----------
 export const PP = {
-  org: "org", system: "system", version: "version", independent: "independent", affiliation: "affiliation",
+  org: "org", system: "system", version: "version",
   roles: "roles", scenarios: "scenarios",
   endpoints: "endpoints", endpointUrl: "endpoints.url", endpointKind: "endpoints.kind", endpointNotes: "endpoints.notes",
   contact: "contact", contactName: "contact.name", contactEmail: "contact.email",
@@ -273,13 +265,11 @@ export function participationQuestionnaire(trackGroupId: string, track: Track): 
   const choice = (linkId: string, text: string, options: AnswerOption[], help: string) =>
     options.length ? item(linkId, text, "choice", { repeats: true, answerOption: options, help }) : item(linkId, text, "string", { repeats: true, help: `${help} (The track has not listed any yet.)` });
   return form(participationId(trackGroupId), `${track.title}: participation`, "participation",
-    `Sign up a system for the ${track.title} track. One response per system; the roster, the independence count and the FMM 2 check are computed from these.`,
+    `Sign up a system for the ${track.title} track. One response per system; the track's participants list is made from these.`,
     [
       item(PP.org, "Organization", "string", { required: true, help: "The company or group that develops the system." }),
       item(PP.system, "System / product name", "string", { required: true }),
       item(PP.version, "Version", "string"),
-      item(PP.independent, "Independently developed codebase?", "boolean", { required: true, help: "Yes if no other participating system shares its codebase, vendor or parent company." }),
-      item(PP.affiliation, "Affiliated with (other participating organization or system)", "string", { repeats: true, help: "Same parent company, consulting firm or shared codebase. Affiliated systems count once toward FMM 2." }),
       choice(PP.roles, "Roles this system plays", o.roles, "Pick every system role you will test."),
       choice(PP.scenarios, "Scenarios you plan to test", o.scenarios, "Pick the scenarios you will try."),
       group(PP.endpoints, "Endpoints", [
@@ -289,134 +279,4 @@ export function participationQuestionnaire(trackGroupId: string, track: Track): 
       item(PP.example, "Example data (not a real sign-up)", "boolean"),
       item(PP.notes, "Notes", "text"),
     ], [trackGroupId]);
-}
-
-// ---------- result (per track) ----------
-export const RP = { scenario: "scenario", systems: "systems", result: "result", notes: "notes", recordedBy: "recordedBy", testedOn: "testedOn", example: "example" } as const;
-export const RESULTS: [string, string][] = [["pass", "Pass"], ["partial", "Partial"], ["fail", "Fail"], ["not-tested", "Not tested"]];
-export const resultSystem = (trackGroupId: string) => `${resultUrl(trackGroupId)}/answers`;
-
-/** One recorded outcome: a scenario, the participant systems involved, and pass / partial / fail / not tested. */
-export function resultQuestionnaire(trackGroupId: string, track: Track): Questionnaire {
-  const url = resultUrl(trackGroupId);
-  const o = trackOptions(track, `${url}/answers`);
-  return form(resultId(trackGroupId), `${track.title}: test result`, "result",
-    `One response per tested combination in the ${track.title} track: the scenario, the systems that took part (as named in their participation responses), and the outcome. The results matrix and the FMM 2 check read these.`,
-    [
-      o.scenarios.length
-        ? item(RP.scenario, "Scenario", "choice", { required: true, answerOption: o.scenarios })
-        : item(RP.scenario, "Scenario", "string", { required: true }),
-      item(RP.systems, "Participant systems involved", "string", { repeats: true, required: true, help: "System names as given in their participation responses (or QuestionnaireResponse/<id>)." }),
-      item(RP.result, "Result", "choice", { required: true, answerOption: codes(`${url}/answers`, RESULTS) }),
-      item(RP.notes, "Notes", "text"),
-      item(RP.recordedBy, "Recorded by", "string"),
-      item(RP.testedOn, "Tested on", "date"),
-      item(RP.example, "Example data (not a real result)", "boolean"),
-    ], [trackGroupId]);
-}
-
-// ---------- report-out (FMG template) ----------
-/** linkIds of the report-out form (the template's own, plus a few for its table columns and Yes/No + text fields). */
-export const RO = {
-  track: "track", event: "event", preparedBy: "preparedBy", date: "date", trackPage: "trackPage",
-  history: "history",
-  artifactKind: "s1.artifactKind", artifacts: "s1.artifacts", changed: "s1.changed", changedDetail: "s1.changed.detail", ordinal: "s1.ordinal",
-  systems: "s3.systems", sysName: "s3.systems.system", sysOrg: "s3.systems.org", sysRoles: "s3.systems.roles", sysScenarios: "s3.systems.scenarios", sysIndependent: "s3.systems.independent",
-  count: "s3.count", affiliated: "s3.affiliated", affiliatedDetail: "s3.affiliated.detail", observers: "s3.observers",
-  scope: "s4.scope", scenarios: "s4.scenarios", coverage: "s4.coverage", outOfScope: "s4.outOfScope", realisticData: "s4.realisticData", realisticDetail: "s4.realisticData.detail",
-  threeSystems: "s5.threeSystems", meaning: "s5.meaning", perScenario: "s5.perScenario", partial: "s5.partial",
-  achievements: "s6", issues: "s7.issues", jira: "s7.jira", carried: "s7.carried", links: "s8", nextSteps: "s9",
-  submit: "s10.submit", submitLink: "s10.link", attestation: "s10.attestation", attestConfirm: "s10.attestation.confirm", attestName: "s10.attestation.name", attestDate: "s10.attestation.date",
-} as const;
-/** Report-out artifact table columns (s1.artifacts.*), in template order. */
-export const RO_ARTIFACT_COLS = ["artifact", "version", "link", "currentFmm", "targetFmm", "connectathonNumber", "coverage", "changes"] as const;
-export const RO_HISTORY_ROWS = ["ig", "current", "prior", "total", "sequence", "sinceRelease", "thisCycle", "lastTested"] as const;
-
-const ITEM_TYPE: Record<string, QItem["type"]> = { text: "string", longText: "text", url: "url", date: "date", integer: "integer", boolean: "boolean", choice: "choice", email: "string" };
-
-/**
- * The FMG Connectathon Track Report as a form: sections 1 and 3-10 (the template has no section 2).
- * FMM 2 fields carry the fmm2-evidence extension and "(FMM 2)" in their text; the FMM 2 check in
- * fmm.ts lists the ones still empty when a target FMM is 2 or higher.
- */
-export function reportOutQuestionnaire(template: any, eventGroups: string[] = []): Questionnaire {
-  const sys = `${Q_URL.reportOut}/answers`;
-  const fields: any[] = template?.fields || [];
-  const f = (linkId: string) => fields.find((x) => x.linkId === linkId) ?? {};
-  const fmm = (linkId: string): Partial<QItem> => (f(linkId).fmm2 ? { extension: [{ url: CAT_EXT.fmm2, valueBoolean: true }] } : {});
-  const text = (linkId: string, fallback = linkId) => `${f(linkId).field ?? fallback}${f(linkId).fmm2 ? " (FMM 2)" : ""}`;
-  const simple = (linkId: string, type?: QItem["type"], extra: Opts = {}) =>
-    item(linkId, text(linkId), type ?? ITEM_TYPE[f(linkId).type] ?? "string", { ...fmm(linkId), help: f(linkId).help, ...extra });
-  /** Template "boolean+text": a Yes/No question and a text field for the explanation. */
-  const yesNoText = (linkId: string, detail: string, detailText: string, onlyIfYes: boolean) => [
-    simple(linkId, "boolean"),
-    item(detail, detailText, "text", { ...fmm(linkId), ...(onlyIfYes ? { enableWhen: [{ question: linkId, operator: "=" as const, answerBoolean: true }] } : {}) }),
-  ];
-  const cols = (linkId: string) => f(linkId).columns || f(linkId).rows || [];
-  const tableItems = (linkId: string, ids: readonly string[]) => cols(linkId).map((c: any, n: number) =>
-    item(`${linkId}.${ids[n] ?? `c${n}`}`, c.field, ITEM_TYPE[c.type] ?? "string", { ...fmm(linkId), help: c.help }));
-  const section = (linkId: string, title: string, items: QItem[]) => group(linkId, title, items);
-  const sec = (prefix: string) => fields.find((x) => x.linkId.startsWith(prefix))?.section ?? prefix;
-  const artifactOptions = (f(RO.artifactKind).options || []).map((o: string, n: number) => [["new", "updated", "unchanged"][n] ?? `o${n}`, o] as [string, string]);
-
-  return form(Q_ID.reportOut, "Connectathon track report", "report-out",
-    `${template?.title ?? "Connectathon Track Report (FMG template)"}. ${template?.instructions ?? ""}`.trim(),
-    [
-      section("header", "Track report", [simple(RO.track), simple(RO.event), simple(RO.preparedBy), simple(RO.date, "date"), simple(RO.trackPage, "url")]),
-      group(RO.history, f(RO.history).field ?? "Testing History", tableItems(RO.history, RO_HISTORY_ROWS), { repeats: true }),
-      section("s1", sec("s1."), [
-        simple(RO.artifactKind, "choice", { repeats: true, answerOption: codes(sys, artifactOptions) }),
-        group(RO.artifacts, text(RO.artifacts), tableItems(RO.artifacts, RO_ARTIFACT_COLS), { repeats: true, ...fmm(RO.artifacts) }),
-        ...yesNoText(RO.changed, RO.changedDetail, "What changed", true),
-        simple(RO.ordinal),
-      ]),
-      section("s3", sec("s3."), [
-        group(RO.systems, text(RO.systems), [
-          item(RO.sysName, cols(RO.systems)[0]?.field ?? "System / product", "string", fmm(RO.systems)),
-          item(RO.sysOrg, cols(RO.systems)[1]?.field ?? "Organization", "string", fmm(RO.systems)),
-          item(RO.sysRoles, cols(RO.systems)[2]?.field ?? "Role(s)", "string", fmm(RO.systems)),
-          item(RO.sysScenarios, cols(RO.systems)[3]?.field ?? "Scenarios", "string", fmm(RO.systems)),
-          item(RO.sysIndependent, cols(RO.systems)[4]?.field ?? "Independently developed?", "boolean", fmm(RO.systems)),
-        ], { repeats: true, help: f(RO.systems).help, ...fmm(RO.systems) }),
-        simple(RO.count, "integer"),
-        ...yesNoText(RO.affiliated, RO.affiliatedDetail, "How they are affiliated, and how they were counted", true),
-        simple(RO.observers),
-      ]),
-      section("s4", sec("s4."), [
-        simple(RO.scope, "text"), simple(RO.scenarios, "text"),
-        simple(RO.coverage, "string", { help: `${f(RO.coverage).help ?? ""}${f(RO.coverage).fmm2Threshold ? ` FMM 2 expects ${f(RO.coverage).fmm2Threshold}.` : ""}`.trim() }),
-        simple(RO.outOfScope, "text"),
-        ...yesNoText(RO.realisticData, RO.realisticDetail, "Describe the test data", false),
-      ]),
-      section("s5", sec("s5."), [
-        simple(RO.threeSystems, "boolean"), simple(RO.meaning, "text"), simple(RO.perScenario, "text"),
-        simple(RO.partial, "text", { enableWhen: [{ question: RO.threeSystems, operator: "=", answerBoolean: false }] }),
-      ]),
-      section("s6-section", sec("s6"), [simple(RO.achievements, "text")]),
-      section("s7", sec("s7."), [simple(RO.issues, "text"), simple(RO.jira, "text"), simple(RO.carried, "text")]),
-      section("s8-section", sec("s8"), [simple(RO.links, "text")]),
-      section("s9-section", sec("s9"), [simple(RO.nextSteps, "text")]),
-      section("s10", sec("s10."), [
-        simple(RO.submit, "boolean"),
-        simple(RO.submitLink, "string"),
-        group(RO.attestation, text(RO.attestation), [
-          item(RO.attestConfirm, (f(RO.attestation).help ?? "I confirm the information above accurately reflects what was tested and observed during this track.").replace(/\s*Name:.*$/, ""), "boolean", fmm(RO.attestation)),
-          item(RO.attestName, "Name", "string", fmm(RO.attestation)),
-          item(RO.attestDate, "Date", "date", fmm(RO.attestation)),
-        ], fmm(RO.attestation)),
-      ]),
-    ], eventGroups);
-}
-
-/** linkIds of the report-out's FMM 2 questions (not groups). */
-export function fmm2LinkIds(q: Questionnaire): string[] {
-  const out: string[] = [];
-  const visit = (items?: QItem[]) => {
-    for (const i of items || []) {
-      if (i.type !== "group" && i.type !== "display" && i.extension?.some((e: any) => e.url === CAT_EXT.fmm2 && e.valueBoolean)) out.push(i.linkId);
-      visit(i.item);
-    }
-  };
-  visit(q.item);
-  return out;
 }

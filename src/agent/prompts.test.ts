@@ -87,7 +87,16 @@ describe("form prompt", () => {
 describe("issue prompt", () => {
   const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
   const p = issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "Fix the thing" });
-  test("If-Match uses the version read", () => expect(p).toContain('If-Match: W/"7"'));
+  test("field updates are JSON Patch with a test of the value read", () => {
+    expect(p).toContain(`PATCH ${O}/fhir/Task/t42`);
+    expect(p).toContain("Content-Type: application/json-patch+json");
+    const patches = [...p.matchAll(/```http\nPATCH[^\n]*\n[\s\S]*?\n\n(\[[\s\S]*?\n\])\n```/g)].map((m) => JSON.parse(m[1]));
+    expect(patches.length).toBeGreaterThanOrEqual(4);
+    expect(patches.some((ops) => ops.some((o: any) => o.op === "test" && o.path === "/priority" && o.value === "asap"))).toBe(true);
+    expect(patches.some((ops) => ops.some((o: any) => o.op === "test" && o.path === "/businessStatus/coding/0/code" && o.value === "todo"))).toBe(true);
+    expect(p).toContain("409 from a PATCH means a `test` failed");
+    expect(p).not.toContain("If-Match: W/");
+  });
   test("comment skeleton points at the Task", () => {
     const [c] = bodies(p);
     expect(c.resourceType).toBe("Communication");

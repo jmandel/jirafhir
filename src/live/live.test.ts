@@ -243,3 +243,27 @@ describe("rest-hook", () => {
     await expect(subs.write("POST", undefined, body("http://example.org/hook"), you)).rejects.toThrow(/https/);
   });
 });
+
+describe("computed events", () => {
+  test("recomputed after a change that names their key; published only when the value really changes", async () => {
+    const { computedEvents } = await import("./server/computed");
+    const bus = new Bus();
+    let value = 1;
+    const out: any[] = [];
+    bus.listen((e) => { if (e.kind === "computed") out.push(e); });
+    computedEvents(bus).register({
+      topic: "test-computed", inputs: (f) => (f.space ? [f.space] : []),
+      compute: async (k) => ({ value, attrs: { space: k }, focus: `Group/${k}` }),
+      same: (a, b) => a === b, describe: (a, b) => ({ from: a, to: b }),
+    }, 10);
+    bus.publish(change({ space: "SIG" }));
+    await tick(40); // baseline: 1
+    bus.publish(change({ space: "SIG" }));
+    await tick(40); // still 1: nothing published
+    value = 2;
+    bus.publish(change({ space: "SIG" }));
+    bus.publish(change({ space: "SIG" })); // debounced into one recomputation
+    await tick(40);
+    expect(out.map((e) => [e.focus, e.data])).toEqual([["Group/SIG", { from: 1, to: 2 }]]);
+  });
+});

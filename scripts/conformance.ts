@@ -90,8 +90,6 @@ const codeSystems = [
     { code: "event-page", display: "Event page", definition: "An event's landing page (key dates, links, checklists). A shared page: one response per event Group, any account may amend it." },
     { code: "track-page", display: "Track page", definition: "A track's landing page, built from the Propose a Track template. A shared page: one response per track Group, any account may amend it." },
     { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it." },
-    { code: "result", display: "Result", definition: "A track's test result form: one response per recorded outcome (scenario, systems, pass / partial / fail / not tested); only its author may change it." },
-    { code: "report-out", display: "Report-out", definition: "The FMG Connectathon Track Report. A shared page: one response per track Group, any account may amend it." },
   ]),
   codeSystem(CS_ISSUE_FIELD, "Issue field", "Issue fields a form's answers can fill (the target part of the form-creates-issue extension).",
     ISSUE_FIELDS.map((f) => ({ code: f.id, display: f.name }))),
@@ -151,8 +149,7 @@ const defs: ExtDef[] = [
   { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
   { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
   { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },
-  { url: CAT_EXT.fmm2, title: "FMM 2 evidence", description: "On a report-out form item: this field is evidence for FMM 2 (at least three independent systems interoperated). The FMM 2 check lists these fields while they are empty and a target FMM is 2 or higher.", context: "Questionnaire.item", max: "1", type: "boolean" },
-  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: event-page, track-page, participation, result or report-out. Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
+  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: event-page, track-page or participation. Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
 
@@ -340,7 +337,19 @@ const resources: any[] = [
       { id: "Extension.url", path: "Extension.url", fixedUri: EXT_AGENT.token },
       { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
     ]);
-  resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD);
+  const restoredSD = simple(EXT.restoredFrom, "Restored from", "This version restores an earlier version of the target (\"restore this version\" in the history): the relative URL Type/id/_history/n (a uri, since the FHIR server strips versions from stored references). Written only by the JiraFHIR proxy.",
+    [{ type: "element", expression: "Provenance" }], "1", { code: "uri" });
+  const patchSD = sd(EXT.patch, "Patch applied", "The patch a PATCH request sent (JSON Patch or FHIRPath Patch). The proxy applied it to the version it read, checked the write rules on the result and wrote the result; this records what was asked for. Written only by the JiraFHIR proxy.",
+    [{ type: "element", expression: "Provenance" }], [
+      { id: "Extension", path: "Extension", short: "Patch applied", definition: "The patch a PATCH request sent.", min: 0, max: "1" },
+      ...partsElements("Extension", "Extension", [
+        { name: "format", short: "json-patch or fhirpath-patch", min: 1, max: "1", type: "code" },
+        { name: "document", short: "The patch document as JSON (a JSON Patch array or a Parameters resource)", min: 1, max: "1", type: "string" },
+      ]),
+      { id: "Extension.url", path: "Extension.url", fixedUri: EXT.patch },
+      { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+    ]);
+  resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD, restoredSD, patchSD);
 }
 
 // ---- live events (docs/realtime-design.md): subscription topics, the sse channel, Subscription stamps ----

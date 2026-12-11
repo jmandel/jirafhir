@@ -1,0 +1,486 @@
+// Field-level writes (docs/realtime-design.md section 4): JSON Patch (RFC 6902, with `test`) and
+// FHIRPath Patch (a Parameters resource, elements addressed by FHIRPath), applied to a resource
+// in memory. Pure: the proxy uses it to compute the result it runs the write rules on, the
+// browser to apply its own edits optimistically, and the unit tests exercise it directly.
+//
+// Supported:
+//  - JSON Patch: add, remove, replace, move, copy, test; JSON Pointer with ~0/~1 escapes and
+//    `-` (append). A failing `test` throws PatchConflict (the proxy answers 409, naming the path).
+//  - FHIRPath Patch: operation types add, insert, delete, replace, move. Paths use this FHIRPath
+//    subset: the resource type as root, member access (choice elements by their base name, e.g.
+//    `.value` matches valueDecimal), indexers `[n]`, and the functions where(…), extension('url'),
+//    first(), last(), exists(), empty(), not(); inside where(): `=`, `!=`, `and`, `or`, `(…)`,
+//    string / number / boolean literals and relative paths (incl. nested where).
+//    Values are `value[x]` or `part`s (an element built from its parts). Anything else (other
+//    functions, operators, `$this`-less arithmetic) is refused with a PatchError (422).
+// The proxy refuses conditional and bulk PATCH; this module only patches one resource.
+
+/** A patch that can't be applied (malformed, a path that doesn't resolve): 400/422. */
+export class PatchError extends Error {
+  constructor(message: string, public path?: string, public status = 422) { super(message); }
+}
+/** A `test` that failed: the resource changed under the caller (409). */
+export class PatchConflict extends Error {
+  constructor(message: string, public path: string, public expected: unknown, public actual: unknown) { super(message); }
+}
+
+export type JsonPatchOp =
+  | { op: "add" | "replace" | "test"; path: string; value: any }
+  | { op: "remove"; path: string }
+  | { op: "move" | "copy"; from: string; path: string };
+
+export type Patch = { format: "json-patch"; ops: JsonPatchOp[] } | { format: "fhirpath-patch"; parameters: any };
+
+export const JSON_PATCH_TYPE = "application/json-patch+json";
+
+/** Structural equality, ignoring key order. */
+export function deepEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, k) => deepEqual(x, b[k]));
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+}
+
+const clone = <T>(x: T): T => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
+const show = (v: unknown) => (v === undefined ? "nothing" : JSON.stringify(v)?.slice(0, 200));
+
+/** Drop empty arrays and objects (FHIR JSON never has them), e.g. after removing the last extension. */
+const empty = (p: any) => p === undefined || (Array.isArray(p) && !p.length) || (p && typeof p === "object" && !Array.isArray(p) && !Object.keys(p).length);
+export function prune(x: any): any {
+  if (Array.isArray(x)) return x.map(prune).filter((v) => !empty(v));
+  if (x && typeof x === "object") {
+    const out: any = {};
+    for (const [k, v] of Object.entries(x)) {
+      const p = prune(v);
+      if (!empty(p)) out[k] = p;
+    }
+    return out;
+  }
+  return x;
+}
+
+// ---------------- JSON Patch ----------------
+
+function pointer(path: string): string[] {
+  if (typeof path !== "string") throw new PatchError("A JSON Patch path must be a string", undefined, 400);
+  if (path === "") return [];
+  if (!path.startsWith("/")) throw new PatchError(`Bad JSON Pointer ${path} (it must start with /)`, path, 400);
+  return path.slice(1).split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+}
+
+function arrayIndex(arr: any[], tok: string, path: string, forAdd: boolean): number {
+  if (tok === "-" && forAdd) return arr.length;
+  if (!/^(0|[1-9]\d*)$/.test(tok)) throw new PatchError(`${path}: "${tok}" is not an array index`, path);
+  const i = Number(tok);
+  if (i > arr.length || (!forAdd && i === arr.length)) throw new PatchError(`${path}: index ${i} is out of range (the array has ${arr.length} items)`, path);
+  return i;
+}
+
+/** The parent container and last token of a pointer (throws if the parent does not exist). */
+function locate(doc: any, path: string): { parent: any; key: string } {
+  const toks = pointer(path);
+  if (!toks.length) throw new PatchError("Patching the whole document (path \"\") is not supported", path);
+  let cur = doc;
+  for (const t of toks.slice(0, -1)) {
+    if (Array.isArray(cur)) cur = cur[arrayIndex(cur, t, path, false)];
+    else if (cur && typeof cur === "object" && t in cur) cur = cur[t];
+    else throw new PatchError(`${path}: there is nothing at ${"/" + toks.slice(0, toks.indexOf(t) + 1).join("/")}`, path);
+  }
+  if (cur === null || typeof cur !== "object") throw new PatchError(`${path}: the parent is not an object or array`, path);
+  return { parent: cur, key: toks[toks.length - 1] };
+}
+
+function getAt(doc: any, path: string): any {
+  let cur = doc;
+  for (const t of pointer(path)) {
+    if (Array.isArray(cur)) { if (!/^(0|[1-9]\d*)$/.test(t) || Number(t) >= cur.length) return undefined; cur = cur[Number(t)]; }
+    else if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, t)) cur = cur[t];
+    else return undefined;
+  }
+  return cur;
+}
+
+function addAt(doc: any, path: string, value: any) {
+  const { parent, key } = locate(doc, path);
+  if (Array.isArray(parent)) parent.splice(arrayIndex(parent, key, path, true), 0, value);
+  else parent[key] = value;
+}
+function removeAt(doc: any, path: string): any {
+  const { parent, key } = locate(doc, path);
+  if (Array.isArray(parent)) return parent.splice(arrayIndex(parent, key, path, false), 1)[0];
+  if (!Object.prototype.hasOwnProperty.call(parent, key)) throw new PatchError(`${path}: there is nothing to remove`, path);
+  const v = parent[key];
+  delete parent[key];
+  return v;
+}
+
+/** Apply an RFC 6902 JSON Patch to a copy of `doc`. Throws PatchConflict on a failed test, PatchError otherwise. */
+export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
+  if (!Array.isArray(ops)) throw new PatchError("A JSON Patch is an array of operations", undefined, 400);
+  const out = clone(doc);
+  for (const [k, o] of ops.entries()) {
+    if (!o || typeof o !== "object") throw new PatchError(`Operation ${k} is not an object`, undefined, 400);
+    const path = (o as any).path;
+    switch (o.op) {
+      case "test": {
+        const actual = getAt(out, path);
+        if (!deepEqual(actual, o.value)) throw new PatchConflict(`test failed at ${path}: expected ${show(o.value)}, found ${show(actual)}`, path, o.value, actual);
+        break;
+      }
+      case "add": if (!("value" in o)) throw new PatchError(`Operation ${k} (add) needs a value`, path, 400); addAt(out, path, clone(o.value)); break;
+      case "remove": removeAt(out, path); break;
+      case "replace": {
+        if (!("value" in o)) throw new PatchError(`Operation ${k} (replace) needs a value`, path, 400);
+        const { parent, key } = locate(out, path);
+        if (Array.isArray(parent)) parent[arrayIndex(parent, key, path, false)] = clone(o.value);
+        else if (Object.prototype.hasOwnProperty.call(parent, key)) parent[key] = clone(o.value);
+        else throw new PatchError(`${path}: there is nothing to replace (use add)`, path);
+        break;
+      }
+      case "move": case "copy": {
+        const from = (o as any).from;
+        if (o.op === "move" && (path === from || path.startsWith(from + "/"))) throw new PatchError(`Cannot move ${from} into itself`, path);
+        const v = o.op === "move" ? removeAt(out, from) : clone(getAt(out, from));
+        if (v === undefined) throw new PatchError(`${from}: there is nothing to ${o.op}`, from);
+        addAt(out, path, v);
+        break;
+      }
+      default: throw new PatchError(`Unknown JSON Patch operation ${(o as any).op}`, path, 400);
+    }
+  }
+  return out;
+}
+
+// ---------------- FHIRPath (a subset, with locations so it can be patched) ----------------
+
+/** One item of a FHIRPath result, with where it lives (so it can be replaced or deleted). */
+interface Node { value: any; parent?: any; key?: string; index?: number; choiceBase?: string }
+
+type Ast =
+  | { t: "lit"; v: any }
+  | { t: "root"; name: string }
+  | { t: "this" }
+  | { t: "member"; of: Ast; name: string }
+  | { t: "index"; of: Ast; i: number }
+  | { t: "fn"; of: Ast; name: string; args: Ast[] }
+  | { t: "bin"; op: "=" | "!=" | "and" | "or"; l: Ast; r: Ast };
+
+const FUNCTIONS = new Set(["where", "extension", "first", "last", "exists", "empty", "not"]);
+
+function tokenize(src: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === "'") {
+      let j = i + 1, s = "";
+      while (j < src.length && src[j] !== "'") { if (src[j] === "\\") { s += src[j + 1]; j += 2; } else s += src[j++]; }
+      if (j >= src.length) throw new PatchError(`Unterminated string in ${src}`, src);
+      out.push("'" + s); i = j + 1; continue;
+    }
+    if (c === "`") { const j = src.indexOf("`", i + 1); if (j < 0) throw new PatchError(`Unterminated \` in ${src}`, src); out.push("#" + src.slice(i + 1, j)); i = j + 1; continue; }
+    if (src.startsWith("!=", i)) { out.push("!="); i += 2; continue; }
+    if ("().,[]=".includes(c)) { out.push(c); i++; continue; }
+    const m = /^(\$this|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)/.exec(src.slice(i));
+    if (!m) throw new PatchError(`FHIRPath Patch supports a subset of FHIRPath; can't read "${src.slice(i, i + 12)}" in ${src}`, src);
+    out.push(m[1]); i += m[1].length;
+  }
+  return out;
+}
+
+export function parseFhirPath(src: string): Ast {
+  if (typeof src !== "string" || !src.trim()) throw new PatchError("A FHIRPath Patch operation needs a path", undefined, 400);
+  const toks = tokenize(src);
+  let p = 0;
+  const peek = () => toks[p];
+  const eat = (t?: string) => { const x = toks[p++]; if (t && x !== t) throw new PatchError(`Expected ${t} in ${src}`, src); if (x === undefined) throw new PatchError(`Unexpected end of ${src}`, src); return x; };
+  const isIdent = (t?: string) => !!t && /^[A-Za-z_]/.test(t) && !["and", "or", "true", "false"].includes(t);
+  function orE(): Ast { let l = andE(); while (peek() === "or") { p++; l = { t: "bin", op: "or", l, r: andE() }; } return l; }
+  function andE(): Ast { let l = eqE(); while (peek() === "and") { p++; l = { t: "bin", op: "and", l, r: eqE() }; } return l; }
+  function eqE(): Ast { const l = path(); if (peek() === "=" || peek() === "!=") { const op = eat() as "=" | "!="; return { t: "bin", op, l, r: path() }; } return l; }
+  function call(of: Ast, name: string): Ast {
+    if (!FUNCTIONS.has(name)) throw new PatchError(`FHIRPath function ${name}() is not supported here (supported: ${[...FUNCTIONS].join(", ")})`, src);
+    eat("(");
+    const args: Ast[] = [];
+    if (peek() !== ")") { args.push(orE()); while (peek() === ",") { p++; args.push(orE()); } }
+    eat(")");
+    return { t: "fn", of, name, args };
+  }
+  function primary(): Ast {
+    const t = peek();
+    if (t === undefined) throw new PatchError(`Unexpected end of ${src}`, src);
+    if (t === "(") { p++; const e = orE(); eat(")"); return e; }
+    if (t.startsWith("'")) { p++; return { t: "lit", v: t.slice(1) }; }
+    if (/^\d/.test(t)) { p++; return { t: "lit", v: Number(t) }; }
+    if (t === "true" || t === "false") { p++; return { t: "lit", v: t === "true" }; }
+    if (t === "$this") { p++; return { t: "this" }; }
+    const name = t.startsWith("#") ? t.slice(1) : t;
+    if (isIdent(t) || t.startsWith("#")) {
+      p++;
+      if (peek() === "(") return call({ t: "this" }, name);
+      return { t: "root", name };
+    }
+    throw new PatchError(`Unexpected "${t}" in ${src}`, src);
+  }
+  function path(): Ast {
+    let e = primary();
+    for (;;) {
+      if (peek() === ".") {
+        p++;
+        const t = eat();
+        const name = t.startsWith("#") ? t.slice(1) : t;
+        if (!isIdent(t) && !t.startsWith("#")) throw new PatchError(`Expected a name after . in ${src}`, src);
+        e = peek() === "(" ? call(e, name) : { t: "member", of: e, name };
+      } else if (peek() === "[") {
+        p++;
+        const n = eat();
+        if (!/^\d+$/.test(n)) throw new PatchError(`Only number indexers are supported (${src})`, src);
+        eat("]");
+        e = { t: "index", of: e, i: Number(n) };
+      } else return e;
+    }
+  }
+  const ast = orE();
+  if (p !== toks.length) throw new PatchError(`Unexpected "${toks[p]}" in ${src}`, src);
+  return ast;
+}
+
+function children(n: Node, name: string): Node[] {
+  const v = n.value;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return [];
+  let key = name, choiceBase: string | undefined;
+  if (!Object.prototype.hasOwnProperty.call(v, name)) {
+    // A choice element by its base name: `value` matches valueString, valueDecimal, …
+    const k = Object.keys(v).find((x) => x.startsWith(name) && /^[A-Z]/.test(x.slice(name.length)));
+    if (!k) return [];
+    key = k; choiceBase = name;
+  }
+  const c = v[key];
+  if (Array.isArray(c)) return c.map((x, index) => ({ value: x, parent: v, key, index, choiceBase }));
+  return c === undefined || c === null ? [] : [{ value: c, parent: v, key, choiceBase }];
+}
+
+const truthy = (c: Node[]) => c.length === 1 && c[0].value === true;
+const boolNode = (b: boolean | undefined): Node[] => (b === undefined ? [] : [{ value: b }]);
+
+function evaluate(ast: Ast, ctx: Node[], root: Node): Node[] {
+  switch (ast.t) {
+    case "lit": return [{ value: ast.v }];
+    case "this": return ctx;
+    case "root":
+      // The resource type names the root; any other name is a member of the context.
+      if (ast.name === root.value?.resourceType && ctx.length === 1 && ctx[0] === root) return [root];
+      return ctx.flatMap((n) => children(n, ast.name));
+    case "member": return evaluate(ast.of, ctx, root).flatMap((n) => children(n, ast.name));
+    case "index": { const c = evaluate(ast.of, ctx, root); return c[ast.i] ? [c[ast.i]] : []; }
+    case "bin": {
+      if (ast.op === "and" || ast.op === "or") {
+        const l = evaluate(ast.l, ctx, root), r = evaluate(ast.r, ctx, root);
+        const lb = l.length ? truthy(l) : undefined, rb = r.length ? truthy(r) : undefined;
+        if (ast.op === "and") return boolNode(lb === false || rb === false ? false : lb === undefined || rb === undefined ? undefined : true);
+        return boolNode(lb === true || rb === true ? true : lb === undefined || rb === undefined ? undefined : false);
+      }
+      const l = evaluate(ast.l, ctx, root), r = evaluate(ast.r, ctx, root);
+      if (!l.length || !r.length) return [];
+      const eq = l.length === r.length && l.every((x, k) => deepEqual(x.value, r[k].value));
+      return boolNode(ast.op === "=" ? eq : !eq);
+    }
+    case "fn": {
+      const input = evaluate(ast.of, ctx, root);
+      switch (ast.name) {
+        case "where": {
+          if (ast.args.length !== 1) throw new PatchError("where() takes one argument");
+          return input.filter((n) => truthy(evaluate(ast.args[0], [n], root)));
+        }
+        case "extension": {
+          const a = ast.args[0];
+          if (ast.args.length !== 1 || a.t !== "lit" || typeof a.v !== "string") throw new PatchError("extension() takes one string argument (the url)");
+          return input.flatMap((n) => children(n, "extension")).filter((n) => n.value?.url === a.v);
+        }
+        case "first": return input.slice(0, 1);
+        case "last": return input.slice(-1);
+        case "exists": return boolNode(input.length > 0);
+        case "empty": return boolNode(input.length === 0);
+        case "not": return input.length === 1 && typeof input[0].value === "boolean" ? boolNode(!input[0].value) : [];
+      }
+      throw new PatchError(`Unsupported function ${ast.name}()`);
+    }
+  }
+}
+
+/** Evaluate a FHIRPath (the supported subset) against a resource; the plain values. */
+export function fhirPath(resource: any, path: string): any[] {
+  const root: Node = { value: resource };
+  return evaluate(parseFhirPath(path), [root], root).map((n) => n.value);
+}
+
+// ---------------- FHIRPath Patch ----------------
+
+/** Elements that repeat (max = *), for adding to an element that is not there yet. */
+const REPEATING = new Set([
+  // every resource / element
+  "extension", "modifierExtension", "contained", "identifier", "coding", "note", "contact", "telecom", "given", "prefix", "suffix", "line", "profile", "tag", "security",
+  // Task
+  "basedOn", "partOf", "performerType", "reasonReference", "insurance", "relevantHistory", "input", "output", "recipient",
+  // Communication
+  "instantiatesCanonical", "instantiatesUri", "inResponseTo", "category", "medium", "about", "reasonCode", "payload",
+  // Group, Questionnaire, QuestionnaireResponse, Basic
+  "characteristic", "member", "useContext", "jurisdiction", "derivedFrom", "subjectType", "code", "item", "answer", "enableWhen", "answerOption", "initial", "name", "photo", "address", "qualification", "communication",
+]);
+// Names that repeat in some places but are single at the root of these types (Task.code is one CodeableConcept).
+const SINGLE_BY_TYPE: Record<string, Set<string>> = { Task: new Set(["code"]), Basic: new Set(["code"]), Group: new Set(["code", "name"]), Questionnaire: new Set(["name"]), Practitioner: new Set([]) };
+
+/** The value of a FHIRPath Patch `value` parameter: value[x] (with its type) or an element built from parts. */
+function partValue(p: any): { value: any; type?: string } | undefined {
+  if (!p) return;
+  const k = Object.keys(p).find((x) => /^value[A-Z]/.test(x));
+  if (k) return { value: clone(p[k]), type: k.slice(5) };
+  if (Array.isArray(p.part)) return { value: partsToElement(p.part) };
+}
+function partsToElement(parts: any[]): any {
+  const out: any = {};
+  const counts = new Map<string, number>();
+  for (const q of parts) counts.set(q.name, (counts.get(q.name) ?? 0) + 1);
+  for (const q of parts) {
+    const v = partValue(q)?.value;
+    if (v === undefined) continue;
+    if (REPEATING.has(q.name) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
+    else out[q.name] = v;
+  }
+  return out;
+}
+
+interface FpOp { type: string; path: string; name?: string; value?: { value: any; type?: string }; index?: number; source?: number; destination?: number }
+
+/** Read a FHIRPath Patch Parameters resource into operations (throws PatchError if malformed). */
+export function readFhirPathPatch(params: any): FpOp[] {
+  if (params?.resourceType !== "Parameters") throw new PatchError("A FHIRPath Patch is a Parameters resource", undefined, 400);
+  const ops = (params.parameter || []).filter((p: any) => p.name === "operation");
+  if (!ops.length || ops.length !== (params.parameter || []).length) throw new PatchError("A FHIRPath Patch has only parameters named operation", undefined, 400);
+  return ops.map((o: any, k: number) => {
+    const part = (n: string) => (o.part || []).find((x: any) => x.name === n);
+    const str = (n: string) => { const x = part(n); return x?.valueCode ?? x?.valueString ?? x?.valueUri; };
+    const int = (n: string) => part(n)?.valueInteger;
+    const type = str("type");
+    if (!["add", "insert", "delete", "replace", "move"].includes(type)) throw new PatchError(`Operation ${k}: type must be add, insert, delete, replace or move (got ${type ?? "none"})`, undefined, 400);
+    const op: FpOp = { type, path: str("path"), name: str("name"), value: partValue(part("value")), index: int("index"), source: int("source"), destination: int("destination") };
+    if (!op.path) throw new PatchError(`Operation ${k} (${type}) needs a path`, undefined, 400);
+    if (type === "add" && (!op.name || !op.value)) throw new PatchError(`Operation ${k} (add) needs a name and a value`, op.path, 400);
+    if ((type === "insert" || type === "replace") && !op.value) throw new PatchError(`Operation ${k} (${type}) needs a value`, op.path, 400);
+    if (type === "insert" && op.index == null) throw new PatchError(`Operation ${k} (insert) needs an index`, op.path, 400);
+    if (type === "move" && (op.source == null || op.destination == null)) throw new PatchError(`Operation ${k} (move) needs a source and a destination`, op.path, 400);
+    return op;
+  });
+}
+
+/** The list a path names (its last step is a member): the element holding it and the member name. */
+function listOf(ast: Ast, root: Node, path: string): { holder: any; name: string } {
+  if (ast.t !== "member" && !(ast.t === "root" && ast.name !== root.value.resourceType)) throw new PatchError(`${path} must name a list (e.g. Task.extension)`, path);
+  const prefix: Ast = ast.t === "member" ? ast.of : { t: "this" };
+  const holders = evaluate(prefix, [root], root);
+  if (holders.length !== 1 || typeof holders[0].value !== "object") throw new PatchError(`${path}: the element holding the list must be exactly one element (found ${holders.length})`, path);
+  return { holder: holders[0].value, name: ast.name };
+}
+
+/** Apply a FHIRPath Patch (Parameters) to a copy of `resource`. Throws PatchError. */
+export function applyFhirPathPatch(resource: any, params: any): any {
+  const ops = readFhirPathPatch(params);
+  const out = clone(resource);
+  const root: Node = { value: out };
+  const single = SINGLE_BY_TYPE[out.resourceType] ?? new Set();
+  for (const op of ops) {
+    const ast = parseFhirPath(op.path);
+    switch (op.type) {
+      case "add": {
+        const at = evaluate(ast, [root], root);
+        if (at.length !== 1 || !at[0].value || typeof at[0].value !== "object") throw new PatchError(`add: ${op.path} must be exactly one element (found ${at.length})`, op.path);
+        const el = at[0].value, name = op.name!;
+        if (Array.isArray(el[name])) el[name].push(op.value!.value);
+        else if (el[name] === undefined) el[name] = REPEATING.has(name) && !(at[0] === root && single.has(name)) ? [op.value!.value] : op.value!.value;
+        else throw new PatchError(`add: ${op.path}.${name} already has a value (use replace)`, op.path);
+        break;
+      }
+      case "insert": case "move": {
+        const { holder, name } = listOf(ast, root, op.path);
+        const list = holder[name] === undefined ? (holder[name] = []) : holder[name];
+        if (!Array.isArray(list)) throw new PatchError(`${op.type}: ${op.path} is not a list`, op.path);
+        if (op.type === "insert") {
+          if (op.index! < 0 || op.index! > list.length) throw new PatchError(`insert: index ${op.index} is out of range for ${op.path} (${list.length} items)`, op.path);
+          list.splice(op.index!, 0, op.value!.value);
+        } else {
+          if (op.source! < 0 || op.source! >= list.length || op.destination! < 0 || op.destination! >= list.length) throw new PatchError(`move: source/destination out of range for ${op.path} (${list.length} items)`, op.path);
+          list.splice(op.destination!, 0, list.splice(op.source!, 1)[0]);
+        }
+        break;
+      }
+      case "delete": {
+        const at = evaluate(ast, [root], root);
+        if (!at.length) break; // nothing there: nothing to do
+        if (at.length > 1) throw new PatchError(`delete: ${op.path} matches ${at.length} elements; it must match one`, op.path);
+        const n = at[0];
+        if (!n.parent) throw new PatchError(`delete: ${op.path} is the resource itself`, op.path);
+        if (n.index !== undefined) n.parent[n.key!].splice(n.index, 1);
+        else delete n.parent[n.key!];
+        break;
+      }
+      case "replace": {
+        const at = evaluate(ast, [root], root);
+        if (at.length !== 1) throw new PatchError(`replace: ${op.path} must match exactly one element (found ${at.length})`, op.path);
+        const n = at[0];
+        if (!n.parent) throw new PatchError(`replace: ${op.path} is the resource itself`, op.path);
+        const v = op.value!.value;
+        if (n.index !== undefined) n.parent[n.key!][n.index] = v;
+        else if (n.choiceBase && op.value!.type && n.key !== n.choiceBase + op.value!.type) {
+          // A choice element takes the type of the new value (valueDecimal -> valueString).
+          delete n.parent[n.key!];
+          n.parent[n.choiceBase + op.value!.type] = v;
+        } else n.parent[n.key!] = v;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Apply either kind of patch. */
+export function applyPatch(resource: any, patch: Patch): any {
+  return prune(patch.format === "json-patch" ? applyJsonPatch(resource, patch.ops) : applyFhirPathPatch(resource, patch.parameters));
+}
+
+// ---------------- building patches (browser and prompts) ----------------
+
+/** A JSON Pointer token. */
+export const ptr = (...toks: (string | number)[]) => "/" + toks.map((t) => String(t).replace(/~/g, "~0").replace(/\//g, "~1")).join("/");
+
+/** One FHIRPath Patch operation as a Parameters part. `value` is [type, value] (e.g. ["Coding", {...}]) or parts. */
+export function fpOp(type: "add" | "insert" | "delete" | "replace" | "move", path: string, opts: { name?: string; value?: [string, any]; parts?: any[]; index?: number } = {}) {
+  return {
+    name: "operation",
+    part: [
+      { name: "type", valueCode: type },
+      { name: "path", valueString: path },
+      ...(opts.name ? [{ name: "name", valueString: opts.name }] : []),
+      ...(opts.index != null ? [{ name: "index", valueInteger: opts.index }] : []),
+      ...(opts.value ? [{ name: "value", [`value${opts.value[0]}`]: opts.value[1] }] : []),
+      ...(opts.parts ? [{ name: "value", part: opts.parts }] : []),
+    ],
+  };
+}
+export const fhirPathPatch = (ops: any[]) => ({ resourceType: "Parameters", parameter: ops });
+
+/** A FHIRPath string literal. */
+export const fpString = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+/** An extension (with nested extensions) as FHIRPath Patch parts. */
+export function extensionParts(e: any): any[] {
+  const parts: any[] = [{ name: "url", valueUri: e.url }];
+  for (const [k, v] of Object.entries(e)) {
+    if (k === "url") continue;
+    if (k === "extension") for (const x of v as any[]) parts.push({ name: "extension", part: extensionParts(x) });
+    else if (k.startsWith("value")) parts.push({ name: k, [k]: v });
+  }
+  return parts;
+}

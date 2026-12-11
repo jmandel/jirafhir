@@ -193,8 +193,6 @@ export function subscriptions(d: Deps) {
         "form-request-completed": only("space", isMe), "decision-decided": only("space", isMe),
         "object-activity": only("focus", inSpace),
         "comment-posted": async () => (await only("space", isMe)()) || (await only("focus", inSpace)()),
-        "connectathon-result-recorded": only("track", isMe),
-        "readiness-changed": async () => (await only("track", isMe)()) || (await only("event", isMe)()),
         presence: async () => (await only("space", isMe)()) || (await only("subject", inSpace)()),
         "doc-update": only("doc", inSpace),
       };
@@ -213,7 +211,7 @@ export function subscriptions(d: Deps) {
       else if (topic === "object-activity") allowed = await only("focus", isQ)();
     }
     if (allowed) return;
-    const what = s.kind === "space" ? `the space Group/${s.id} (filter space=<its key>, focus=<a resource in it>, or track/event=<it>)`
+    const what = s.kind === "space" ? `the space Group/${s.id} (filter space=<its key>, or focus=<a resource in it>)`
       : s.kind === "issue" ? `Task/${s.id} (object-activity or comment-posted with focus=Task/${s.id})`
       : `the form ${s.url} (form-response-submitted with form=${s.url}, or object-activity on the form)`;
     return `The agent token's scope ${scope} allows Subscriptions only about ${what}; ${topic} with ${formatFilters(fs).join(" & ") || "no filters"} is outside it`;

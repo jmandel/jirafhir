@@ -26,7 +26,7 @@ export interface ChangeEvent {
   actor: Actor;
   source: "proxy" | "backstop";
 }
-/** A computed event (readiness-changed, …): `attrs` are what its filters match. */
+/** A computed event (computed.ts): `attrs` are what its filters match. */
 export interface ComputedEvent {
   kind: "computed"; seq: number; at: string;
   topic: string; focus: string; attrs: Record<string, string | string[] | undefined>; data?: any;

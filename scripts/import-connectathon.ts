@@ -6,13 +6,13 @@
 //
 // Reads data/connectathon/{event,tracks,templates,smart-imaging}.json (gitignored; --data, or the
 // nearest data/connectathon above this script). Writes, with fixed ids and PUT:
-//   - forms: Event page, Track page, Report-out, and a Participation and a Result form per track
+//   - forms: Event page, Track page, and a Participation (sign-up) form per track
 //   - Group/cat44 (event) + its event page response; 26 track Groups (cat44-<slug>) + their track page responses
 //   - leads as Practitioners (cat-<name>; an existing gh-* Practitioner is reused only on an exact name match),
 //     added to their track Group as members with role lead
 //   - Group/smart-imaging-2027-01 (candidate event) + Group/smart-imaging-2027-01-track, the drafted track page,
 //     decision items D1-D10, GitHub issues #13/#22/#23 and their Dec 17 proposals as issues, and example
-//     participation and results from the demo accounts (u-joshbot, u-lloydbot, u-you)
+//     sign-ups from the demo accounts (u-joshbot, u-lloydbot, u-you), each marked "Example data"
 // Every record carries the import-source extension (source page, import date). A resource is written only if
 // it differs from what the server has; each write goes in a transaction with a Provenance by u-importer, so
 // running the import twice writes nothing the second time. Excluded as credentials: PIQI's API keys and the
@@ -27,10 +27,10 @@ import {
   CAT_EXT_GROUP, eventResponse, importSourceExt, leadMember, spaceKindCode, trackResponse, type ImportSource, type Lead, type Track,
 } from "../src/connectathon/model";
 import {
-  eventPageQuestionnaire, participationQuestionnaire, reportOutQuestionnaire, resultQuestionnaire, trackPageQuestionnaire,
+  eventPageQuestionnaire, participationQuestionnaire, trackPageQuestionnaire,
 } from "../src/connectathon/questionnaires";
 import { assertNoCredentials, eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
-import { exampleParticipation, exampleResults } from "../src/connectathon/examples";
+import { exampleParticipation } from "../src/connectathon/examples";
 
 // ---------- arguments ----------
 const args = process.argv.slice(2);
@@ -128,9 +128,6 @@ const CAT = "cat44", SIA_EVENT = "smart-imaging-2027-01", SIA_TRACK = "smart-ima
 const tplSource = { url: "https://confluence.hl7.org/spaces/FHIR/pages/498537691", note: `Built from templates.json (sources ${(templates.trackTemplate?.sources || []).join(", ")})` };
 const qEvent = add(withSource(eventPageQuestionnaire([CAT, SIA_EVENT]), { ...tplSource, note: "Event page form (fields as on 498537691)" }));
 const qTrack = add(withSource(trackPageQuestionnaire(templates.trackTemplate, [CAT, SIA_EVENT]), tplSource));
-const qReport = add(withSource(reportOutQuestionnaire(templates.reportOutTemplate, [CAT, SIA_EVENT]), {
-  url: "https://confluence.hl7.org/spaces/FMG/pages/474745406/Connectathon+Track+Report", pageId: "474745406", title: templates.reportOutTemplate?.title,
-}));
 
 // --- Connectathon 44 ---
 assertNoCredentials(eventJson, "event.json");
@@ -157,7 +154,6 @@ for (const x of tracksJson.tracks) {
   groups.push(trackGroup(id, key, trackName(t.title), CAT, t, leads, 0, x.url, s0));
   responses.push(withSource(trackResponse(qTrack, t, id, qrFields(`${id}-page`, x.lastEditedAt ?? `${IMPORTED}T00:00:00Z`)), s0));
   perTrackForms.push(withSource(participationQuestionnaire(id, t), { ...s0, note: "Generated from the track page's roles and scenarios" }));
-  perTrackForms.push(withSource(resultQuestionnaire(id, t), { ...s0, note: "Generated from the track page's scenarios" }));
 }
 
 // --- SMART Imaging Access (candidate standalone event) ---
@@ -168,13 +164,11 @@ const siaTrack = smartImagingTrack(smart);
 groups.push(eventGroup(SIA_EVENT, "SIAJAN", "SMART Imaging Access Virtual Connectathon (candidate, Jan 21 2027)", `Candidate standalone virtual Connectathon on ${smart.event?.date?.value}, proposed by ${smart.event?.proposedBy?.value}; details to be circulated. One track: SMART Imaging Access.`, undefined, siaSrc));
 responses.push(withSource(eventResponse(qEvent, siaEvent, SIA_EVENT, qrFields(`${SIA_EVENT}-event-page`, `${IMPORTED}T00:00:00Z`)), siaSrc));
 const siaQPart = withSource(participationQuestionnaire(SIA_TRACK, siaTrack), { ...siaSrc, note: "Generated from the drafted (proposed) roles and scenarios" });
-const siaQResult = withSource(resultQuestionnaire(SIA_TRACK, siaTrack), { ...siaSrc, note: "Generated from the drafted (proposed) scenarios" });
-perTrackForms.push(siaQPart, siaQResult);
+perTrackForms.push(siaQPart);
 responses.push(withSource(trackResponse(qTrack, siaTrack, SIA_TRACK, qrFields(`${SIA_TRACK}-page`, `${IMPORTED}T00:00:00Z`)), siaSrc));
 const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
-  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Group/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up or result)" });
+  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Group/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up)" });
 for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
-for (const e of exampleResults()) responses.push(example(siaQResult, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
 const issues: Issue[] = [];
@@ -316,8 +310,8 @@ console.log(`
 Imported (source ${DATA}, import date ${IMPORTED}) into ${BASE}:
   event Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "event")}, track Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "track")}
   Practitioners ${count("Practitioner")} new (${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).length} existing gh-* reused: ${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).join(", ")})
-  Questionnaires ${count("Questionnaire")} (event page, track page, report-out, ${perTrackForms.length / 2} participation + ${perTrackForms.length / 2} result)
-  QuestionnaireResponses ${count("QuestionnaireResponse")} (2 event pages, ${tracksJson.tracks.length + 1} track pages, ${exampleParticipation().length} example sign-ups, ${exampleResults().length} example results)
+  Questionnaires ${count("Questionnaire")} (event page, track page, ${perTrackForms.length} participation)
+  QuestionnaireResponses ${count("QuestionnaireResponse")} (2 event pages, ${tracksJson.tracks.length + 1} track pages, ${exampleParticipation().length} example sign-ups)
   Tasks ${count("Task")} (${(smart.decisionItems || []).length} decisions, ${gh.length} GitHub issues, ${gh.length} Dec 17 proposals)
   writes: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged${DRY ? " (dry run: would be)" : ""}
   ${Object.entries(byType).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}`).join(", ")}  (created/updated/unchanged)${kept.length ? `\n  kept as edited in the app (--overwrite-edits to replace): ${kept.join(", ")}` : ""}`);

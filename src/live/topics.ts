@@ -113,18 +113,6 @@ export const TOPICS: TopicDef[] = [
     filters: [f("space", "Space key", "Task")],
   },
   {
-    code: "connectathon-result-recorded", title: "Connectathon result recorded", source: "write",
-    description: "A test result (response to a track's Result form) was recorded.",
-    triggers: [{ resource: "QuestionnaireResponse", interactions: ["create"], description: "a response to a connectathon result form was created" }],
-    filters: [f("track", "The track: Group id or space key", "QuestionnaireResponse")],
-  },
-  {
-    code: "readiness-changed", title: "Track readiness changed", source: "computed",
-    description: "A Connectathon track's readiness checks or its FMM 2 verdict changed (computed by the proxy when the track's page, sign-ups, results or report-out change).",
-    triggers: [{ resource: "QuestionnaireResponse", interactions: ANY, description: "recomputed when a response about the track changes; emitted only on a real change" }],
-    filters: [f("track", "The track: Group id or space key"), f("event", "The event: Group id or space key")],
-  },
-  {
     code: "presence", title: "Presence", source: "message",
     description: "Who is viewing or editing what (client messages through $process-message; never stored).",
     triggers: [],
@@ -199,7 +187,6 @@ export function triggers(topic: string, x: Facts): boolean {
     case "form-response-submitted": return x.type === "QuestionnaireResponse" && x.action !== "delete" && (x.qrStatus === "completed" || x.qrStatus === "amended") && x.prevQrStatus !== x.qrStatus;
     case "form-request-completed": return x.type === "Task" && x.issueType === "fill-form" && x.column === "done" && x.prevColumn !== "done" && x.action !== "delete";
     case "decision-decided": return x.type === "Task" && x.issueType === "decision" && x.column === "done" && x.prevColumn !== "done" && x.action !== "delete";
-    case "connectathon-result-recorded": return x.type === "QuestionnaireResponse" && x.action === "create" && x.formRole === "result";
     default: return false;
   }
 }
@@ -231,7 +218,7 @@ export function filtersAccept(fs: Filters, x: Facts): boolean {
 const bare = (v: string) => v.replace(/^Practitioner\//, "");
 const bareGroup = (v: string) => v.replace(/^Group\//, "");
 
-/** Filters for a non-FHIR event (presence, doc-update, readiness-changed): matched against its attributes. */
+/** Filters for a non-FHIR event (presence, doc-update, computed events): matched against its attributes. */
 export function attrsAccept(fs: Filters, attrs: Record<string, string | string[] | undefined>): boolean {
   for (const [name, want] of Object.entries(fs)) {
     const have = [attrs[name]].flat().filter(Boolean) as string[];

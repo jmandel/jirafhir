@@ -5,7 +5,7 @@
 //   real resource)  4. Rules that apply  5. Auth  6. How to verify.
 // No invented example values: every value is from the object, or an <angle-bracket> slot that
 // names what goes there.
-import { COLUMNS, CS_COLUMN, CS_RESOLUTION, EXT, PRIORITIES, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
+import { COLUMNS, CS_COLUMN, CS_LABEL, CS_RESOLUTION, EXT, PRIORITIES, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
 import type { Compiled } from "../jql";
@@ -66,9 +66,9 @@ function assemble(c: PromptContext, p: Parts): string {
 }
 
 /** One HTTP request, spelled out. */
-function request(c: PromptContext, method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean; note?: string } = {}) {
+function request(c: PromptContext, method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean; note?: string; contentType?: string } = {}) {
   const lines = [`${method} ${url}`, H_JSON];
-  if (opts.body !== undefined) lines.push(H_BODY);
+  if (opts.body !== undefined) lines.push(opts.contentType ? `Content-Type: ${opts.contentType}` : H_BODY);
   if (opts.ifMatch) lines.push(`If-Match: ${opts.ifMatch}`);
   if (opts.auth) lines.push(hAuth(c));
   const head = opts.note ? `${opts.note}\n` : "";
@@ -241,6 +241,18 @@ export function responsePrompt(c: PromptContext, x: { response: QuestionnaireRes
 }
 
 // ---------- issues ----------
+const JSON_PATCH = "application/json-patch+json";
+/** The rules for field updates by PATCH, shared by every prompt that changes issues. */
+const PATCH_RULES = [
+  "Change issue fields with PATCH, not PUT: a JSON Patch whose first operations `test` each field you change with the value you read, then set it. Send no If-Match: the server applies the patch to the current version, checks its rules on the result and saves it (retrying itself if someone saves at the same moment). Don't send the whole Task.",
+  "409 from a PATCH means a `test` failed: someone changed that field since you read it; OperationOutcome.issue[0].expression is the path (e.g. /priority). Nothing was saved. GET the issue again, tell me who changed what, and re-send (with the new value in `test`) only if your change should still apply.",
+  "Labels and links are sets: adding one is `add` to /extension/- (no test needed); removing one by value is a FHIRPath Patch `delete` (a Parameters body, application/fhir+json). Neither conflicts with other edits.",
+];
+/** A JSON Patch request against an issue, built from the Task as read. */
+const patchRequest = (c: PromptContext, url: string, ops: any[], note: string) => request(c, "PATCH", url, { body: ops, auth: true, note, contentType: JSON_PATCH });
+/** A FHIRPath Patch removing one extension by value. */
+const fpDelete = (path: string) => ({ resourceType: "Parameters", parameter: [{ name: "operation", part: [{ name: "type", valueCode: "delete" }, { name: "path", valueString: path }] }] });
+
 export interface IssuePromptInput {
   /** The Task as read. */
   task: any;
@@ -268,12 +280,33 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       request(c, "GET", `${f}/Communication?part-of=Task/${t.id}&_sort=sent&_include=Communication:sender`, { note: "2. Read its comments:" }),
       request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
       request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" }),
-      request(c, "PUT", `${f}/Task/${t.id}`, { body: "<the whole Task as you read it, with your changes>", ifMatch: `W/"${v ?? "<meta.versionId>"}"`, auth: true, note: "5. Update the issue (status, fields, links). Send the whole Task:" }),
-      `Status: set businessStatus.coding[0] to {"system": "${CS_COLUMN}", "code": <column>} and status to match: ${statusMap}. Won't do / Duplicate / Cannot reproduce: column done, status cancelled, statusReason.coding[0] {"system": "${CS_RESOLUTION}", "code": ${RESOLUTIONS.filter((r) => r.id !== "done").map((r) => `"${r.id}"`).join(" | ")}}.`,
-      `A link: add to Task.extension {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "blocks" | "is blocked by" | "relates to" | "duplicates"}, {"url": "target", "valueReference": {"reference": "<Type>/<id>"}}]}.`,
+      patchRequest(c, `${f}/Task/${t.id}`, [
+        { op: "test", path: "/businessStatus/coding/0/code", value: column ?? "<column as read>" },
+        { op: "test", path: "/status", value: t.status ?? "<status as read>" },
+        { op: "replace", path: "/businessStatus", value: { coding: [{ system: CS_COLUMN, code: "<column>" }] } },
+        { op: "replace", path: "/status", value: "<the status for that column>" },
+      ], "5. Change the status (one PATCH; the tests hold the values you read):"),
+      `Columns and their status: ${statusMap}. Won't do / Duplicate / Cannot reproduce: column done, status cancelled, and add /statusReason {"coding": [{"system": "${CS_RESOLUTION}", "code": ${RESOLUTIONS.filter((r) => r.id !== "done").map((r) => `"${r.id}"`).join(" | ")}}]}.`,
+      patchRequest(c, `${f}/Task/${t.id}`, [
+        { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
+        { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
+      ], "6. Change one field, e.g. the priority (stat = Highest, asap = High, urgent = Medium, routine = Low):"),
+      patchRequest(c, `${f}/Task/${t.id}`, t.owner
+        ? [{ op: "test", path: "/owner", value: t.owner }, { op: "replace", path: "/owner", value: { reference: "Practitioner/<id>" } }]
+        : [{ op: "add", path: "/owner", value: { reference: "Practitioner/<id>" } }],
+      `7. Assign it${t.owner ? "" : " (it has no assignee now, so there is nothing to test)"}:`),
+      patchRequest(c, `${f}/Task/${t.id}`, t.note?.[0]?.text != null
+        ? [{ op: "test", path: "/note/0/text", value: "<note[0].text exactly as you read it>" }, { op: "replace", path: "/note/0/text", value: "<the new description, Markdown>" }]
+        : [{ op: "add", path: "/note", value: [{ text: "<the description, Markdown>" }] }],
+      "8. Edit the description (note[0].text):"),
+      patchRequest(c, `${f}/Task/${t.id}`, [
+        { op: "add", path: "/extension/-", value: { url: EXT.label, valueCoding: { system: CS_LABEL, code: "<label>" } } },
+        { op: "add", path: "/extension/-", value: { url: EXT.link, extension: [{ url: "type", valueCode: "<blocks | is blocked by | relates to | duplicates>" }, { url: "target", valueReference: { reference: "<Type>/<id>" } }] } },
+      ], "9. Add a label and a link (sets: no test needed):"),
+      request(c, "PATCH", `${f}/Task/${t.id}`, { body: fpDelete(`Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')`), auth: true, note: "10. Remove a label by value (FHIRPath Patch):" }),
     ],
     rules: [
-      "Every PUT needs If-Match with the version you read. 409 means someone saved first: GET it again, re-apply your change, PUT again.",
+      ...PATCH_RULES,
       "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
       "Only a comment's author may edit or delete it.",
       `Keep identifier (${x.key}) and groupIdentifier (${t.groupIdentifier?.value ?? "the space key"}) as they are.`,
@@ -297,7 +330,7 @@ export interface SpacePromptInput {
   kindLabel?: string;
   /** Replaces the default goal (summarize or triage). */
   goal?: string;
-  /** The space's forms (for a track: participation, result, report-out). */
+  /** The space's forms (for a track: participation). */
   forms?: { title: string; id: string; url?: string; version?: string; purpose?: string }[];
   /** Extra requests the caller knows about (e.g. a track's page response). */
   extraRequests?: { note: string; method: "GET" | "POST" | "PUT"; url: string; body?: any }[];
@@ -324,10 +357,10 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
         : [request(c, "GET", `${f}/Questionnaire?_sort=-_lastUpdated&_count=200`, { note: `Its forms are the Questionnaires whose useContext.valueReference is Group/${g.id} (no search parameter for it; filter these):` })]),
       ...(x.extraRequests || []).map((e) => request(c, e.method, e.url.startsWith("http") ? e.url : `${f}/${e.url}`, { note: e.note, body: e.body, auth: e.method !== "GET" })),
       request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "Comment on an issue:" }),
-      request(c, "PUT", `${f}/Task/<id>`, { body: "<the whole Task as read, with your changes>", ifMatch: 'W/"<meta.versionId>"', auth: true, note: "Update an issue:" }),
+      patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of an issue (JSON Patch: test the value you read, then set it):"),
     ],
     rules: [
-      "Every PUT needs If-Match with the version you read; 409 means re-read and retry.",
+      ...PATCH_RULES,
       `The space's own record (Group/${g.id}) is read-only apart from its issue counter and members.`,
       ...(cat ? ["Filling one of these forms follows the form rules: validate with $validate, show me the answers, submit only after I confirm."] : []),
       "Summaries should cite issue keys so I can open them.",
@@ -354,11 +387,11 @@ export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compi
       ...plan,
       ...(comp.fallback ? [request(c, "GET", `${f}/${comp.fallback}`, { note: "If the union is too large to list by id, this single _filter search returns the same issues (slower):" })] : []),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on a result:" }),
-      request(c, "PUT", `${f}/Task/<id>`, { body: "<the whole Task as read, with your changes>", ifMatch: 'W/"<meta.versionId>"', auth: true, note: "Update a result:" }),
+      patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of a result (JSON Patch: test the value you read, then set it):"),
     ],
     rules: [
       "Each result is a Task: identifier holds its key, description the summary, businessStatus the column.",
-      "Every PUT needs If-Match with the version you read; 409 means re-read and retry.",
+      ...PATCH_RULES,
       ...(x.spaceKey ? [`These are issues in the space ${x.spaceKey}.`] : []),
     ],
     verify: ["Run the search again to see the effect.", `Changed issues show "via agent" on ${c.origin}/browse/<key>.`],
@@ -381,7 +414,7 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
       `curl -s -H '${H_JSON}' '${f}/${x.path}'`,
     ],
     rules: [
-      "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id, PUT with If-Match.",
+      "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id; change fields with PATCH (JSON Patch with `test`), whole resources with PUT and If-Match.",
       "Follow a Bundle's next link for more pages.",
     ],
     verify: ["Compare with the same request in the FHIR console."],
@@ -400,7 +433,7 @@ export function aboutPrompt(c: PromptContext): string {
       request(c, "GET", `${f}/Group?identifier=${SYS_SPACE_KEY}|`, { note: "The spaces:" }),
       request(c, "GET", `${f}/metadata`, { note: "What the server supports:" }),
     ],
-    rules: ["Reads are open; writes follow the proxy's rules (one resource by id, PUT with If-Match).", "Show me what you plan to change before writing."],
+    rules: ["Reads are open; writes follow the proxy's rules (one resource by id; fields by PATCH with `test`, whole resources by PUT with If-Match).", "Show me what you plan to change before writing."],
     verify: ["Re-read what you changed; the site shows it \"via agent\"."],
   });
 }

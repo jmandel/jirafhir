@@ -6,7 +6,7 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
 
 - **Storage:** an unmodified HAPI FHIR JPA server (R4, Postgres) is the only datastore. There is no application database.
 - **Bun server (~590 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
-  - **Write rules:** only Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules. Without an account the only write allowed is submitting a response to a public form.
+  - **Write rules:** only Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `PATCH Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules. A PATCH (JSON Patch with `test`, or FHIRPath Patch) is applied by the proxy to the current version and judged on the result, exactly like the PUT it becomes (`src/patch.ts`). Without an account the only write allowed is submitting a response to a public form.
     - Tasks are open to everyone. A form request (code `fill-form`) needs `owner` and an `input` naming an existing form.
     - Only a comment's sender may edit or delete it. The exception is deleting the resource a comment is on, which takes its comments with it.
     - Sprints are open to everyone, and saved filters only to their author.
@@ -37,12 +37,10 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Form | `Questionnaire` | `url` + `version` (every version is its own resource with the same `url`), `status` draft / active / retired, `title`, `useContext.valueReference` → the space's Group, `item` (questions, sections, `enableWhen`), extensions `form-owner` (→ Practitioner; `publisher` = their name), `form-public` (anonymous answers allowed) and `form-creates-issue` (below) |
 | Form response | `QuestionnaireResponse` | `questionnaire` = the form's `url\|version`, `status` in-progress / completed / amended, `author` → Practitioner (or `display` "Anonymous"), `authored`, `item` answers; extension `form-request` → the request it answers, `response-issue` → the issue it created |
 | Form request | `Task` (issue type `fill-form`) | An issue in the space: `owner` = the person asked, `requester` = who asked, `input` (SDC type `questionnaire`) `valueCanonical` = the form's `url\|version`; when answered: Done, with `output` (type `questionnaire-response`) → the response |
-| Connectathon event | `Group` (a space) with `code` = `space-kind\|event` | Its landing page is the Event page response (below); its tracks point at it with `part-of-event`. The tracks dashboard is computed from the track records, not stored |
+| Connectathon event | `Group` (a space) with `code` = `space-kind\|event` | Its landing page is the Event page response (below); its tracks point at it with `part-of-event`. The track list is computed from the track records, not stored |
 | Connectathon track | `Group` (a space) with `code` = `space-kind\|track` | Extension `part-of-event` → the event Group; leads are `member`s with extension `member-role` = lead (Practitioners carry `organization-name`); every imported record carries `import-source` (source page URL or id, title, last edit, import date) |
-| Track page / event page | `QuestionnaireResponse` (subject = the track or event Group) to the Track page or Event page `Questionnaire` (`connectathon-form` = track-page / event-page) | A shared page: one per Group; any account may amend it (status amended), `author` stays the original author and each editor is recorded by the Provenance of their version. Readiness checks are computed from it in the browser; "Create task" turns a failing check into an issue |
-| Participation (sign-up) | `QuestionnaireResponse` (subject = track Group, `author` → Practitioner) to the track's Participation `Questionnaire` (`connectathon-form` = participation; roles and scenarios as answer options) | One per system; only its author may change or withdraw it. The roster, independence groups and distinct organizations are computed from these |
-| Result | `QuestionnaireResponse` (subject = track Group) to the track's Result `Questionnaire` (`connectathon-form` = result) | One per recorded outcome: scenario, participant systems, pass / partial / fail / not tested, notes. Any account records one; only its author changes it. The matrix takes the latest per scenario and set of systems; the FMM 2 check counts independent systems passing a scenario |
-| Report-out | `QuestionnaireResponse` (subject = track Group) to the FMG Report-out `Questionnaire` (`connectathon-form` = report-out; FMM 2 items carry `fmm2-evidence`) | A shared page like the track page. A new one is prefilled (client-side $populate) from the roster and results |
+| Track page / event page | `QuestionnaireResponse` (subject = the track or event Group) to the Track page or Event page `Questionnaire` (`connectathon-form` = track-page / event-page) | A shared page: one per Group; any account may amend it (status amended), `author` stays the original author and each editor is recorded by the Provenance of their version. |
+| Participation (sign-up) | `QuestionnaireResponse` (subject = track Group, `author` → Practitioner) to the track's Participation `Questionnaire` (`connectathon-form` = participation; roles and scenarios as answer options) | One per system; only its author may change or withdraw it. The participants list is made from these |
 | Decision | `Task` (issue type `decision`) | An issue in the track space: the question in `description`, options, decision, rationale and evidence in `note`; Done = decided. `type = Decision` in JQL |
 
 **Issue → Task**
@@ -97,15 +95,24 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - `NOT` is pushed down onto the clauses, and the query is expanded into an OR of AND-only branches. Each branch is an ordinary search; the branches run in parallel, the browser unions their ids, and one `Task?_id=…&_sort=…` search sorts, counts and pages the result. The compiled view lists every search.
   - Only a query with more than eight branches falls back to a single `_filter` search.
   - The compiled URL is shown under the query box.
-- **Concurrency:**
-  - Every edit is a `PUT` with `If-Match: W/"version"`. On a 412 the app re-reads, re-applies its change and retries.
+- **Concurrency (field intents, `src/issuePatch.ts`):**
+  - An issue edit is a minimal PATCH, not a PUT of the whole Task. Single-value fields (status, assignee, priority, type, summary, description, parent, due, sprint, points, rank) are a JSON Patch that first `test`s the elements of that field as the user saw them; a failed test is 409 naming the path. Different fields live in different elements, so two people editing different fields never conflict.
+  - On a 409 the app re-reads: if the field still has the value the user saw (only an extension's position moved), it rebuilds the patch and retries; otherwise it refreshes the issue and says "Lloyd changed Status to Done while you were editing; your change wasn't applied", with "Apply mine anyway".
+  - Labels and links are sets: a FHIRPath Patch adds an element, or deletes the one matching by value (`Task.extension.where(url = … and valueCoding.code = …)`). They never conflict; the proxy keeps them unique.
+  - A field that was empty when the user looked is set with `add` and no test (JSON Patch cannot test for absence), so two people filling the same empty field at once is last-writer-wins.
+  - The proxy writes the patched result with `If-Match` on the version it read and re-reads and re-applies on a race (up to six tries), so the client never needs If-Match for a PATCH.
+  - Other whole-resource edits (sprints, comments, forms) are still a `PUT` with `If-Match: W/"version"`.
   - Issue keys come from a counter on the space's Group, bumped under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key. `If-None-Exist` on the key guards against duplicates.
   - HAPI answers a stale `If-Match` with 409 Conflict, not the 412 the spec describes, so the app treats both as "someone else saved first".
 - **Transactions:**
-  - Completing a sprint moves every open issue in one Bundle, each entry with `ifMatch`.
+  - Bulk edit and completing a sprint send one Bundle of PATCH entries (a FHIRPath Patch per issue that overwrites the chosen fields and adds or removes labels by value). A bulk edit sets the chosen value whatever each issue had, so these carry no `test`.
   - Creating an issue bumps the space's counter and creates the Task in one Bundle.
-  - Deleting an issue removes the Task, its Communications and their Provenance together.
+  - Deleting an issue removes the Task, its Communications and their Provenance together; links other issues have to it are removed by value with PATCH entries in the same Bundle.
 - **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. History works the same for any resource type: the History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
+  - A PATCH's Provenance carries the patch document (`provenance-patch` extension: format and the JSON).
+  - **Compare** diffs any two versions field by field (with a line diff of the description). **Restore this version** is `PUT Type/id` with `X-JiraFHIR-Restore-From: <versionId>`: the proxy reads that version, runs the usual rules on it (so a restore the rules forbid is refused) and records the restore in Provenance (`restored-from` = `Type/id/_history/n` as a uri, because HAPI strips versions from stored references; `entity` role source).
+  - **Blame:** issue Details show who last changed each field and when (from the Task's versions: modified-by, the agent-via stamp, and the Provenance), e.g. "by Lloyd via agent (Claude) · 3h ago".
+  - **Changed since you last looked:** the last version each person saw of each issue is kept in their browser (localStorage `jirafhir.seen.<person>.Task/<id>`); fields others (or their agents) changed since are highlighted, and those versions are tagged "new" in History.
 
 ## Rich text
 

@@ -20,7 +20,7 @@ import { factsBuilder } from "./facts";
 import { subscriptions, outcome, type LivePrincipal } from "./subscriptions";
 import { streams } from "./stream";
 import { backstop, SILENT_TYPES, type Found } from "./backstop";
-import { computedEvents, readinessChanged } from "./computed";
+import { computedEvents } from "./computed";
 import { TOPICS, topicBasic, topicCode } from "../topics";
 
 export interface LiveDeps {
@@ -163,7 +163,6 @@ export function liveEvents(d: LiveDeps) {
     const n = await subs.load().catch((e) => { console.error("live: could not load Subscriptions:", e.message); return 0; });
     subs.start();
     back.start();
-    computed.register(readinessChanged(upstreamRead));
     console.log(`live: ${n} stored Subscription(s); topics ${TOPICS.map((t) => t.code).join(", ")}`);
   }
 
