@@ -38,8 +38,11 @@ import type { factsBuilder } from "./facts";
 
 // Three per browser tab (space, object, presence): twelve tabs per account, plus agents.
 export const MAX_PER_OWNER = 40;
-// Three per tab (space, object, presence), so three anonymous tabs per address.
-export const MAX_ANON = 9;
+// Three per tab (space, object, presence), so three anonymous tabs per address. A venue behind one
+// NAT can raise it for the event (ANON_SUBSCRIPTIONS_PER_ADDRESS, e.g. 600); MAX_ANON_TOTAL still
+// bounds all anonymous ones together (docs/security-model.md, 5b).
+export const MAX_ANON = Number(process.env.ANON_SUBSCRIPTIONS_PER_ADDRESS || 9);
+export const MAX_ANON_TOTAL = 3000;
 export const END_TAB = 15 * 60_000;
 export const MAX_FILTERS = 6;
 export const MAX_VALUES = 20;
@@ -313,6 +316,7 @@ export function subscriptions(d: Deps) {
       const mine = [...subs.values()].filter((s) => live(s) && (p.practitioner ? s.owner === p.practitioner : !s.owner && s.client === clientHash(p.ip)));
       const cap = p.practitioner ? MAX_PER_OWNER : MAX_ANON;
       if (mine.length >= cap) throw deny(429, `At most ${cap} live Subscriptions per ${p.practitioner ? "account" : "client address without an account"}; delete some first (GET /fhir/Subscription?status=active lists them)`, "throttled");
+      if (!p.practitioner && [...subs.values()].filter((s) => live(s) && !s.owner).length >= MAX_ANON_TOTAL) throw deny(429, `At most ${MAX_ANON_TOTAL} live Subscriptions without an account on this server; choose an account to get live updates`, "throttled");
     }
 
     // The stored resource: the client's fields, normalized, with the server's stamps.
