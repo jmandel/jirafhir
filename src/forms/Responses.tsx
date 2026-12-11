@@ -15,13 +15,17 @@ export interface FormResponsesProps {
   authorName?: (id: string | undefined, qr: QuestionnaireResponse) => string;
   /** Pre-loaded responses (skips the search), e.g. when the caller already has them. */
   responses?: QuestionnaireResponse[];
+  /** Extra per-response content (e.g. "→ SIG-123"), shown next to the author in the table and on the open response. */
+  badge?: (qr: QuestionnaireResponse) => React.ReactNode;
+  /** Shown above the summaries, after the response count (e.g. "4 responses became issues"). */
+  note?: React.ReactNode;
 }
 
 const defaultName = (id: string | undefined, qr: QuestionnaireResponse) => qr.author?.display ?? id ?? "Anonymous";
 const authorId = (qr: QuestionnaireResponse) => qr.author?.reference?.replace(/^Practitioner\//, "");
 const shortDate = (iso?: string) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
 
-export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = defaultName, responses: given }: FormResponsesProps) {
+export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = defaultName, responses: given, badge, note }: FormResponsesProps) {
   const [versions, setVersions] = useState<Questionnaire[]>([q]);
   const [qrs, setQrs] = useState<QuestionnaireResponse[] | null>(given ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -68,19 +72,20 @@ export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = 
         {nDrafts > 0 && <label className="check-label"><input type="checkbox" checked={drafts} onChange={(e) => setDrafts(e.target.checked)} /> Include {nDrafts} unsubmitted draft{nDrafts === 1 ? "" : "s"}</label>}
         <button type="button" className="btn btn-sm" onClick={download} disabled={!rows.length}>Download CSV</button>
       </div>
+      {note}
       <div className="fb-tabs" role="tablist" aria-label="Responses view">
         <button role="tab" aria-selected={view === "summary"} className={`fb-tab ${view === "summary" ? "on" : ""}`} onClick={() => setView("summary")}>Summary</button>
         <button role="tab" aria-selected={view === "table"} className={`fb-tab ${view === "table" ? "on" : ""}`} onClick={() => setView("table")}>Table</button>
       </div>
       {!rows.length ? <p className="muted fr-empty">No responses yet.</p>
         : view === "summary" ? <Summaries columns={columns} rows={rows} name={name} onOpen={setOpen} />
-        : <Table columns={columns} rows={rows} name={name} onOpen={setOpen} openId={open?.id} />}
-      {open && <OpenResponse qr={open} form={formFor(open)} name={name(open)} onClose={() => setOpen(null)} />}
+        : <Table columns={columns} rows={rows} name={name} onOpen={setOpen} openId={open?.id} badge={badge} />}
+      {open && <OpenResponse qr={open} form={formFor(open)} name={name(open)} onClose={() => setOpen(null)} badge={badge} />}
     </div>
   );
 }
 
-function Table({ columns, rows, name, onOpen, openId }: { columns: Column[]; rows: Row[]; name: (qr: QuestionnaireResponse) => string; onOpen: (qr: QuestionnaireResponse) => void; openId?: string }) {
+function Table({ columns, rows, name, onOpen, openId, badge }: { columns: Column[]; rows: Row[]; name: (qr: QuestionnaireResponse) => string; onOpen: (qr: QuestionnaireResponse) => void; openId?: string; badge?: (qr: QuestionnaireResponse) => React.ReactNode }) {
   return (
     <div className="fr-table-wrap" tabIndex={0} role="region" aria-label="Responses table (scrolls sideways)">
       <table className="fr-table">
@@ -102,6 +107,7 @@ function Table({ columns, rows, name, onOpen, openId }: { columns: Column[]; row
               <th scope="row" className="fr-sticky">
                 <button type="button" className="link-btn fr-open" onClick={() => onOpen(r.qr)}>{name(r.qr)}</button>
                 <div className="muted small">{shortDate(r.qr.authored)}{r.version ? ` · v${r.version}` : ""}</div>
+                {badge?.(r.qr)}
               </th>
               <td>{r.qr.status === "in-progress" ? "Draft" : r.qr.status === "amended" ? "Amended" : "Submitted"}</td>
               {columns.map((c) => <td key={c.linkId}><span className="fr-cell">{cellText(r.cells.get(c.linkId))}</span></td>)}
@@ -181,7 +187,7 @@ function SummaryBody({ s, total, name, onOpen }: { s: Summary; total: number; na
   }
 }
 
-function OpenResponse({ qr, form, name, onClose }: { qr: QuestionnaireResponse; form: Questionnaire; name: string; onClose: () => void }) {
+function OpenResponse({ qr, form, name, onClose, badge }: { qr: QuestionnaireResponse; form: Questionnaire; name: string; onClose: () => void; badge?: (qr: QuestionnaireResponse) => React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   const [check, setCheck] = useState<{ busy: boolean; issues?: ValidationIssue[]; error?: string }>({ busy: false });
   useEffect(() => { setCheck({ busy: false }); ref.current?.focus(); ref.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [qr.id]);
@@ -199,6 +205,7 @@ function OpenResponse({ qr, form, name, onClose }: { qr: QuestionnaireResponse; 
     <section className="fr-open-panel" ref={ref} tabIndex={-1} aria-label={`Response by ${name}`}>
       <div className="fr-open-bar">
         <span className="muted small mono">QuestionnaireResponse/{qr.id}</span>
+        {badge?.(qr)}
         <div className="row gap-sm">
           <button type="button" className="btn btn-sm" onClick={() => !check.busy && validate()} aria-busy={check.busy || undefined}>{check.busy ? "Checking…" : "Check against form ($validate)"}</button>
           <button type="button" className="btn btn-sm" onClick={onClose}>Close</button>

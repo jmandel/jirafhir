@@ -5,6 +5,7 @@ import { Link, setQuery } from "../router";
 import { spaceHome } from "./common";
 import { requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
+import { FormsToFill } from "../forms/pages";
 
 /** Home: every space, then your work. */
 export function Home() {
@@ -49,31 +50,37 @@ export function Home() {
 }
 
 /**
- * The global Inbox. For now it is today's "your work": assigned issues, recent activity and
- * mentions. Forms to fill (fill-form Tasks) and meetings join it later.
+ * The global Inbox: assigned issues, forms to fill (fill-form Tasks owned by you), recent
+ * activity and mentions. Meetings join it later.
  */
 export function Inbox() {
   return (
     <div className="page home-page">
-      <div className="page-head"><h1>Inbox</h1><p className="muted">Issues assigned to you, recent activity, and where you were mentioned, across every space.</p></div>
+      <div className="page-head"><h1>Inbox</h1><p className="muted">Issues assigned to you, forms you were asked to fill in, recent activity, and where you were mentioned, across every space.</p></div>
       <YourWork />
     </div>
   );
 }
 
-function YourWork() {
+function YourWork({ forms = true }: { forms?: boolean }) {
   const spaces = useStore((s) => s.spaces);
   const me = useStore((s) => s.me);
   const [mine, setMine] = useState<Issue[] | null>(null);
   const [recent, setRecent] = useState<Issue[] | null>(null);
   const [mentions, setMentions] = useState<{ c: Comment; issue?: Issue }[] | null>(null);
-  const [tab, setTab] = useState<"assigned" | "recent" | "mentions">("recent");
+  const [tab, setTab] = useState<"assigned" | "forms" | "recent" | "mentions">("recent");
+  const [toFill, setToFill] = useState<number | null>(null);
   // @mentions are stored as Communication.recipient, so "where was I mentioned" is one search.
   const mentionQuery = `Communication?recipient=Practitioner/${me}&_sort=-sent&_count=20&_include=Communication:part-of`;
 
   useEffect(() => {
     // Anonymous visitors have no "me", so there is nothing assigned to ask for.
-    if (me) searchAll(`Task?owner=Practitioner/${me}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=20`).then((r) => setMine(r.map(taskToIssue))).catch(() => setMine([]));
+    // Form requests have their own tab ("Forms to fill"), so they are left out of "Assigned to me".
+    if (me) searchAll(`Task?owner=Practitioner/${me}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=40`).then((r) => {
+      const all = r.map(taskToIssue);
+      setMine(all.filter((i) => i.type !== "fill-form").slice(0, 20));
+      setToFill(all.filter((i) => i.type === "fill-form").length);
+    }).catch(() => setMine([]));
     else { setMine(null); setTab("recent"); }
     fhir("GET", "Task?_sort=-_lastUpdated&_count=12").then((b) => setRecent((b.entry || []).map((e: any) => taskToIssue(e.resource))));
     setMentions(null);
@@ -92,10 +99,11 @@ function YourWork() {
         {me
           ? <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
           : <button className="tab" onClick={() => requireAccount()}>Choose an account to see your work</button>}
+        {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill {toFill != null && <span className="count">{toFill}</span>}</button>}
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
         {me && <button className={`tab ${tab === "mentions" ? "on" : ""}`} onClick={() => setTab("mentions")}>Mentions {mentions && <span className="count">{mentions.length}</span>}</button>}
       </div>
-      {tab === "mentions" ? (
+      {tab === "forms" && me ? <FormsToFill me={me} /> : tab === "mentions" ? (
         !mentions ? <Spinner /> : (
           <>
             {!mentions.length ? <div className="empty-state small"><p className="muted">Nobody has @-mentioned you in a comment yet.</p></div> : (

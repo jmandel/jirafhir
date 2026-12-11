@@ -18,6 +18,8 @@ interface State {
   toasts: Toast[];
   live: boolean;
   accountPrompt: boolean;
+  /** The space a page outside /s/<KEY> belongs to (a form's page), so the sidebar can show it. */
+  pageSpace?: string;
   auth: { githubEnabled: boolean; user: { login: string; practitioner: string; name: string; avatar?: string } | null; loaded: boolean; canWrite: boolean; exeUser?: string };
 }
 
@@ -501,6 +503,7 @@ export async function loadProvenance(target: string): Promise<Map<string, string
 }
 
 export const setLive = (live: boolean) => set({ live });
+export const setPageSpace = (pageSpace: string | undefined) => { if (state.pageSpace !== pageSpace) set({ pageSpace }); };
 
 /** Today's calendar date in the browser's time zone, as YYYY-MM-DD. */
 export function localDay(d = new Date()) {

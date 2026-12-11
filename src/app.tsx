@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { fhirLog, searchAll } from "./fhir";
-import { ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
+import { PICKABLE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
   canWrite, closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
@@ -18,7 +18,8 @@ import { FhirConsole } from "./views/FhirConsole";
 import { About } from "./views/About";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
-import { FormsLab } from "./forms/Lab";
+import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFormSearch } from "./forms/pages";
+import { formTitle } from "./forms/model";
 
 // ---------- shell ----------
 function App() {
@@ -38,8 +39,11 @@ function App() {
   // Space pages: /s/<KEY> (overview), /s/<KEY>/issues/<board|backlog|list> and /s/<KEY>/reports.
   const issuesView = match("/s/:key/issues/:view", path);
   const reports = match("/s/:key/reports", path);
+  const spaceForms = match("/s/:key/forms", path);
   const overview = match("/s/:key", path);
-  const proj = issuesView ?? reports ?? match("/s/:key/:app", path) ?? overview;
+  const proj = issuesView ?? reports ?? spaceForms ?? match("/s/:key/:app", path) ?? overview;
+  // A form's fill page is what people are sent as a link: no sidebar, so it reads as a page of its own.
+  const fillPage = match("/forms/:id/fill", path);
   const view: SpaceView | undefined = reports ? "reports" : (issuesView?.view as SpaceView | undefined);
   const spaceKey = proj?.key;
   // Old /p/<KEY>/… links and bare /s/<KEY> go to the matching page.
@@ -55,6 +59,9 @@ function App() {
     const t = setInterval(() => { if (document.visibilityState === "visible") pollSpace(liveKey).catch(() => {}); }, 7000);
     return () => clearInterval(t);
   }, [liveKey]);
+  // Pages with global URLs (a form, a response) tell the shell which space they are in, for the sidebar.
+  const pageSpace = useStore((s) => s.pageSpace);
+  const sideKey = spaceKey ?? pageSpace;
   const spaceMissing = useStore((s) => Boolean(spaceKey && s.spacesLoaded && !s.spaces.some((p) => p.key === spaceKey)));
   const spaceError = useStore((s) => (spaceKey ? s.data[spaceKey]?.error : undefined));
 
@@ -77,17 +84,20 @@ function App() {
 
   const selected = query.get("selectedIssue");
   let page: React.ReactNode;
-  if (path === "/forms-lab") page = <FormsLab />; // temporary: stream F forms engine
-  else if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
+  if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
   else if (path === "/") page = <Home />;
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
   else if (path === "/fhir-console") page = <FhirConsole />;
   else if (path === "/about") page = <About />;
+  else if (fillPage) page = <FormFillPage id={fillPage.id} />;
+  else if (match("/forms/:id", path)) page = <FormPage id={match("/forms/:id", path)!.id} />;
+  else if (match("/responses/:id", path)) page = <ResponsePage id={match("/responses/:id", path)!.id} />;
   else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No <code>Group</code> has that space key.</p><Link to="/">See all spaces</Link></div>;
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
+  else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
   else if (proj && view && SPACE_VIEWS.some((v) => v.id === view)) {
     page = view === "backlog" ? <Backlog spaceKey={proj.key} /> : view === "reports" ? <Reports spaceKey={proj.key} /> : view === "list" ? <SearchView spaceKey={proj.key} /> : <Board spaceKey={proj.key} />;
   } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
@@ -96,11 +106,11 @@ function App() {
     <div className={`app ${inspector ? "with-inspector" : ""}`}>
       <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
-        <Sidebar spaceKey={spaceKey} path={path} />
+        {!fillPage && <Sidebar spaceKey={sideKey} path={path} />}
         <main className="main">{page}</main>
       </div>
       {inspector && <Inspector onClose={() => setInspector(false)} />}
-      {navOpen && <NavDrawer spaceKey={spaceKey} path={path} onClose={() => setNavOpen(false)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} />}
+      {navOpen && <NavDrawer spaceKey={sideKey} path={path} onClose={() => setNavOpen(false)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} />}
       {selected && <IssueModal issueKey={selected} />}
       {createOpen && <CreateIssue defaultSpace={spaceKey} onClose={() => setCreateOpen(false)} />}
       {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate(); }} />}
@@ -164,17 +174,19 @@ function canonicalUrl(path: string): string | undefined {
   if (old) return spaceUrl(old.key, ({ backlog: "backlog", issues: "list", reports: "reports" } as Record<string, SpaceView>)[old.view] ?? "board");
   const issues = match("/s/:key/issues", path);
   if (issues) return spaceUrl(issues.key);
+  // Form pages have short global URLs; /s/<KEY>/forms/<id> is an alias.
+  const form = match("/s/:key/forms/:id", path);
+  if (form) return `/forms/${encodeURIComponent(form.id)}`;
 }
 
 /**
- * The apps a space has, as sidebar sections, under its Overview (/s/<KEY>). Issues is built
- * in. Forms is the slot for the forms app: stream I gives it items (e.g. /s/<KEY>/forms),
- * drops `comingSoon`, and adds its routes in App.
+ * The apps a space has, as sidebar sections, under its Overview (/s/<KEY>). A section with
+ * `comingSoon` shows as a disabled placeholder (Calendar, next round).
  */
 interface SpaceSection { id: string; label: string; items: { view?: SpaceView; to: (key: string) => string; icon: string; label: string }[]; comingSoon?: boolean }
 const SPACE_SECTIONS: SpaceSection[] = [
   { id: "issues", label: "Issues", items: SPACE_VIEWS.filter((v) => v.id !== "reports").map((v) => ({ view: v.id, to: (k: string) => spaceUrl(k, v.id), icon: v.icon, label: v.name })) },
-  { id: "forms", label: "Forms", items: [], comingSoon: true },
+  { id: "forms", label: "Forms", items: [{ to: spaceFormsUrl, icon: "form", label: "Forms" }] },
 ];
 
 /** The space's apps when inside a space, otherwise the global pages, then every space. */
@@ -403,8 +415,8 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
               {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
             </Picker>
             <label>Issue type</label>
-            <Picker options={ISSUE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={(t: IssueType) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
-              <TypeIcon type={type} /> {ISSUE_TYPES.find((t) => t.id === type)?.name}
+            <Picker options={PICKABLE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={(t: IssueType) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
+              <TypeIcon type={type} /> {PICKABLE_TYPES.find((t) => t.id === type)?.name}
             </Picker>
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
             <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
@@ -457,6 +469,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
   const [remote, setRemote] = useState<Issue[]>([]);
   const spaces = useStore((s) => s.spaces);
   const data = useStore((s) => s.data);
+  const forms = useFormSearch(q);
   useEffect(() => {
     if (q.trim().length < 2) { setRemote([]); return; }
     const t = setTimeout(async () => {
@@ -476,6 +489,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
     const seen = new Set(local.map((i) => i.id));
     const issues = [...local, ...remote.filter((r) => !seen.has(r.id))].slice(0, 12);
     const out: Item[] = issues.map((i) => ({ id: i.id, group: "Issues", hint: i.key, label: <><TypeIcon type={i.type} /> <span className="ellipsis">{i.summary}</span></>, run: () => navigate(`/browse/${i.key}`) }));
+    out.push(...forms.map((f) => ({ id: `form-${f.id}`, group: "Forms", hint: `v${f.version} · ${f.status}`, label: <><Icon name="form" /> <span className="ellipsis">{formTitle(f)}</span></>, run: () => navigate(`/forms/${f.id}`) })));
     const nav: Item[] = [
       { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
       { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
@@ -483,17 +497,18 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
       ...spaces.flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },
         { id: `l-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(spaceUrl(p.key, "backlog")) },
+        { id: `f-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Forms</>, run: () => navigate(spaceFormsUrl(p.key)) },
       ]),
     ].filter((x) => !ql || String(x.id + " " + (x.label as any)?.props?.children?.toString()).toLowerCase().includes(ql) || x.group === "Actions");
     return [...out, ...nav];
-  }, [q, remote, data, spaces]);
+  }, [q, remote, data, spaces, forms]);
   useEffect(() => setHi(0), [q]);
   const run = (i: Item) => { onClose(); i.run(); };
   let lastGroup = "";
   return (
     <Modal onClose={onClose} label="Search" width={640} className="palette">
       <div className="palette-input"><Icon name="search" />
-        <input autoFocus placeholder="Search issues by key or text, jump to a space…" value={q} onChange={(e) => setQ(e.target.value)}
+        <input autoFocus placeholder="Search issues and forms, jump to a space…" value={q} onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(items.length - 1, h + 1)); }
             if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
@@ -514,7 +529,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
           );
         })}
       </div>
-      <div className="palette-foot muted small">Server search: <code>Task?text:contains=…</code> · ↑↓ to move · ↵ to open</div>
+      <div className="palette-foot muted small">Server search: <code>Task?text:contains=…</code>; forms by title from <code>Questionnaire</code> · ↑↓ to move · ↵ to open</div>
     </Modal>
   );
 }
