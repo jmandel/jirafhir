@@ -40,11 +40,13 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 
 # Release plan (Dec 2026)
 
-1. Merge Connectathon screens (C2) and agent pivots (P), then add the agent menu to the Connectathon pages.
-2. Deploy, then run the production steps in order: migrate-spaces, conformance, seed-forms, import-connectathon (with the gitignored data copied to the VM). Verify on the live site.
-3. Push the code (not data/connectathon).
-4. Then an independent adversarial security audit of the layer below "pick any account" (identity is an intentionally open, pluggable top layer; everything below must be real), with fixes.
+1. Done: merged Connectathon screens (C2) and agent pivots (P); agent menu on event and track pages.
+2. Done Dec 11: HAPI backed up (~/backups on the VM); deployed; migrate-spaces (3 Groups, 8 sprints), conformance (57), seed-forms (4 forms, 10 responses, 0 errors), import-connectathon run over an SSH tunnel from the local data (185 created, re-run 0 changes; 105 resources validated, 0 errors). Live checks: 21 page types at 1440 and 412 px with no errors or overflow; CATXLIV dashboard 26 tracks with research counts; SIA FMM 2 'Interoperated'; D1–D10 present; /llms.txt and CapabilityStatement link live.
+3. Done: pushed (data/connectathon not in git).
+4. Next, when the user is ready: an independent adversarial security audit of the layer below "pick any account" (identity is an intentionally open, pluggable top layer; everything below must be real), with fixes.
 | 3a. Data modules and import (forms, typed views, readiness, roster / FMM 2, examples, scripts/import-connectathon.ts) | done on main |
 | 3b. Screens, proxy rules, conformance (branch ws-connectathon-ui) | done, not merged or deployed. Event overview (key-date timeline, generated tracks dashboard with research counts and filters), track Overview / Participants / Results / Report-out / Decisions, decision issue type, proxy rules per connectathon form role (shared pages amendable by any account; participation and results author-only; no anonymous writes; connectathon Questionnaires refused through the proxy), conformance (space-kind, member-role, connectathon-form, resolution CodeSystems; part-of-event, member-role, organization-name, fmm2-evidence, connectathon-form, import-source extensions), test-proxy checks. Import keeps pages and issues edited in the app (`--overwrite-edits` to replace) |
 
 Open: the report-out's FMM 2 panel for a new report reflects the prefill, not unsaved typing; FMG acceptance of standalone-event evidence (decision D10) is unresolved; calendar, Confluence write-back and registration stay out of scope.
+
+Follow-ups: agent menu on the space Forms list; live updates / presence designs (proxy events over SSE, topic-based Subscriptions with a custom SSE channel, presence as Device sessions + Task edit leases) are explored, not decided.
