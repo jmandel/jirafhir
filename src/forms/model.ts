@@ -349,3 +349,70 @@ export function answersByLinkId(qr: QuestionnaireResponse): Map<string, Answer[]
 }
 
 export const authorOf = (qr: QuestionnaireResponse) => qr.author?.reference?.replace("Practitioner/", "") as string | undefined;
+
+// ---------- prefill ----------
+/**
+ * Values to start a form with, by linkId (a client-side `$populate`). A question takes one value
+ * or a list (for repeating questions); a value is a plain string / number / boolean, a Coding-like
+ * { code, display, system }, or an answer such as { valueString: "x" }. Plain values for a choice
+ * question are matched against its options by code, then by label. A section takes an object of
+ * its own values, or a list of objects for a repeating section (one per instance).
+ *
+ *   prefillState(q, { org: "Acme", roles: ["client", "server"], scenario: [{ name: "Read" }, { name: "Search" }] })
+ */
+export type PrefillValue = string | number | boolean | Coding | Answer | PrefillValues;
+export interface PrefillValues { [linkId: string]: PrefillValue | PrefillValue[] | undefined }
+
+const isAnswerShape = (v: any) => v && typeof v === "object" && Object.keys(v).some((k) => k.startsWith("value"));
+/** One supplied value as an answer for this question, or undefined if it doesn't fit. */
+export function toAnswer(item: QItem, v: any): Answer | undefined {
+  if (v == null || v === "") return undefined;
+  if (isAnswerShape(v)) return v;
+  const choice = item.type === "choice" || item.type === "open-choice";
+  if (choice) {
+    const opts = item.answerOption || [];
+    const code = typeof v === "object" ? v.code : String(v);
+    const label = typeof v === "object" ? v.display : String(v);
+    const hit = opts.find((o) => (o.valueCoding ? o.valueCoding.code === code : String(valueOf(o)) === code))
+      ?? opts.find((o) => label != null && optionLabel(o).toLowerCase() === String(label).toLowerCase());
+    if (hit) return optionAnswer(hit);
+    if (typeof v === "object" && (v.code || v.display)) return { valueCoding: v };
+    return item.type === "open-choice" ? { valueString: String(v) } : undefined;
+  }
+  switch (item.type) {
+    case "boolean": return { valueBoolean: v === true || v === "true" || v === "yes" };
+    case "integer": { const n = Number(v); return Number.isInteger(n) ? { valueInteger: n } : undefined; }
+    case "decimal": { const n = Number(v); return Number.isFinite(n) ? { valueDecimal: n } : undefined; }
+    default: return { [VALUE_KEY[item.type] ?? "valueString"]: String(v) };
+  }
+}
+
+/** A fill state from the form's own initial values, overlaid with supplied values. */
+export function prefillState(q: Questionnaire, values: PrefillValues, base: FillState = initialState(q)): FillState {
+  const s: FillState = { answers: { ...base.answers }, groups: { ...base.groups } };
+  const visit = (items: QItem[] | undefined, vals: PrefillValues, prefix: string) => {
+    for (const i of items || []) {
+      const key = keyOf(prefix, i.linkId);
+      const v = vals[i.linkId];
+      if (i.type === "display") continue;
+      if (i.type === "group") {
+        const list = (Array.isArray(v) ? v : v != null ? [v] : []) as PrefillValues[];
+        if (list.length > 1 && i.repeats) s.groups[key] = list.length;
+        list.slice(0, i.repeats ? undefined : 1).forEach((sub, n) => visit(i.item, sub && typeof sub === "object" ? sub : {}, instancePrefix(key, n)));
+        continue;
+      }
+      if (v !== undefined) {
+        const answers = (Array.isArray(v) ? v : [v]).map((x) => toAnswer(i, x)).filter(Boolean) as Answer[];
+        s.answers[key] = i.repeats ? answers : answers.slice(0, 1);
+      }
+      visit(childItems(i), vals, instancePrefix(key, 0));
+    }
+  };
+  visit(q.item, values, "");
+  return s;
+}
+
+/** A complete response from values (e.g. for seeding or a one-click result), without the UI. */
+export function responseFrom(q: Questionnaire, values: PrefillValues, fields: Partial<QuestionnaireResponse> = {}): QuestionnaireResponse {
+  return { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "completed", ...fields, item: buildItems(q, prefillState(q, values, emptyState())) };
+}

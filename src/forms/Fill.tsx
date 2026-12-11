@@ -5,8 +5,8 @@ import { Markdown } from "../markdown";
 import { saveResponse } from "./api";
 import {
   buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
-  keyOf, optionAnswer, optionLabel, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
-  type Answer, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
+  keyOf, optionAnswer, optionLabel, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
+  walkItems, type Answer, type PrefillValues, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 
 export interface FormFillProps {
@@ -17,6 +17,10 @@ export interface FormFillProps {
   author?: string;
   /** "Task/<id>" when the form is filled because someone asked for it. */
   basedOn?: string;
+  /** What the response is about, e.g. "Group/track-imaging" for a track page or sign-up. */
+  subject?: string;
+  /** Starting answers by linkId (client-side $populate); used when no saved response is given. */
+  prefill?: PrefillValues;
   /** preview: answers can be entered and checked but are never saved. */
   mode?: "fill" | "preview";
   /** Called after each successful save (draft or submit). */
@@ -36,8 +40,9 @@ interface Ctx {
 }
 const FillCtx = createContext<Ctx>(null as any);
 
-export function FormFill({ questionnaire: q, response, author, basedOn, mode = "fill", onSaved, onCancel, hideHeader }: FormFillProps) {
-  const [state, setState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : initialState(q)));
+export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader }: FormFillProps) {
+  const fresh = () => (prefill ? prefillState(q, prefill) : initialState(q));
+  const [state, setState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : fresh()));
   const [saved, setSaved] = useState<QuestionnaireResponse | undefined>(response);
   const [showErrors, setShowErrors] = useState(false);
   const [busy, setBusy] = useState<"draft" | "submit" | null>(null);
@@ -76,6 +81,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, mode = "
     status,
     ...(author ? { author: { reference: `Practitioner/${author}` } } : {}),
     ...(basedOn ? { basedOn: [{ reference: basedOn }] } : saved?.basedOn ? { basedOn: saved.basedOn } : {}),
+    ...(subject ? { subject: { reference: subject } } : saved?.subject ? { subject: saved.subject } : {}),
     item: buildItems(q, state),
   });
 
@@ -106,7 +112,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, mode = "
         <h2>{submitted.status === "amended" ? "Response updated" : "Response submitted"}</h2>
         <p className="muted">Thanks. Your answers to “{formTitle(q)}” were saved as <code>QuestionnaireResponse/{submitted.id}</code>.</p>
         <div className="row gap-sm">
-          <button className="btn" onClick={() => { setSubmitted(null); setSaved(undefined); setState(initialState(q)); setShowErrors(false); }}>Fill in again</button>
+          <button className="btn" onClick={() => { setSubmitted(null); setSaved(undefined); setState(fresh()); setShowErrors(false); }}>Fill in again</button>
           {onCancel && <button className="btn" onClick={onCancel}>Done</button>}
         </div>
       </div>
@@ -126,7 +132,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, mode = "
         {mode === "preview" && <p className="ff-banner">Preview. Answers are not saved.</p>}
         {retired && mode !== "preview" && <p className="ff-banner">This form is retired and no longer takes responses.</p>}
         {saved?.status === "in-progress" && mode !== "preview" && <p className="ff-banner">Continuing your draft from {new Date(saved.authored ?? saved.meta?.lastUpdated).toLocaleString()}.</p>}
-        {q.item?.some((i) => i.required || i.item?.some((c) => c.required)) && <p className="muted small">Questions marked <span className="ff-req" aria-hidden>*</span> are required.</p>}
+        {hasRequired(q) && <p className="muted small">Questions marked <span className="ff-req" aria-hidden>*</span> are required.</p>}
         {showErrors && errs.length > 0 && (
           <div className="ff-errors" ref={summaryRef} tabIndex={-1} role="alert" aria-labelledby="ff-errors-h">
             <h2 id="ff-errors-h">{errs.length === 1 ? "1 answer needs attention" : `${errs.length} answers need attention`}</h2>
@@ -146,6 +152,8 @@ export function FormFill({ questionnaire: q, response, author, basedOn, mode = "
     </FillCtx.Provider>
   );
 }
+
+function hasRequired(q: Questionnaire) { let r = false; walkItems(q.item, (i) => { if (i.required) r = true; }); return r; }
 
 function focusField(e: FillError) {
   const el = document.getElementById(fieldId(e.key));
