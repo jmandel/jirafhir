@@ -173,6 +173,9 @@ function putLocal(i: Issue) {
   setPD(i.project, { issues, since: d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since });
 }
 
+/** PUT with If-Match on the version the edit started from (issueToTask leaves meta out). */
+const putIssue = (i: Issue) => update({ ...issueToTask(i), meta: { versionId: i.versionId } });
+
 export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
   const now = new Date().toISOString();
   let next: Issue = { ...i, ...patch, updated: now, modifiedBy: state.me };
@@ -182,13 +185,14 @@ export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?
   try {
     let saved: any;
     try {
-      saved = await update(issueToTask(next));
+      saved = await putIssue(next);
     } catch (e) {
-      if (!(e instanceof FhirError) || e.status !== 412) throw e;
+      // HAPI answers a stale If-Match with 409 rather than 412.
+      if (!(e instanceof FhirError) || (e.status !== 412 && e.status !== 409)) throw e;
       // Someone else saved first: re-read, re-apply only our fields, try once more.
       const fresh = taskToIssue(await fhir("GET", `Task/${i.id}`));
       next = { ...fresh, ...patch, updated: now, modifiedBy: state.me };
-      saved = await update(issueToTask(next));
+      saved = await putIssue(next);
       toast(`${i.key} changed elsewhere; your edit was merged on top`, "info");
     }
     const out = taskToIssue(saved);
@@ -201,19 +205,12 @@ export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?
 }
 
 export async function createIssue(projectKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
-  // Allocate the next key by bumping the counter on the project resource (If-Match guards races).
+  // One transaction bumps the counter on the project resource (If-Match guards races) and
+  // creates the Task, so they succeed or fail together and a failed create burns no key.
   for (let attempt = 0; attempt < 5; attempt++) {
     const b = await fhir("GET", `Basic/${state.projects.find((p) => p.key === projectKey)!.id}`);
-    const proj = basicToProject(b);
-    const n = proj.counter + 1;
+    const n = basicToProject(b).counter + 1;
     b.extension = (b.extension || []).filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n });
-    try {
-      await update(b);
-    } catch (e) {
-      if (e instanceof FhirError && e.status === 412) continue;
-      throw e;
-    }
-    set((s) => ({ projects: s.projects.map((p) => (p.key === projectKey ? { ...p, counter: n } : p)) }));
     const now = new Date().toISOString();
     const ranks = [...pd(projectKey).issues.values()].map((x) => x.rank);
     const issue: Issue = {
@@ -223,8 +220,22 @@ export async function createIssue(projectKey: string, fields: Partial<Issue>): P
     };
     const t = issueToTask(issue);
     delete t.id;
-    const saved = await fhir("POST", "Task", t, { "if-none-exist": `identifier=${encodeURIComponent(SYS_ISSUE_KEY + "|" + issue.key)}` });
-    const out = taskToIssue(saved);
+    let res: any;
+    try {
+      res = await fhir("POST", "", {
+        resourceType: "Bundle", type: "transaction",
+        entry: [
+          { resource: b, request: { method: "PUT", url: `Basic/${b.id}`, ifMatch: `W/"${b.meta.versionId}"` } },
+          { fullUrl: `urn:uuid:${crypto.randomUUID()}`, resource: t, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${encodeURIComponent(SYS_ISSUE_KEY + "|" + issue.key)}` } },
+        ],
+      }, { prefer: "return=representation" });
+    } catch (e) {
+      // HAPI answers a stale If-Match with 409 (412 in the spec): someone else took this number.
+      if (e instanceof FhirError && (e.status === 409 || e.status === 412)) continue;
+      throw e;
+    }
+    set((s) => ({ projects: s.projects.map((p) => (p.key === projectKey ? { ...p, counter: n } : p)) }));
+    const out = taskToIssue(res.entry[1].resource);
     putLocal(out);
     return out;
   }
