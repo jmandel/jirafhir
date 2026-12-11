@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
 import {
-  CS_KIND, EXT, SYS_ISSUE_KEY, basicToProject, basicToSprint, commToComment, issueToTask, practitionerToUser,
+  COLUMNS, CS_KIND, EXT, SYS_ISSUE_KEY, basicToProject, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
   sprintToBasic, taskToIssue, type ColumnId, type Comment, type Issue, type Project, type Sprint, type User,
 } from "./model";
 
-interface ProjectData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string }
+interface ProjectData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string }
 interface Toast { id: number; text: string; kind: "info" | "error" | "success"; action?: { label: string; run: () => void } }
 
 interface State {
@@ -50,6 +50,18 @@ export function toast(text: string, kind: Toast["kind"] = "info", action?: Toast
   setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), action ? 7000 : 4000);
 }
 export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+
+/**
+ * Run a write from the UI. On failure, toast what went wrong (the server's OperationOutcome
+ * diagnostics when there is one) and resolve to undefined, so callers keep the user's input.
+ */
+export async function attempt<T>(what: string, fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (e: any) {
+    toast(`${what}: ${e?.message ?? e}`, "error");
+  }
+}
 
 // ---------- bootstrap ----------
 export async function loadAuth() {
@@ -116,9 +128,10 @@ export function loadProject(key: string, force = false): Promise<void> {
   const proj = state.projects.find((p) => p.key === key);
   if (!proj) return Promise.resolve();
   const p = (async () => {
+    setPD(key, { error: undefined });
     const [tasks, sprints] = await Promise.all([
       searchAll(`Task?group-identifier=${encodeURIComponent(key)}&_count=1000`),
-      searchAll(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Basic/${proj.id}&_count=200`),
+      searchAll(sprintsQuery(proj.id)),
     ]);
     setPD(key, {
       issues: new Map(tasks.map((t) => [t.id, taskToIssue(t)])),
@@ -126,31 +139,87 @@ export function loadProject(key: string, force = false): Promise<void> {
       loaded: true,
       since: maxUpdated(tasks),
     });
-  })().finally(() => inflight.delete(key));
+  })().catch((e) => setPD(key, { error: e.message })).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
 }
+const sprintsQuery = (projectId: string) => `Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Basic/${projectId}&_count=200`;
 const sprintOrder = (a: Sprint, b: Sprint) => {
   const o = { closed: 0, active: 1, future: 2 };
   return o[a.state] - o[b.state] || (a.start ?? "9").localeCompare(b.start ?? "9") || a.name.localeCompare(b.name, undefined, { numeric: true });
 };
 
-/** Pull Tasks changed by anyone else since our last look (live board). */
+/**
+ * Pull what others changed since our last look (live board). Type-level `Task/_history?_since=`
+ * returns new versions and deletions alike (a DELETE leaves a version with no resource);
+ * sprints are few, so they are simply re-read.
+ */
 export async function pollProject(key: string) {
   const d = pd(key);
-  if (!d.loaded || !d.since || !state.live) return;
-  const changed = await searchAll(`Task?group-identifier=${encodeURIComponent(key)}&_lastUpdated=gt${encodeURIComponent(d.since)}&_count=500`, true);
-  if (!changed.length) return;
+  const proj = state.projects.find((p) => p.key === key);
+  if (!d.loaded || !d.since || !state.live || !proj) return;
+  const [entries, sprintRes] = await Promise.all([historySince(d.since), searchAll(sprintsQuery(proj.id), true)]);
   const issues = new Map(pd(key).issues);
-  let foreign = 0;
-  for (const t of changed) {
-    const prev = issues.get(t.id);
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  const live: any[] = [];
+  for (const e of entries) { // newest first: the first entry per id is its current state
+    const id = e.fullUrl?.match(/Task\/([^/]+)/)?.[1];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const prev = issues.get(id);
+    if (e.request?.method === "DELETE") {
+      if (prev) { issues.delete(id); notes.push(`${prev.key} was deleted`); }
+      continue;
+    }
+    const t = e.resource;
+    if (!t || t.groupIdentifier?.value !== key) continue;
+    live.push(t);
     if (prev && prev.versionId === t.meta?.versionId) continue;
-    issues.set(t.id, taskToIssue(t));
-    foreign++;
+    const next = taskToIssue(t);
+    issues.set(id, next);
+    if (next.modifiedBy !== state.me) notes.push(describeChange(prev, next));
   }
-  setPD(key, { issues, since: maxUpdated(changed, d.since) });
-  if (foreign) toast(`${foreign} issue${foreign > 1 ? "s" : ""} updated by someone else`, "info");
+  const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
+  const sprintNote = sprintChange(pd(key).sprints, sprints);
+  setPD(key, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
+  if (sprintNote) notes.push(sprintNote);
+  if (notes.length) toast(notes.length > 3 ? `${notes.length} changes by others: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
+}
+
+async function historySince(since: string) {
+  const out: any[] = [];
+  let b = await fhir("GET", `Task/_history?_since=${encodeURIComponent(since)}&_count=200`, undefined, {}, true);
+  for (;;) {
+    out.push(...(b.entry || []));
+    const next = b.link?.find((l: any) => l.relation === "next")?.url;
+    if (!next) return out;
+    b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""), undefined, {}, true);
+  }
+}
+
+/** "lloydbot moved SIG-12 to In Review", for the live-update toast. */
+function describeChange(prev: Issue | undefined, next: Issue) {
+  const who = next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone";
+  if (!prev) return `${who} created ${next.key}`;
+  if (prev.column !== next.column || prev.resolution !== next.resolution) {
+    const to = next.resolution && next.resolution !== "done" ? resolutionName(next.resolution) : COLUMNS.find((c) => c.id === next.column)?.name;
+    return `${who} moved ${next.key} to ${to}`;
+  }
+  if (prev.assignee !== next.assignee) return `${who} assigned ${next.key} to ${next.assignee ? state.users.get(next.assignee)?.name ?? next.assignee : "nobody"}`;
+  return `${who} updated ${next.key}`;
+}
+
+/** null when nothing changed; "" when something changed that needs no toast. */
+function sprintChange(before: Sprint[], after: Sprint[]): string | null {
+  const sig = (xs: Sprint[]) => xs.map((s) => `${s.id}@${s.versionId}`).join(",");
+  if (sig(before) === sig(after)) return null;
+  for (const s of after) {
+    const old = before.find((x) => x.id === s.id);
+    if (!old) return `Sprint “${s.name}” was created`;
+    if (old.state !== s.state) return `Sprint “${s.name}” ${s.state === "active" ? "was started" : s.state === "closed" ? "was completed" : "was reopened"}`;
+  }
+  return "";
 }
 
 // ---------- issues ----------
@@ -176,8 +245,8 @@ function putLocal(i: Issue) {
 export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
   const now = new Date().toISOString();
   let next: Issue = { ...i, ...patch, updated: now, modifiedBy: state.me };
-  if (patch.column === "done" && i.column !== "done") next.resolved = now;
-  if (patch.column && patch.column !== "done") next.resolved = undefined;
+  if (patch.column === "done" && i.column !== "done") { next.resolved = now; next.resolution = patch.resolution ?? "done"; }
+  if (patch.column && patch.column !== "done") { next.resolved = undefined; next.resolution = undefined; }
   putLocal(next); // optimistic
   try {
     let saved: any;
@@ -200,9 +269,13 @@ export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?
   }
 }
 
-export async function createIssue(projectKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
+export function createIssue(projectKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
+  return attempt("Could not create the issue", () => createIssueOrThrow(projectKey, fields));
+}
+
+async function createIssueOrThrow(projectKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
   // Allocate the next key by bumping the counter on the project resource (If-Match guards races).
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let n = 0; n < 5; n++) {
     const b = await fhir("GET", `Basic/${state.projects.find((p) => p.key === projectKey)!.id}`);
     const proj = basicToProject(b);
     const n = proj.counter + 1;
@@ -228,13 +301,13 @@ export async function createIssue(projectKey: string, fields: Partial<Issue>): P
     putLocal(out);
     return out;
   }
-  toast("Could not allocate an issue key, try again", "error");
+  throw new Error("could not allocate an issue key, try again");
 }
 
 /** Delete the Task and its comments in one transaction (HAPI blocks deleting a Task that is still referenced). */
 export async function deleteIssue(i: Issue): Promise<boolean> {
-  const comms = await searchAll(`Communication?part-of=Task/${i.id}&_elements=id&_count=500`);
   try {
+    const comms = await searchAll(`Communication?part-of=Task/${i.id}&_elements=id&_count=500`);
     await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
       entry: [...comms.map((c) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })), { request: { method: "DELETE", url: `Task/${i.id}` } }],
@@ -291,12 +364,12 @@ export async function completeSprint(key: string, s: Sprint, moveTo: string | un
     setPD(key, { issues });
     await loadProject(key, true);
   }
-  await saveSprint({ ...s, state: "closed", end: new Date().toISOString().slice(0, 10) });
+  await saveSprint({ ...s, state: "closed", end: localDay() });
 }
 
 // ---------- comments & history ----------
-export async function loadComments(issueId: string): Promise<Comment[]> {
-  const cs = await searchAll(`Communication?part-of=Task/${issueId}&_sort=sent&_count=500`);
+export async function loadComments(issueId: string, quiet = false): Promise<Comment[]> {
+  const cs = await searchAll(`Communication?part-of=Task/${issueId}&_sort=sent&_count=500`, quiet);
   return cs.map(commToComment);
 }
 
@@ -341,8 +414,15 @@ export async function deleteComment(c: Comment) {
 }
 
 export async function loadHistory(issueId: string): Promise<Issue[]> {
-  const b = await fhir("GET", `Task/${issueId}/_history?_count=200`);
+  // HAPI caches the version count of a plain instance `_history` for about a minute, so a
+  // re-read right after an edit can come back short. With `_since` the count is not cached.
+  const b = await fhir("GET", `Task/${issueId}/_history?_since=1970-01-01T00:00:00Z&_count=200`);
   return (b.entry || []).filter((e: any) => e.resource).map((e: any) => taskToIssue(e.resource)).reverse();
 }
 
 export const setLive = (live: boolean) => set({ live });
+
+/** Today's calendar date in the browser's time zone, as YYYY-MM-DD. */
+export function localDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}

@@ -11,7 +11,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
 - Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history, plus a **FHIR view** showing where every field lives
 - **JQL**, with typeahead, compiled to FHIR search. OR and parentheses become `_filter`, and the compiled URL is shown under the query
-- Live updates (polling `_lastUpdated`), optimistic concurrency (`If-Match`), and transactions for bulk moves
+- Live updates (polling `Task/_history?_since`, which also catches deletes), optimistic concurrency (`If-Match`), and transactions for bulk moves
 - Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
 
 ![FHIR view of an issue](docs/screenshot-fhir-view.png)

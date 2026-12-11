@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { taskToIssue, type Issue } from "../model";
 import { Link, setQuery } from "../router";
-import { useStore } from "../store";
+import { requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 
 export function Home() {
@@ -18,22 +18,24 @@ export function Home() {
     projects.forEach(async (p) => {
       const [all, open] = await Promise.all([
         fhir("GET", `Task?group-identifier=${p.key}&_summary=count`),
-        fhir("GET", `Task?group-identifier=${p.key}&status:not=completed&_summary=count`),
+        fhir("GET", `Task?group-identifier=${p.key}&status:not=completed,cancelled&_summary=count`),
       ]);
       setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: all.total } }));
     });
   }, [projects]);
   useEffect(() => {
-    searchAll(`Task?owner=Practitioner/${me}&status:not=completed&_sort=-_lastUpdated&_count=20`).then((r) => setMine(r.map(taskToIssue)));
+    // Anonymous visitors have no "me", so there is nothing assigned to ask for.
+    if (me) searchAll(`Task?owner=Practitioner/${me}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=20`).then((r) => setMine(r.map(taskToIssue))).catch(() => setMine([]));
+    else { setMine(null); setTab("recent"); }
     fhir("GET", "Task?_sort=-_lastUpdated&_count=12").then((b) => setRecent((b.entry || []).map((e: any) => taskToIssue(e.resource))));
   }, [me]);
   useEffect(() => { if (mine?.length) setTab("assigned"); }, [mine?.length]);
 
-  const list = tab === "assigned" ? mine : recent;
+  const list = tab === "assigned" && me ? mine : recent;
   return (
     <div className="page home-page">
       <div className="page-head"><h1>Your work</h1>
-        <p className="muted">Hi {auth.user ? auth.user.name : <UserName id={me} />}. Every project, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
+        <p className="muted">Hi {auth.user ? auth.user.name : me ? <UserName id={me} /> : "there"}. Every project, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
       </div>
       <h2 className="section-h">Projects</h2>
       <div className="project-cards">
@@ -53,7 +55,9 @@ export function Home() {
         ))}
       </div>
       <div className="tabs">
-        <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
+        {me
+          ? <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
+          : <button className="tab" onClick={() => requireAccount()}>Choose an account to see your work</button>}
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
       </div>
       {!list ? <Spinner /> : !list.length ? (
@@ -67,7 +71,7 @@ export function Home() {
                 <div className="ellipsis">{i.summary}</div>
                 <div className="muted small">{i.key} · {projects.find((p) => p.key === i.project)?.name}</div>
               </div>
-              <StatusLozenge column={i.column} />
+              <StatusLozenge column={i.column} resolution={i.resolution} />
               <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>
               <Avatar id={i.assignee} size={24} />
             </div>

@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
+import React, { useEffect, useRef, useState } from "react";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Comment, type Issue, type IssueLink, type Resolution } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  addComment, canWrite, requireAccount, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
+  addComment, attempt, canWrite, requireAccount, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
   loadComments, loadHistory, loadProject, saveIssue, toast, useStore,
 } from "../store";
 import {
@@ -15,10 +15,14 @@ import { MarkdownEditor } from "./MarkdownEditor";
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
   const [missing, setMissing] = useState(false);
+  const seen = useRef(false);
   useEffect(() => {
     setMissing(false);
-    if (!findIssueByKey(issueKey)) fetchIssueByKey(issueKey).then((i) => { if (!i) setMissing(true); else loadProject(i.project); });
+    seen.current = false;
+    if (!findIssueByKey(issueKey)) fetchIssueByKey(issueKey).then((i) => { if (!i) setMissing(true); else loadProject(i.project); }).catch(() => setMissing(true));
   }, [issueKey]);
+  // Deleted while open (here or by someone else, via live updates).
+  useEffect(() => { if (issue) seen.current = true; else if (seen.current) setMissing(true); }, [issue]);
   return { issue, missing };
 }
 
@@ -45,7 +49,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const userOptions = useUserOptions();
-  const [tab, setTab] = useState<"comments" | "history">("comments");
+  const [tab, setTab] = useState<"all" | "comments" | "history">("comments");
   const [fhirMode, setFhirModeState] = useState(() => localStorage.getItem("jirafhir.issueFhir") === "1");
   const setFhirMode = (v: boolean) => { localStorage.setItem("jirafhir.issueFhir", v ? "1" : "0"); setFhirModeState(v); };
   useEffect(() => {
@@ -58,11 +62,14 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   }, []);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const all = data ? [...data.issues.values()] : [];
-  const epics = all.filter((x) => x.type === "epic" && x.id !== i.id);
+  // Sub-tasks hang off a standard issue; other issues off an epic.
+  const parentOptions = all.filter((x) => x.id !== i.id && x.parent !== i.id && (i.type === "subtask" ? x.type !== "epic" && x.type !== "subtask" : x.type === "epic")).sort((a, b) => b.rank - a.rank);
   const parent = i.parent ? data?.issues.get(i.parent) : undefined;
+  const grandparent = parent?.parent ? data?.issues.get(parent.parent) : undefined;
   const children = all.filter((x) => x.parent === i.id).sort((a, b) => a.rank - b.rank);
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed" || s.id === i.sprint);
+  const cancelled = i.column === "done" && i.resolution !== undefined && i.resolution !== "done";
   const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
   const copyLink = () => { navigator.clipboard.writeText(`${location.origin}/browse/${i.key}`); toast("Link copied", "success"); };
 
@@ -71,7 +78,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
       <div className="issue-top">
         <div className="crumbs">
           {project && <Link to={`/p/${project.key}/board`} onClick={onClose}>{project.name}</Link>}
-          {parent && <> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", parent.key, false)}><TypeIcon type="epic" size={14} /> {parent.key}</span></>}
+          {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span></React.Fragment>)}
           {" / "}<span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
         </div>
         <div className="grow" />
@@ -90,7 +97,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           {writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>}
           {writable && (
             <div className="row gap-sm issue-actions">
-              {i.type === "epic" && <AddChild issue={i} />}
+              {i.type !== "subtask" && <AddChild issue={i} />}
               <LinkIssue issue={i} />
             </div>
           )}
@@ -106,7 +113,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                   <div key={c.id} className="child-row" onClick={() => setQuery("selectedIssue", c.key, false)}>
                     <TypeIcon type={c.type} /> <span className={`mono small ${c.column === "done" ? "struck" : ""}`}>{c.key}</span>
                     <span className="ellipsis grow">{c.summary}</span>
-                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge column={c.column} />
+                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge column={c.column} resolution={c.resolution} />
                   </div>
                 ))}
               </div>
@@ -132,26 +139,33 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           )}
 
           <div className="tabs" role="tablist">
-            {(["comments", "history"] as const).map((t) => (
+            {(["all", "comments", "history"] as const).map((t) => (
               <button key={t} role="tab" aria-selected={tab === t} className={`tab ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}>
-                {t === "comments" ? "Comments" : "History"}
+                {t === "all" ? "All" : t === "comments" ? "Comments" : "History"}
               </button>
             ))}
           </div>
-          {tab === "comments" && <Comments issue={i} writable={writable} />}
+          {tab !== "history" && <Comments issue={i} writable={writable} withHistory={tab === "all"} />}
           {tab === "history" && <History issue={i} />}
           </>}
         </div>
 
         <aside className="issue-side">
           <div className="row gap-sm">
-            <Picker options={COLUMNS.map((c) => ({ value: c.id, label: c.name, icon: <StatusLozenge column={c.id} /> }))} value={i.column} onPick={(c: ColumnId) => save({ column: c })} search={false} className={`status-btn cat-${COLUMNS.find((c) => c.id === i.column)!.category}`} title="Change status">
-              {COLUMNS.find((c) => c.id === i.column)!.name} <Icon name="chevron" size={12} />
+            <Picker options={statusOptions} value={statusValue(i)} onPick={(v: string) => { const [column, resolution] = v.split(":") as [ColumnId, Resolution?]; save({ column, ...(column === "done" ? { resolution: resolution ?? "done" } : {}) }); }} search={false} className={`status-btn cat-${COLUMNS.find((c) => c.id === i.column)!.category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status">
+              {cancelled ? resolutionName(i.resolution) : COLUMNS.find((c) => c.id === i.column)!.name} <Icon name="chevron" size={12} />
             </Picker>
             {i.column !== "done" && writable && <button className="btn btn-sm" onClick={() => save({ column: "done" })}>✓ Done</button>}
           </div>
           <div className="details">
             <div className="details-head">Details</div>
+            {i.column === "done" && (
+              <Field label="Resolution">
+                <Picker options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.name, hint: `Task.status ${r.taskStatus}` }))} value={i.resolution ?? "done"} onPick={(v: Resolution) => save({ resolution: v })} search={false} className="field-btn" width={260}>
+                  {resolutionName(i.resolution ?? "done")}
+                </Picker>
+              </Field>
+            )}
             <Field label="Assignee">
               <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
                 <Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} />
@@ -167,8 +181,10 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </Field>
             {i.type !== "epic" && (
               <Field label="Parent">
-                <Picker options={[{ value: undefined, label: "None" }, ...epics.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type="epic" /> }))]} value={i.parent} onPick={(v) => save({ parent: v })} className="field-btn">
-                  {parent ? <span className="epic-chip" style={epicColor(parent.id)}>{parent.summary}</span> : <span className="muted">None</span>}
+                <Picker options={[{ value: undefined, label: "None" }, ...parentOptions.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} /> }))]} value={i.parent} onPick={(v) => save({ parent: v })} className="field-btn" width={340}>
+                  {!parent ? <span className="muted">None</span>
+                    : parent.type === "epic" ? <span className="epic-chip" style={epicColor(parent.id)}>{parent.summary}</span>
+                    : <span className="parent-ref"><TypeIcon type={parent.type} /> <span className="mono small">{parent.key}</span> <span className="ellipsis">{parent.summary}</span></span>}
                 </Picker>
               </Field>
             )}
@@ -193,7 +209,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               </Picker>
             </Field>
             <Field label="Due date">
-              {writable ? <input type="date" className="input date-input" value={i.due?.slice(0, 10) ?? ""} onChange={(e) => save({ due: e.target.value || undefined })} /> : <span>{fmtDate(i.due) || "None"}</span>}
+              {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
             </Field>
           </div>
           <div className="dates muted small">
@@ -219,11 +235,35 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   );
 }
 
+// Status menu: the columns, then Done with each other resolution (Task.status = cancelled).
+const statusOptions = [
+  ...COLUMNS.map((c) => ({ value: c.id as string, label: c.name, icon: <StatusLozenge column={c.id} /> })),
+  ...RESOLUTIONS.filter((r) => r.id !== "done").map((r) => ({ value: `done:${r.id}`, label: r.name, hint: "Done", icon: <StatusLozenge column="done" resolution={r.id} /> })),
+];
+const statusValue = (i: Issue) => (i.column === "done" && i.resolution && i.resolution !== "done" ? `done:${i.resolution}` : i.column);
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="field"><div className="field-label">{label}</div><div className="field-value">{children}</div></div>;
 }
 
-function Description({ issue, writable, onSave }: { issue: Issue; writable: boolean; onSave: (v: string) => void }) {
+/**
+ * A date input fires change events while the year is still being typed (0002, 0020, 0202…),
+ * so save only on blur or Enter, and only a complete, plausible date.
+ */
+function DueDate({ value, onSave }: { value?: string; onSave: (v: string | undefined) => void }) {
+  const [v, setV] = useState(value?.slice(0, 10) ?? "");
+  useEffect(() => setV(value?.slice(0, 10) ?? ""), [value]);
+  const commit = () => {
+    if (v === (value?.slice(0, 10) ?? "")) return;
+    if (!v) return onSave(undefined);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v) && Number(v.slice(0, 4)) >= 1900) return onSave(v);
+    setV(value?.slice(0, 10) ?? "");
+  };
+  return <input type="date" className="input date-input" aria-label="Due date" value={v} onChange={(e) => setV(e.target.value)} onBlur={commit}
+    onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") { e.stopPropagation(); setV(value?.slice(0, 10) ?? ""); } }} />;
+}
+
+function Description({ issue, writable, onSave }: { issue: Issue; writable: boolean; onSave: (v: string) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(issue.description);
   useEffect(() => { if (!editing) setV(issue.description); }, [issue.description, editing]);
@@ -234,12 +274,14 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
       </div>
     );
   }
+  // Keep the editor open if the save fails, so the text isn't lost.
+  const submit = async () => { if (v === issue.description || (await onSave(v))) setEditing(false); };
   return (
     <div className="desc-editor">
       <MarkdownEditor autoFocus value={v} onChange={setV} project={issue.project} minRows={6}
-        onSubmit={() => { onSave(v); setEditing(false); }} onCancel={() => setEditing(false)} />
+        onSubmit={submit} onCancel={() => setEditing(false)} />
       <div className="row gap-sm">
-        <button className="btn btn-primary btn-sm" onClick={() => { onSave(v); setEditing(false); }}>Save</button>
+        <button className="btn btn-primary btn-sm" onClick={submit}>Save</button>
         <button className="btn btn-sm" onClick={() => setEditing(false)}>Cancel</button>
         <span className="muted small">⌘↵ to save · Esc to cancel</span>
       </div>
@@ -247,20 +289,52 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
   );
 }
 
-function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
+function Comments({ issue, writable, withHistory = false }: { issue: Issue; writable: boolean; withHistory?: boolean }) {
   const [list, setList] = useState<Comment[] | null>(null);
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const me = useStore((s) => s.me);
+  const [busy, setBusy] = useState(false);
+  const live = useStore((s) => s.live);
   useEffect(() => { setList(null); loadComments(issue.id).then(setList).catch(() => setList([])); }, [issue.id]);
+  // Live: re-read the thread every few seconds (cheap, and it catches edits and deletes too).
+  useEffect(() => {
+    if (!live) return;
+    const sig = (cs: Comment[]) => cs.map((c) => `${c.id}@${c.raw?.meta?.versionId}`).join();
+    const t = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      loadComments(issue.id, true).then((fresh) => setList((cur) => (cur && sig(cur) === sig(fresh) ? cur : fresh))).catch(() => {});
+    }, 7000);
+    return () => clearInterval(t);
+  }, [issue.id, live]);
   const post = async () => {
-    if (!draft.trim()) return;
-    const c = await addComment(issue.id, draft.trim());
-    setList([...(list ?? []), c]);
+    if (!draft.trim() || busy) return;
+    setBusy(true);
+    const c = await attempt("Could not post the comment", () => addComment(issue.id, draft.trim()));
+    setBusy(false);
+    if (!c) return; // keep the draft
+    setList((cur) => [...(cur ?? []), c]);
     setDraft("");
     setFocused(false);
   };
+  const saveEdit = async (c: Comment, text: string) => {
+    const n = await attempt("Could not save the comment", () => editComment(c, text));
+    if (!n) return;
+    setList((cur) => (cur ?? []).map((x) => (x.id === c.id ? n : x)));
+    setEdit(null);
+  };
+  const remove = async (c: Comment) => {
+    if (!(await attempt("Could not delete the comment", () => deleteComment(c).then(() => true)))) return;
+    setList((cur) => (cur ?? []).filter((x) => x.id !== c.id));
+  };
+  // The "All" tab interleaves Task versions with the comments, newest first.
+  const hist = useHistory(issue, withHistory);
+  const time = (iso?: string) => (iso ? Date.parse(iso) : 0);
+  const rows: { at: number; c?: Comment; h?: HistItem }[] = [
+    ...(list ?? []).map((c) => ({ at: time(c.created), c })),
+    ...(withHistory && hist ? hist.items.map((h) => ({ at: time(h.at), h })) : []),
+  ].sort((a, b) => b.at - a.at);
   return (
     <div className="comments">
       {!writable && <button className="btn" onClick={() => requireAccount()}><Icon name="comment" /> Choose an account to comment</button>}
@@ -271,20 +345,22 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
             {focused
               ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} project={issue.project} minRows={3} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
               : <textarea className="input" rows={1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} readOnly />}
-            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim()}>Save</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
+            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim() || busy}>{busy ? "Saving…" : "Save"}</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
           </div>
         </div>
       )}
-      {!list ? <Spinner /> : !list.length ? <div className="muted pad-v">No comments yet.</div> : [...list].reverse().map((c) => (
+      {!list || (withHistory && !hist) ? <Spinner /> : !rows.length ? <div className="muted pad-v">No comments yet.</div> : rows.map(({ c, h }) => h ? <HistEntry key={`v${h.v.versionId}`} item={h} /> : c && (
         <div key={c.id} className="comment">
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
-            <div className="comment-head"><b><UserName id={c.author} /></b> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span></div>
+            <div className="comment-head"><b><UserName id={c.author} /></b> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
+              {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir-console?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
+            </div>
             {edit?.id === c.id ? (
               <div>
                 <MarkdownEditor autoFocus value={edit.text} onChange={(text) => setEdit({ ...edit, text })} project={issue.project} minRows={3} onCancel={() => setEdit(null)} />
                 <div className="row gap-sm">
-                  <button className="btn btn-primary btn-sm" onClick={async () => { const n = await editComment(c, edit.text); setList(list.map((x) => (x.id === c.id ? n : x))); setEdit(null); }}>Save</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => saveEdit(c, edit.text)}>Save</button>
                   <button className="btn btn-sm" onClick={() => setEdit(null)}>Cancel</button>
                 </div>
               </div>
@@ -292,7 +368,7 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
             {writable && c.author === me && edit?.id !== c.id && (
               <div className="comment-actions">
                 <button className="link-btn small" onClick={() => setEdit({ id: c.id, text: c.body })}>Edit</button> ·{" "}
-                <button className="link-btn small" onClick={async () => { await deleteComment(c); setList(list.filter((x) => x.id !== c.id)); }}>Delete</button>
+                <button className="link-btn small" onClick={() => remove(c)}>Delete</button>
               </div>
             )}
           </div>
@@ -303,55 +379,135 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
 }
 
 // Changes between consecutive Task versions, in Jira's "X changed the Status" style.
-function diff(a: Issue, b: Issue, name: (id?: string) => string, sprintName: (id?: string) => string, issueName: (id?: string) => string) {
-  const out: { field: string; from: string; to: string }[] = [];
-  const add = (field: string, x: any, y: any) => { if (String(x ?? "") !== String(y ?? "")) out.push({ field, from: String(x ?? "None"), to: String(y ?? "None") }); };
-  add("Status", COLUMNS.find((c) => c.id === a.column)?.name, COLUMNS.find((c) => c.id === b.column)?.name);
+// Scalars show from → to; lists (labels, links) show what was added and removed;
+// the description gets a line-count summary and an expandable diff.
+interface Change { field: string; from?: string; to?: string; added?: string[]; removed?: string[]; text?: [string, string] }
+interface Names { user: (id?: string) => string | undefined; sprint: (id?: string) => string | undefined; issue: (id?: string) => string | undefined }
+const statusName = (i: Issue) => (i.column === "done" && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution) : COLUMNS.find((c) => c.id === i.column)?.name);
+
+function diff(a: Issue, b: Issue, n: Names): Change[] {
+  const out: Change[] = [];
+  const none = (x: any) => (x == null || x === "" ? "None" : String(x));
+  const add = (field: string, x: any, y: any) => { if (none(x) !== none(y)) out.push({ field, from: none(x), to: none(y) }); };
+  const list = (field: string, xs: string[], ys: string[]) => {
+    const added = ys.filter((y) => !xs.includes(y)), removed = xs.filter((x) => !ys.includes(x));
+    if (added.length || removed.length) out.push({ field, added, removed });
+  };
+  add(a.column === "done" && b.column === "done" ? "Resolution" : "Status", statusName(a), statusName(b));
   add("Summary", a.summary, b.summary);
-  add("Assignee", name(a.assignee), name(b.assignee));
+  add("Assignee", n.user(a.assignee), n.user(b.assignee));
   add("Priority", PRIORITIES.find((p) => p.id === a.priority)?.name, PRIORITIES.find((p) => p.id === b.priority)?.name);
   add("Type", ISSUE_TYPES.find((t) => t.id === a.type)?.name, ISSUE_TYPES.find((t) => t.id === b.type)?.name);
-  add("Sprint", sprintName(a.sprint), sprintName(b.sprint));
+  add("Sprint", n.sprint(a.sprint), n.sprint(b.sprint));
   add("Story points", a.points, b.points);
-  add("Labels", a.labels.join(", ") || undefined, b.labels.join(", ") || undefined);
-  add("Parent", issueName(a.parent), issueName(b.parent));
-  add("Due date", a.due, b.due);
-  add("Links", a.links.length, b.links.length);
-  if (a.description !== b.description) out.push({ field: "Description", from: "", to: "" });
-  if (a.rank !== b.rank && !out.length) out.push({ field: "Rank", from: "", to: "" });
+  list("Labels", a.labels, b.labels);
+  add("Parent", n.issue(a.parent), n.issue(b.parent));
+  add("Due date", fmtDate(a.due), fmtDate(b.due));
+  const link = (l: IssueLink) => `${l.type} ${n.issue(l.target)}`;
+  list("Links", a.links.map(link), b.links.map(link));
+  if (a.description !== b.description) out.push({ field: "Description", text: [a.description, b.description] });
+  if (a.rank !== b.rank && !out.length) out.push({ field: "Rank" });
   return out;
 }
 
-function History({ issue }: { issue: Issue }) {
+type DiffLine = { op: " " | "+" | "-" | "…"; text: string };
+/** Line diff (LCS over the lines between the common prefix and suffix), with one line of context each side. */
+function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a ? a.split("\n") : [], y = b ? b.split("\n") : [];
+  let p = 0;
+  while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  let s = 0;
+  while (s < x.length - p && s < y.length - p && x[x.length - 1 - s] === y[y.length - 1 - s]) s++;
+  const xm = x.slice(p, x.length - s), ym = y.slice(p, y.length - s);
+  const L = Array.from({ length: xm.length + 1 }, () => new Array<number>(ym.length + 1).fill(0));
+  for (let i = xm.length - 1; i >= 0; i--) for (let j = ym.length - 1; j >= 0; j--) L[i][j] = xm[i] === ym[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out: DiffLine[] = [];
+  if (p > 1) out.push({ op: "…", text: "" });
+  if (p > 0) out.push({ op: " ", text: x[p - 1] });
+  let i = 0, j = 0;
+  while (i < xm.length || j < ym.length) {
+    if (i < xm.length && j < ym.length && xm[i] === ym[j]) { out.push({ op: " ", text: xm[i] }); i++; j++; }
+    else if (j >= ym.length || (i < xm.length && L[i + 1][j] >= L[i][j + 1])) out.push({ op: "-", text: xm[i++] });
+    else out.push({ op: "+", text: ym[j++] });
+  }
+  if (s > 0) out.push({ op: " ", text: x[x.length - s] });
+  if (s > 1) out.push({ op: "…", text: "" });
+  return out;
+}
+
+function DescriptionChange({ before, after }: { before: string; after: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = lineDiff(before, after);
+  const plus = lines.filter((l) => l.op === "+").length, minus = lines.filter((l) => l.op === "-").length;
+  const pl = (k: number) => `${k} line${k === 1 ? "" : "s"}`;
+  const summary = !before ? `added (${pl(plus)})` : !after ? `removed (${pl(minus)})` : [plus && `+${pl(plus)}`, minus && `−${pl(minus)}`].filter(Boolean).join(", ");
+  const cls = { "+": "add", "-": "del", " ": "ctx", "…": "gap" };
+  return (
+    <div className="hist-change">
+      <span className="muted">Description:</span> {summary}{" "}
+      <button className="link-btn small" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "Hide diff" : "Show diff"}</button>
+      {open && (
+        <pre className="desc-diff">
+          {lines.map((l, k) => <div key={k} className={`dl dl-${cls[l.op]}`}><span className="dl-op" aria-hidden>{l.op === "…" ? "" : l.op}</span>{l.op === "…" ? "⋯" : l.text || " "}</div>)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+interface HistItem { v: Issue; at: string; changes?: Change[] } // no changes: the creating version
+
+/** Task versions from `_history`, diffed pairwise: newest first, the creation last. */
+function useHistory(issue: Issue, enabled = true) {
   const [versions, setVersions] = useState<Issue[] | null>(null);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data[issue.project]);
-  useEffect(() => { loadHistory(issue.id).then(setVersions).catch(() => setVersions([])); }, [issue.id, issue.versionId]);
-  if (!versions) return <Spinner />;
-  const name = (id?: string) => (id ? users.get(id)?.name ?? id : undefined) as string;
-  const sprintName = (id?: string) => (id ? data?.sprints.find((s) => s.id === id)?.name ?? id : undefined) as string;
-  const issueName = (id?: string) => (id ? data?.issues.get(id)?.key ?? id : undefined) as string;
-  const entries = versions.slice(1).map((v, k) => ({ v, changes: diff(versions[k], v, name, sprintName, issueName) })).reverse();
+  useEffect(() => { if (enabled) loadHistory(issue.id).then(setVersions).catch(() => setVersions([])); }, [issue.id, issue.versionId, enabled]);
+  if (!versions) return null;
+  const names: Names = {
+    user: (id) => (id ? users.get(id)?.name ?? id : undefined),
+    sprint: (id) => (id ? data?.sprints.find((s) => s.id === id)?.name ?? id : undefined),
+    issue: (id) => (id ? data?.issues.get(id)?.key ?? id : undefined),
+  };
+  const items: HistItem[] = versions.slice(1).map((v, k) => ({ v, at: v.raw?.meta?.lastUpdated, changes: diff(versions[k], v, names) })).reverse();
+  if (versions[0]) items.push({ v: versions[0], at: versions[0].created });
+  return { versions, items };
+}
+
+function HistEntry({ item: { v, changes } }: { item: HistItem }) {
+  const who = changes ? v.modifiedBy : v.reporter;
+  // Versions written by the import scripts carry no editor.
+  const name = who ? <UserName id={who} /> : "System (import)";
+  return (
+    <div className="hist-entry">
+      <Avatar id={who} size={28} />
+      <div className="grow">
+        {!changes ? (
+          <div><b>{name}</b> created the issue <span className="muted small">{timeAgo(v.created)} · v{v.versionId}</span></div>
+        ) : <>
+          <div><b>{name}</b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(v.raw?.meta?.lastUpdated)} · v{v.versionId}</span></div>
+          {changes.map((c) =>
+            c.text ? <DescriptionChange key={c.field} before={c.text[0]} after={c.text[1]} />
+            : c.added ? (
+              <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span>{" "}
+                {c.added.map((x) => <span key={"+" + x} className="hist-add">+ {x}</span>)}
+                {c.removed!.map((x) => <span key={"-" + x} className="hist-remove">− {x}</span>)}
+              </div>
+            )
+            : c.from != null && <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>)}
+        </>}
+      </div>
+    </div>
+  );
+}
+
+function History({ issue }: { issue: Issue }) {
+  const h = useHistory(issue);
+  if (!h) return <Spinner />;
   return (
     <div className="history">
-      <p className="muted small">Read from <code>GET Task/{issue.id}/_history</code>: {versions.length} version{versions.length === 1 ? "" : "s"}, diffed client-side.</p>
-      {entries.map(({ v, changes }) => (
-        <div key={v.versionId} className="hist-entry">
-          <Avatar id={v.modifiedBy} size={28} />
-          <div className="grow">
-            <div><b><UserName id={v.modifiedBy} /></b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(v.raw?.meta?.lastUpdated)} · v{v.versionId}</span></div>
-            {changes.filter((c) => c.from || c.to).map((c) => (
-              <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>
-            ))}
-          </div>
-        </div>
-      ))}
-      {versions[0] && (
-        <div className="hist-entry">
-          <Avatar id={versions[0].reporter} size={28} />
-          <div><b><UserName id={versions[0].reporter} /></b> created the issue <span className="muted small">{timeAgo(versions[0].created)} · v{versions[0].versionId}</span></div>
-        </div>
-      )}
+      <p className="muted small">Read from <code>GET Task/{issue.id}/_history</code>: {h.versions.length} version{h.versions.length === 1 ? "" : "s"}, diffed client-side.</p>
+      {h.items.map((it) => <HistEntry key={it.v.versionId} item={it} />)}
     </div>
   );
 }
@@ -366,6 +522,7 @@ function fhirRows(i: Issue, t: any): [string, string, string][] {
     ["Summary", "Task.description", show(t.description)],
     ["Description", "Task.note[0].text", t.note?.[0]?.text ? `${t.note[0].text.length} characters of Markdown` : "—"],
     ["Status", "Task.businessStatus + Task.status", `${show(t.businessStatus?.coding?.[0]?.code)} / ${show(t.status)}`],
+    ["Resolution", "Task.statusReason (status completed or cancelled)", show(t.statusReason?.coding?.[0]?.code)],
     ["Type", "Task.code", show(t.code?.coding?.[0]?.code)],
     ["Priority", "Task.priority", show(t.priority)],
     ["Assignee", "Task.owner", show(t.owner?.reference)],
@@ -416,15 +573,25 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
   );
 }
 
+/** Epics get child issues; standard issues get sub-tasks, which follow the parent's sprint. */
 function AddChild({ issue }: { issue: Issue }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
-  if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="plus" size={12} /> Add child issue</button>;
+  const [busy, setBusy] = useState(false);
+  const epic = issue.type === "epic";
+  if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="plus" size={12} /> {epic ? "Add child issue" : "Create sub-task"}</button>;
+  const fields: Partial<Issue> = epic ? { parent: issue.id, column: "backlog" }
+    : { parent: issue.id, type: "subtask", sprint: issue.sprint, column: issue.sprint || issue.column !== "backlog" ? "todo" : "backlog" };
   return (
-    <input autoFocus className="input" placeholder="Child issue summary, ↵ to create" value={v} onChange={(e) => setV(e.target.value)} onBlur={() => !v && setOpen(false)}
+    <input autoFocus className="input" placeholder={`${epic ? "Child issue" : "Sub-task"} summary, ↵ to create`} value={v} readOnly={busy} onChange={(e) => setV(e.target.value)} onBlur={() => !v && setOpen(false)}
       onKeyDown={async (e) => {
         if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
-        if (e.key === "Enter" && v.trim()) { const t = v.trim(); setV(""); await createIssue(issue.project, { summary: t, parent: issue.id, column: "backlog" }); }
+        if (e.key === "Enter" && v.trim() && !busy) {
+          setBusy(true);
+          const created = await createIssue(issue.project, { summary: v.trim(), ...fields });
+          setBusy(false);
+          if (created) setV(""); // keep the text if the write failed
+        }
       }} />
   );
 }

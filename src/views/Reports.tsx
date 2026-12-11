@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { fhir } from "../fhir";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue, type Sprint } from "../model";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, taskToIssue, type Issue, type Sprint } from "../model";
 import { useStore } from "../store";
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { ProjectHeader, useProjectData } from "./common";
@@ -33,6 +33,10 @@ export function Reports({ projectKey }: { projectKey: string }) {
         <div className="report-card">
           <h3>Status</h3>
           <Bars rows={COLUMNS.map((c) => ({ label: c.name, value: issues.filter((i) => i.column === c.id).length }))} />
+        </div>
+        <div className="report-card">
+          <h3>Resolutions <span className="muted small">· Done issues, by Task.status and statusReason</span></h3>
+          <Bars rows={RESOLUTIONS.map((r) => ({ label: r.name, value: issues.filter((i) => i.column === "done" && (i.resolution ?? "done") === r.id).length }))} />
         </div>
         <div className="report-card">
           <h3>Open issues by type</h3>

@@ -35,6 +35,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Summary | `description` |
 | Description | `note[0].text` (Markdown) |
 | Status column | `businessStatus` (Backlog, To Do, In Progress, In Review, Done), mirrored into `status` (draft, ready, in-progress, completed) |
+| Resolution | A Done issue is `status` = completed (Done) or cancelled (Won't do, Duplicate, Cannot reproduce), with the reason in `statusReason` |
 | Type | `code` (epic, story, task, bug, improvement, sub-task) |
 | Priority | `priority`: stat, asap, urgent, routine shown as Highest, High, Medium, Low |
 | Assignee / reporter | `owner` / `requester` → Practitioner |
@@ -43,7 +44,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
 
 **Custom SearchParameters** (created over REST before loading data):
-- `Task.sprint`, `Task.label`, `Task.summary` and `Task.text` (`description` plus `note`)
+- `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`) and `Task.resolution` (`statusReason`)
 - `Basic.sprint-state`, `Basic.project-key`
 
 ## FHIR features doing the work
@@ -54,7 +55,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
   - reverse chaining: `_has:Communication:part-of:sender=…` (JQL `commenter = x`) and `_has:Communication:part-of:recipient=…` (JQL `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
-  - `_lastUpdated=gt…` polled every 7 s for the live board
+  - `Task/_history?_since=…` polled every 7 s for the live board: it returns new versions and deletions alike (a DELETE leaves a version with no resource)
 - **JQL:**
   - A query using only AND compiles to ordinary search parameters (OR within one field becomes a comma list).
   - OR and parentheses compile to `_filter`, which HAPI evaluates server-side.
@@ -105,6 +106,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
   - Nested OR-of-AND queries took about 4 s on ~230 Tasks, against about 0.2 s for a simple OR.
 - **HAPI defaults that needed changing:**
   - Search results are cached for 60 s, which made the board stale until caching was disabled.
+  - A plain instance `_history` caches its version count for about a minute, so a re-read right after an edit came back short. The History tab adds `_since`, which is not cached.
   - Referential integrity blocks deleting a Task that comments still reference, hence the transaction delete.
 - **Server-assigned timestamps:** imported data can't carry real past history, so the burndown starts at import time. `Communication.sent` is client-set, which preserved GitHub timestamps but also allows backdating.
 - **No server-side aggregation:** reports are computed in the browser from search results.

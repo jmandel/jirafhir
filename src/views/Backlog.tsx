@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { type Issue, type Sprint } from "../model";
 import { setQuery } from "../router";
-import { canWrite, createIssue, rankBetween, saveIssue, saveSprint, useStore } from "../store";
+import { attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate } from "../ui";
 import { CompleteSprint } from "./Board";
 import { ProjectHeader, epicColor, useProjectData } from "./common";
@@ -157,7 +157,7 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd }: { 
         {i.labels.slice(0, 2).map((l) => <Label key={l} name={l} />)}
         {epic && <span className="epic-chip" style={epicColor(epic.id)}>{epic.summary}</span>}
       </span>
-      <StatusLozenge column={i.column} />
+      <StatusLozenge column={i.column} resolution={i.resolution} />
       <span className="points-cell">{i.points != null ? <span className="points">{i.points}</span> : null}</span>
       <PriorityIcon p={i.priority} />
       <Avatar id={i.assignee} size={24} />
@@ -168,14 +168,21 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd }: { 
 function InlineCreate({ projectKey, sprint }: { projectKey: string; sprint?: string }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
+  const [busy, setBusy] = useState(false);
   if (!open) return <button className="bl-create" onClick={() => setOpen(true)}><Icon name="plus" /> Create issue</button>;
   return (
     <div className="bl-create-box">
       <TypeIcon type="task" />
-      <input autoFocus placeholder="What needs to be done?" value={v} onChange={(e) => setV(e.target.value)}
+      <input autoFocus placeholder="What needs to be done?" value={v} onChange={(e) => setV(e.target.value)} readOnly={busy}
         onKeyDown={async (e) => {
           if (e.key === "Escape") setOpen(false);
-          if (e.key === "Enter" && v.trim()) { const t = v.trim(); setV(""); await createIssue(projectKey, { summary: t, sprint, column: sprint ? "todo" : "backlog" }); }
+          if (e.key === "Enter" && v.trim() && !busy) {
+            // Clear only once the issue exists, so a failed write keeps the text.
+            setBusy(true);
+            const created = await createIssue(projectKey, { summary: v.trim(), sprint, column: sprint ? "todo" : "backlog" });
+            setBusy(false);
+            if (created) setV("");
+          }
         }}
         onBlur={() => !v.trim() && setOpen(false)} />
     </div>
@@ -184,8 +191,8 @@ function InlineCreate({ projectKey, sprint }: { projectKey: string; sprint?: str
 
 function SprintEditor({ projectId, sprint, count, onClose }: { projectId: string; sprint?: Sprint; count: number; onClose: () => void }) {
   const starting = sprint?.state === "active" && !sprint.start;
-  const today = new Date().toISOString().slice(0, 10);
-  const twoWeeks = new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10);
+  const today = localDay();
+  const twoWeeks = localDay(new Date(Date.now() + 14 * 864e5));
   const [name, setName] = useState(sprint?.name ?? `Sprint ${count + 1}`);
   const [goal, setGoal] = useState(sprint?.goal ?? "");
   const [start, setStart] = useState(sprint?.start?.slice(0, 10) ?? (sprint?.state === "active" ? today : ""));
@@ -198,8 +205,9 @@ function SprintEditor({ projectId, sprint, count, onClose }: { projectId: string
       <form onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
-        await saveSprint({ ...(sprint ?? { id: "", project: projectId, state: "future" }), name, goal: goal || undefined, start: start || undefined, end: end || undefined } as Sprint);
-        onClose();
+        const saved = await attempt("Could not save the sprint", () => saveSprint({ ...(sprint ?? { id: "", project: projectId, state: "future" }), name, goal: goal || undefined, start: start || undefined, end: end || undefined } as Sprint));
+        setBusy(false);
+        if (saved) onClose();
       }}>
         <div className="modal-head"><h2>{title}</h2></div>
         <div className="modal-body form-grid">
