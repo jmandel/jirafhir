@@ -12,8 +12,8 @@ import type { Actor } from "./bus";
 const POLL_MS = 4_000;
 const OVERLAP_MS = 5_000;
 const SEEN_MS = 20 * 60_000;
-/** Never events: the audit trail, listener state and the server's own token bookkeeping. */
-export const SILENT_TYPES = new Set(["Provenance", "Subscription", "AuditEvent", "Device", "SearchParameter", "StructureDefinition", "CodeSystem", "ValueSet"]);
+/** Never events: the audit trail, listener state, images (immutable bytes) and the server's own token bookkeeping. */
+export const SILENT_TYPES = new Set(["Binary", "Provenance", "Subscription", "AuditEvent", "Device", "SearchParameter", "StructureDefinition", "CodeSystem", "ValueSet"]);
 
 export interface Found { type: string; id: string; version: string; method: "POST" | "PUT" | "DELETE"; resource?: any }
 

@@ -16,6 +16,9 @@ import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
+import { MAX_IMAGE_BODY } from "./src/binary/model";
+import { binaryProxy, readLimited } from "./src/binary/server";
+import { startSweeper } from "./src/binary/sweep";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -161,6 +164,9 @@ async function upstream(method: string, path: string, body?: any) {
 //    attester is refused. parent-page must be another page of the same space, without cycles. A
 //    page with child pages can't be deleted. Publishing a track's home page rewrites the track's
 //    participation form when its roles or scenarios changed.
+//  - Binary (images in Markdown): POST one at a time, an accepted image type checked against the
+//    bytes, at most 5 MB, securityContext = what it belongs to; immutable; the uploader may delete
+//    it within a day. Rules, serving and rate limit in src/binary/server.ts; sweeper in sweep.ts.
 //  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
 //  - PATCH Type/id (JSON Patch with `test`, or FHIRPath Patch; also as transaction entries): the
 //    proxy reads the current version, applies the patch itself (src/patch.ts) and treats the
@@ -490,6 +496,8 @@ const RULES: Record<string, Rule> = {
   },
   // Subscriptions are written one at a time through src/live/server (POST Subscription, PUT or
   // DELETE Subscription/<id>), never inside a transaction; see the rules there.
+  // Images: src/binary/server.ts (POST only, type and size checked, immutable, delete = undo for a day).
+  Binary: (w, who) => binary.rule(w, who),
   Subscription(w) {
     throw new Denied(403, `Subscriptions are created, changed and deleted one at a time (POST /fhir/Subscription, PUT or DELETE /fhir/Subscription/<id>), not inside a transaction (${w.method} Subscription${w.id ? `/${w.id}` : ""})`);
   },
@@ -704,6 +712,7 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
     writes = (json.entry || []).map((e: any) => {
       const method = e.request?.method;
       if (!["POST", "PUT", "DELETE", "PATCH"].includes(method)) throw new Denied(403, `Transaction entries must be POST, PUT, PATCH or DELETE (got ${method ?? "none"})`);
+      if (/^Binary([/?]|$)/.test(e.request?.url ?? "")) throw new Denied(403, "Images are uploaded one at a time (POST /fhir/Binary), not inside a transaction");
       if (method === "PATCH") return { method: "PUT", ...parseUrl(method, e.request.url ?? ""), patch: patchOf(e.resource, e.resource?.resourceType === "Binary" ? e.resource.contentType : undefined, true), ifMatch: e.request.ifMatch };
       return { method, ...parseUrl(method, e.request.url ?? ""), resource: e.resource, ifMatch: e.request.ifMatch, ifNoneExist: e.request.ifNoneExist, fullUrl: e.fullUrl };
     });
@@ -719,6 +728,8 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-Stoke-Restore-From: <versionId> goes with PUT Type/id", "invalid");
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
+    // Uploads are rate-limited per token, else per account.
+    if (writes[0].type === "Binary" && writes[0].method === "POST" && p.practitioner && !binary.take(p.tokenId ?? p.practitioner)) throw new Denied(429, "Too many image uploads; wait a few seconds and try again", "throttled");
   }
   return send(writes, p, single, req.headers.get("prefer") ?? undefined);
 }
@@ -755,6 +766,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   }
   // Answer a single write the way a plain POST/PUT/DELETE would be answered.
   const e = res.entry[0];
+  if (e.resource?.resourceType === "Binary") delete e.resource.data; // the caller has the bytes; answer with the id
   if (e.response?.location) headers.set("location", `${UPSTREAM}/${e.response.location}`);
   if (e.response?.etag) headers.set("etag", e.response.etag.startsWith("W/") ? e.response.etag : `W/"${e.response.etag}"`);
   if (e.response?.lastModified) headers.set("last-modified", new Date(e.response.lastModified).toUTCString());
@@ -823,6 +835,10 @@ async function proxy(req: Request): Promise<Response> {
   // Subscriptions (writes and $status/$events/$binding-token) and SubscriptionTopic reads: src/live/server.
   const liveResponse = await live.route(req, path, p, clientIp(req));
   if (liveResponse) return fhirResponse(await liveResponse.text(), liveResponse.status, liveResponse.headers);
+  // Images: an <img> or a browser tab gets the bytes (src/binary/server.ts); HAPI's own binary operations are off-limits.
+  if (/\$binary-access/.test(path)) return refuse(403, "forbidden", "$binary-access-read and $binary-access-write are not available; read images as GET /fhir/Binary/<id>");
+  const image = await binary.serve(req, path);
+  if (image) return image;
   const headers = new Headers();
   for (const h of ["accept", "content-type", "prefer", "cache-control"]) {
     const v = req.headers.get(h);
@@ -830,9 +846,12 @@ async function proxy(req: Request): Promise<Response> {
   }
   let body: string | undefined;
   if (req.method !== "GET" && req.method !== "HEAD") {
-    if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return refuse(413, "too-costly", `Request bodies are limited to ${MAX_BODY} bytes`);
-    const text = await req.text();
-    if (text.length > MAX_BODY) return refuse(413, "too-costly", `Request bodies are limited to ${MAX_BODY} bytes`);
+    // An image upload (POST Binary) may be larger: up to 5 MB of image, base64 in JSON.
+    const upload = req.method === "POST" && path === "Binary";
+    if (upload && !/json/.test(req.headers.get("content-type") ?? "")) return refuse(415, "not-supported", "POST Binary takes a FHIR JSON Binary (Content-Type: application/fhir+json) with contentType, securityContext and base64 data");
+    const max = upload ? MAX_IMAGE_BODY : MAX_BODY;
+    const text = await readLimited(req, max);
+    if (text === undefined) return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
     let json: any;
     try { json = text ? JSON.parse(text) : undefined; } catch {
       return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
@@ -995,6 +1014,9 @@ async function fhirBaseRoute(req: Request): Promise<Response> {
   return new Response(await r.text(), { status: r.status, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
+/** Images: the Binary write rule, upload rate limit and serving (src/binary/server.ts). */
+const binary = binaryProxy({ upstream: UPSTREAM, read, deny: (status, message, code) => new Denied(status, message, code) });
+
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
 const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
 
@@ -1028,3 +1050,5 @@ const server = Bun.serve({
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
 live.start();
+// Hourly: delete images older than a day that no current resource refers to (src/binary/sweep.ts).
+if (process.env.STOKE_BINARY_SWEEP !== "off") startSweeper({ upstream: UPSTREAM });
