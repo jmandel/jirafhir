@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
+import { COLUMNS, ISSUE_TYPES, LINK_INVERSE, PRIORITIES, taskToIssue, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
+import { searchAll } from "../fhir";
 import { Link, navigate, setQuery } from "../router";
 import {
   addComment, canWrite, requireAccount, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
@@ -113,23 +114,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </>
           )}
 
-          {i.links.length > 0 && (
-            <>
-              <h3 className="section-h">Linked issues</h3>
-              <div className="child-list">
-                {i.links.map((l, ix) => {
-                  const t = all.find((x) => x.id === l.target);
-                  return (
-                    <div key={ix} className="child-row" onClick={() => t && setQuery("selectedIssue", t.key, false)}>
-                      <span className="muted small link-type">{l.type}</span>
-                      {t ? <><TypeIcon type={t.type} /> <span className={`mono small ${t.column === "done" ? "struck" : ""}`}>{t.key}</span><span className="ellipsis grow">{t.summary}</span><StatusLozenge column={t.column} /></> : <span className="muted grow">{l.target}</span>}
-                      {writable && <button className="icon-btn" title="Remove link" onClick={(e) => { e.stopPropagation(); save({ links: i.links.filter((_, k) => k !== ix) }); }}><Icon name="close" size={12} /></button>}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
+          <LinkedIssues issue={i} writable={writable} />
 
           <div className="tabs" role="tablist">
             {(["comments", "history"] as const).map((t) => (
@@ -208,7 +193,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
           <div className="modal-head"><h2>Delete {i.key}?</h2></div>
-          <div className="modal-body">This sends one transaction deleting <code>Task/{i.id}</code> and its comments. The FHIR server keeps prior versions in history.</div>
+          <div className="modal-body">This sends one transaction deleting <code>Task/{i.id}</code> and its comments, and removing links other issues have to it. The FHIR server keeps prior versions in history.</div>
           <div className="modal-foot"><div className="grow" />
             <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
             <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(`/p/${i.project}/backlog`); }}>Delete</button>
@@ -374,7 +359,7 @@ function fhirRows(i: Issue, t: any): [string, string, string][] {
     ["Sprint", "extension: sprint", show(ext("/sprint")[0]?.valueReference?.reference)],
     ["Labels", "extension: label (×n)", show(ext("/label").map((e: any) => e.valueCoding?.code))],
     ["Story points", "extension: story-points", show(ext("/story-points")[0]?.valueDecimal)],
-    ["Links", "extension: issue-link (×n)", show(ext("/issue-link").length || null)],
+    ["Links", "extension: issue-link (×n) · inward: Task?link-target", `${ext("/issue-link").length} stored here; links from other issues: Task?link-target=Task/${t.id}`],
     ["Rank", "extension: rank", show(ext("/rank")[0]?.valueDecimal)],
     ["Created", "Task.authoredOn", show(t.authoredOn)],
     ["Updated", "Task.lastModified · meta.lastUpdated", `${show(t.lastModified)} · ${show(t.meta?.lastUpdated)}`],
@@ -401,6 +386,7 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
         <Link to={`/fhir-console?q=${encodeURIComponent(`Task/${issue.id}/_history`)}`} className="btn btn-sm" onClick={onClose}>_history</Link>
         <Link to={`/fhir-console?q=${encodeURIComponent(`Communication?part-of=Task/${issue.id}&_include=Communication:sender`)}`} className="btn btn-sm" onClick={onClose}>Comments as Communication</Link>
         {issue.parent && <Link to={`/fhir-console?q=${encodeURIComponent(`Task?_id=${issue.parent}&_revinclude=Task:part-of`)}`} className="btn btn-sm" onClick={onClose}>Epic + siblings</Link>}
+        <Link to={`/fhir-console?q=${encodeURIComponent(`Task?link-target=Task/${issue.id}`)}`} className="btn btn-sm" onClick={onClose}>Inward links</Link>
         <button className="btn btn-sm" onClick={() => copy("curl", curl)}><Icon name="copy" size={12} /> {copied === "curl" ? "Copied" : "Copy curl"}</button>
         <button className="btn btn-sm" onClick={() => copy("json", json)}><Icon name="copy" size={12} /> {copied === "json" ? "Copied" : "Copy JSON"}</button>
       </div>
@@ -413,6 +399,53 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
       <pre className="json tall">{json}</pre>
       <p className="muted small">Edits in the Issue view are sent as <code>PUT Task/{issue.id}</code> with <code>If-Match: W/"{issue.versionId}"</code>; a 412 means someone else saved first.</p>
     </div>
+  );
+}
+
+/**
+ * A link is stored once, as an extension on the issue it was made from. This issue's own
+ * links come from that extension; links made from other issues come from
+ * `Task?link-target=Task/{id}` and show the inverse type ("is blocked by").
+ * Removing either kind edits the Task that stores it.
+ */
+function LinkedIssues({ issue: i, writable }: { issue: Issue; writable: boolean }) {
+  const [found, setFound] = useState<Issue[]>([]);
+  const data = useStore((s) => s.data);
+  useEffect(() => {
+    let cancelled = false;
+    searchAll(`Task?link-target=Task/${i.id}&_count=200`).then((ts) => !cancelled && setFound(ts.map(taskToIssue))).catch(() => {});
+    return () => { cancelled = true; };
+  }, [i.id]);
+  const loaded = Object.values(data).flatMap((d) => [...d.issues.values()]);
+  const byId = (id: string) => loaded.find((x) => x.id === id) ?? found.find((x) => x.id === id);
+  // Prefer loaded copies (they reflect edits made here) and include loaded issues that now link here.
+  const sources = new Map(found.map((x) => [x.id, byId(x.id)!]));
+  for (const x of loaded) if (x.links.some((l) => l.target === i.id)) sources.set(x.id, x);
+  const rows = [
+    ...i.links.map((l) => ({ type: l.type, other: l.target, owner: i, link: l })),
+    ...[...sources.values()].flatMap((src) => src.links.filter((l) => l.target === i.id).map((l) => ({ type: LINK_INVERSE[l.type] ?? l.type, other: src.id, owner: src, link: l }))),
+  ].filter((r, k, xs) => xs.findIndex((y) => y.type === r.type && y.other === r.other) === k); // older data stored both directions
+  if (!rows.length) return null;
+  const remove = (r: (typeof rows)[number]) => {
+    const go = () => saveIssue(r.owner, { links: r.owner.links.filter((l) => l !== r.link) });
+    return writable ? go() : requireAccount().then((ok) => (ok ? go() : undefined));
+  };
+  return (
+    <>
+      <h3 className="section-h">Linked issues</h3>
+      <div className="child-list">
+        {rows.map((r) => {
+          const t = byId(r.other);
+          return (
+            <div key={`${r.owner.id}-${r.type}-${r.other}`} className="child-row" onClick={() => t && setQuery("selectedIssue", t.key, false)}>
+              <span className="muted small link-type" title={r.owner === i ? `Stored on ${i.key}` : `Stored on ${r.owner.key} as “${r.link.type} ${i.key}”`}>{r.type}</span>
+              {t ? <><TypeIcon type={t.type} /> <span className={`mono small ${t.column === "done" ? "struck" : ""}`}>{t.key}</span><span className="ellipsis grow">{t.summary}</span><StatusLozenge column={t.column} /></> : <span className="muted grow">{r.other}</span>}
+              {writable && <button className="icon-btn" title={r.owner === i ? "Remove link" : `Remove link (edits ${r.owner.key})`} onClick={(e) => { e.stopPropagation(); remove(r); }}><Icon name="close" size={12} /></button>}
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -436,7 +469,7 @@ function LinkIssue({ issue }: { issue: Issue }) {
   return (
     <div className="row gap-sm">
       <select className="select select-sm" value={type} onChange={(e) => setType(e.target.value as any)} aria-label="Link type">
-        <option>relates to</option><option>blocks</option><option>is blocked by</option><option>duplicates</option>
+        <option>relates to</option><option>blocks</option><option>is blocked by</option><option>duplicates</option><option>is duplicated by</option>
       </select>
       <Picker options={options} onPick={(target) => saveIssue(issue, { links: [...issue.links, { type, target }] })} className="btn btn-sm" width={380} placeholder="Find an issue by key or summary">
         <Icon name="link" size={12} /> Link issue

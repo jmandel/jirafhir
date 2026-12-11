@@ -66,7 +66,11 @@ export const PRIORITIES: { id: Priority; name: string }[] = [
   { id: "routine", name: "Low" },
 ];
 
-export interface IssueLink { type: "blocks" | "is blocked by" | "relates to" | "duplicates"; target: string }
+export interface IssueLink { type: "blocks" | "is blocked by" | "relates to" | "duplicates" | "is duplicated by"; target: string }
+/** A link is stored once, on the issue it was made from; the other issue shows the inverse. */
+export const LINK_INVERSE: Record<IssueLink["type"], IssueLink["type"]> = {
+  blocks: "is blocked by", "is blocked by": "blocks", "relates to": "relates to", duplicates: "is duplicated by", "is duplicated by": "duplicates",
+};
 
 export interface Issue {
   id: string;

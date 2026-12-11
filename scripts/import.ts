@@ -5,6 +5,7 @@ import {
   CS_KIND, EXT, SYS_PROJECT_KEY, SYS_SOURCE, issueToTask, sprintToBasic,
   type ColumnId, type Issue, type IssueType, type Sprint,
 } from "../src/model";
+import { SEARCH_PARAMS, searchParameter } from "./search-params";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 const RAW = new URL("../data/raw/", import.meta.url).pathname;
@@ -33,22 +34,7 @@ async function transaction(resources: any[], size = 100) {
 }
 
 // ---- search parameters (must exist before Tasks are indexed) ----
-const searchParams = [
-  { id: "task-sprint", code: "sprint", type: "reference", expression: `Task.extension('${EXT.sprint}').value`, target: ["Basic"], description: "Sprint the issue is planned into" },
-  { id: "task-summary", code: "summary", type: "string", expression: "Task.description", description: "Issue summary text" },
-  { id: "task-note", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
-  { id: "task-label", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
-  { id: "basic-sprint-state", code: "sprint-state", type: "token", expression: `Basic.extension('${EXT.sprintState}').value`, description: "Sprint state (future, active, closed)" },
-  { id: "basic-identifier-proj", code: "project-key", type: "token", expression: "Basic.identifier", description: "Project key" },
-];
-for (const sp of searchParams) {
-  await fhir("PUT", `SearchParameter/${sp.id}`, {
-    resourceType: "SearchParameter", id: sp.id, url: `${EXT.sprint.replace("/StructureDefinition/sprint", "")}/SearchParameter/${sp.id}`,
-    name: sp.code, status: "active", description: sp.description, code: sp.code,
-    base: [sp.id.startsWith("basic") ? "Basic" : "Task"], type: sp.type, expression: sp.expression,
-    ...(sp.target ? { target: sp.target } : {}),
-  });
-}
+for (const sp of SEARCH_PARAMS) await fhir("PUT", `SearchParameter/${sp.id}`, searchParameter(sp));
 console.log("search parameters ok");
 // HAPI picks up new SearchParameters on a short refresh cycle.
 await Bun.sleep(15000);

@@ -231,16 +231,27 @@ export async function createIssue(projectKey: string, fields: Partial<Issue>): P
   toast("Could not allocate an issue key, try again", "error");
 }
 
-/** Delete the Task and its comments in one transaction (HAPI blocks deleting a Task that is still referenced). */
+/**
+ * Delete the Task, its comments and the links other issues have to it, in one transaction
+ * (HAPI blocks deleting a Task that is still referenced).
+ */
 export async function deleteIssue(i: Issue): Promise<boolean> {
-  const comms = await searchAll(`Communication?part-of=Task/${i.id}&_elements=id&_count=500`);
+  const [comms, linking] = await Promise.all([
+    searchAll(`Communication?part-of=Task/${i.id}&_elements=id&_count=500`),
+    searchAll(`Task?link-target=Task/${i.id}&_count=200`),
+  ]);
+  const unlink = linking.map(taskToIssue).map((src) => ({
+    resource: issueToTask({ ...src, links: src.links.filter((l) => l.target !== i.id), modifiedBy: state.me, updated: new Date().toISOString() }),
+    request: { method: "PUT", url: `Task/${src.id}`, ifMatch: `W/"${src.versionId}"` },
+  }));
   try {
     await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: [...comms.map((c) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })), { request: { method: "DELETE", url: `Task/${i.id}` } }],
+      entry: [...unlink, ...comms.map((c) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })), { request: { method: "DELETE", url: `Task/${i.id}` } }],
     });
+    for (const u of unlink) putLocal(taskToIssue(await fhir("GET", u.request.url, undefined, {}, true)));
   } catch (e: any) {
-    toast(/reference/i.test(e.message) ? `${i.key} is still the parent of, or linked from, other issues; remove those links first` : `Could not delete ${i.key}: ${e.message}`, "error");
+    toast(/reference/i.test(e.message) ? `${i.key} is still the parent of other issues; move them first` : `Could not delete ${i.key}: ${e.message}`, "error");
     return false;
   }
   const issues = new Map(pd(i.project).issues);
