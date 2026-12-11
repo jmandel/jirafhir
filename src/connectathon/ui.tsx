@@ -43,7 +43,7 @@ export function TrackHead({ space, event, current, title, actions, children }: {
 // ---------- outcome marks ----------
 export const OUTCOME: Record<ResultCode, { mark: string; label: string }> = {
   pass: { mark: "✓", label: "Pass" },
-  partial: { mark: "◐", label: "Partial" },
+  partial: { mark: "½", label: "Partial" },
   fail: { mark: "✕", label: "Fail" },
   "not-tested": { mark: "–", label: "Not tested" },
 };
@@ -54,7 +54,7 @@ export function OutcomeMark({ code, count, short = false }: { code: ResultCode; 
 export const SCENARIO_STATUS: Record<ScenarioOutcome["status"], { mark: string; label: string; cls: string }> = {
   interoperated: { mark: "★", label: "Interoperated", cls: "pass" },
   passed: { mark: "✓", label: "Passed", cls: "pass" },
-  partial: { mark: "◐", label: "Partial", cls: "partial" },
+  partial: { mark: "½", label: "Partial", cls: "partial" },
   failed: { mark: "✕", label: "Failed", cls: "fail" },
   "not-tested": { mark: "–", label: "Not tested", cls: "not-tested" },
 };

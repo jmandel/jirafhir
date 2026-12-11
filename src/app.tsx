@@ -511,16 +511,17 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
     const issues = [...local, ...remote.filter((r) => !seen.has(r.id))].slice(0, 12);
     const out: Item[] = issues.map((i) => ({ id: i.id, group: "Issues", hint: i.key, label: <><TypeIcon type={i.type} /> <span className="ellipsis">{i.summary}</span></>, run: () => navigate(`/browse/${i.key}`) }));
     out.push(...forms.map((f) => ({ id: `form-${f.id}`, group: "Forms", hint: `v${f.version} · ${f.status}`, label: <><Icon name="form" /> <span className="ellipsis">{formTitle(f)}</span></>, run: () => navigate(`/forms/${f.id}`) })));
+    // Connectathon events and tracks first: straight to their landing pages.
+    const cat: Item[] = spaces.filter((p) => kindOfSpace(p)).map((p) => {
+        const ev = kindOfSpace(p) === "track" ? eventSpaceOf(spaces, p) : undefined;
+        return { id: `cat-${p.key} ${p.name} ${ev?.name ?? ""}`, group: kindOfSpace(p) === "event" ? "Events" : "Tracks", hint: p.key,
+          label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> <span className="ellipsis">{p.name}{ev ? <span className="muted"> · {ev.name}</span> : null}</span></>, run: () => navigate(spaceHome(p.key)) };
+      }).filter((x) => ql.length > 0 || x.group === "Events");
+    out.unshift(...cat.filter((x) => !ql || x.id.toLowerCase().includes(ql)).slice(0, 8));
     const nav: Item[] = [
       { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
       { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
       { id: "console", group: "Actions", label: <><Icon name="fhir" /> FHIR console</>, run: () => navigate("/fhir-console") },
-      // Connectathon events and tracks: straight to their landing pages.
-      ...spaces.filter((p) => kindOfSpace(p)).map((p) => {
-        const ev = kindOfSpace(p) === "track" ? eventSpaceOf(spaces, p) : undefined;
-        return { id: `cat-${p.key} ${p.name} ${ev?.name ?? ""}`, group: kindOfSpace(p) === "event" ? "Events" : "Tracks", hint: p.key,
-          label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> <span className="ellipsis">{p.name}{ev ? <span className="muted"> · {ev.name}</span> : null}</span></>, run: () => navigate(spaceHome(p.key)) };
-      }).filter((x) => ql.length > 0 || x.group === "Events"),
       ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },
         { id: `l-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(spaceUrl(p.key, "backlog")) },

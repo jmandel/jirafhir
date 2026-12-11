@@ -28,6 +28,18 @@ function Results({ space, t, reload }: { space: Space; t: TrackBundle; reload: (
   const ps = t.roster.participants;
   const sysName = (id: string) => ps.find((x) => x.id === id)?.system ?? id;
   const open = async (o: ScenarioOutcome, p: Participant) => { if (await requireAccount()) setCell({ o, p }); };
+  const cellOf = (o: ScenarioOutcome, p: Participant) => {
+    const rs = o.results.filter((x) => x.participants.includes(p.id));
+    const signed = p.scenarios.some((c) => (c.code && o.scenario.code ? c.code === o.scenario.code : c.label === o.scenario.label));
+    const counts = ORDER.map((c) => [c, rs.filter((x) => x.result === c).length] as const).filter(([, n]) => n);
+    const title = rs.length ? rs.map((x) => `${OUTCOME[x.result].label} with ${x.participants.filter((id) => id !== p.id).map(sysName).join(", ") || "no partner"}${x.notes ? `: ${x.notes}` : ""}`).join("\n") : signed ? "Signed up, not tested yet" : "Not signed up for this scenario";
+    const button = (
+      <button className="cat-cell-btn" title={title} aria-label={`${o.scenario.label}, ${p.system}: ${rs.length ? counts.map(([c, n]) => `${n} ${OUTCOME[c].label}`).join(", ") : signed ? "not tested, record a result" : "not signed up, record a result"}`} onClick={() => open(o, p)}>
+        {counts.length ? counts.map(([c, n]) => <OutcomeMark key={c} code={c} count={n} short={counts.length > 1} />) : <span className="muted small">{signed ? "+ Record" : "·"}</span>}
+      </button>
+    );
+    return { signed, button };
+  };
   const recent = [...t.results].sort((a, b) => (b.authored ?? "").localeCompare(a.authored ?? "")).slice(0, 12);
   const remove = async (r: Result) => {
     const qr = t.resultQrs.find((x) => x.id === r.id);
@@ -47,23 +59,22 @@ function Results({ space, t, reload }: { space: Space; t: TrackBundle; reload: (
                 {t.outcomes.map((o) => (
                   <tr key={o.scenario.code ?? o.scenario.label}>
                     <th scope="row" className="cat-scen"><div className="cat-scen-name">{o.scenario.label}</div><ScenarioStatus o={o} /></th>
-                    {ps.map((p) => {
-                      const rs = o.results.filter((x) => x.participants.includes(p.id));
-                      const signed = p.scenarios.some((c) => (c.code && o.scenario.code ? c.code === o.scenario.code : c.label === o.scenario.label));
-                      const counts = ORDER.map((c) => [c, rs.filter((x) => x.result === c).length] as const).filter(([, n]) => n);
-                      const title = rs.length ? rs.map((x) => `${OUTCOME[x.result].label} with ${x.participants.filter((id) => id !== p.id).map(sysName).join(", ") || "no partner"}${x.notes ? `: ${x.notes}` : ""}`).join("\n") : signed ? "Signed up, not tested yet" : "Not signed up for this scenario";
-                      return (
-                        <td key={p.id} className={`cat-cell ${signed ? "" : "unsigned"}`}>
-                          <button className="cat-cell-btn" title={title} aria-label={`${o.scenario.label}, ${p.system}: ${rs.length ? counts.map(([c, n]) => `${n} ${OUTCOME[c].label}`).join(", ") : signed ? "not tested, record a result" : "not signed up, record a result"}`} onClick={() => open(o, p)}>
-                            {counts.length ? counts.map(([c, n]) => <OutcomeMark key={c} code={c} count={n} short={counts.length > 1} />) : <span className="muted small">{signed ? "+ Record" : "·"}</span>}
-                          </button>
-                        </td>
-                      );
-                    })}
+                    {ps.map((p) => { const c = cellOf(o, p); return <td key={p.id} className={`cat-cell ${c.signed ? "" : "unsigned"}`}>{c.button}</td>; })}
                   </tr>
                 ))}
               </tbody>
             </table></div>
+          )}
+          {ps.length > 0 && (
+            <div className="cat-matrix-cards" aria-label="Results by scenario">
+              {t.outcomes.map((o) => (
+                <section key={o.scenario.code ?? o.scenario.label} className="cat-mcard">
+                  <h3 className="cat-scen-name">{o.scenario.label}</h3>
+                  <ScenarioStatus o={o} />
+                  <ul>{ps.map((p) => { const c = cellOf(o, p); return <li key={p.id} className={c.signed ? "" : "unsigned"}><span className="cat-mcard-sys">{p.system}</span>{c.button}</li>; })}</ul>
+                </section>
+              ))}
+            </div>
           )}
           <p className="muted small cat-legend">{ORDER.map((c) => <span key={c}><OutcomeMark code={c} /></span>)} <span>★ Interoperated: three or more independent systems passed the scenario</span></p>
 

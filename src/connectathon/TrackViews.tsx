@@ -70,7 +70,7 @@ function Overview({ space, t, reload }: { space: Space; t: TrackBundle; reload: 
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   return (
     <div className="page cat-track">
-      <TrackHead space={space} event={t.event} current="overview" title={tr.title || space.name}
+      <TrackHead space={space} event={t.event} current="overview" title={space.name}
         actions={<>
           <button className="btn btn-primary" onClick={signUp}><Icon name="plus" /> Sign up to participate</button>
           {t.forms.page && <button className="btn" onClick={edit} aria-pressed={editing}><Icon name="edit" /> Edit track page</button>}
