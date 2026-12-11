@@ -62,7 +62,7 @@ export const RESOLUTIONS: { id: Resolution; name: string; taskStatus: "completed
 export const resolutionName = (r?: Resolution) => RESOLUTIONS.find((x) => x.id === r)?.name;
 export const BOARD_COLUMNS: ColumnId[] = ["todo", "inprogress", "review", "done"];
 
-export type IssueType = "epic" | "story" | "task" | "bug" | "improvement" | "subtask" | "fill-form";
+export type IssueType = "epic" | "story" | "task" | "bug" | "improvement" | "subtask" | "decision" | "fill-form";
 export const ISSUE_TYPES: { id: IssueType; name: string }[] = [
   { id: "epic", name: "Epic" },
   { id: "story", name: "Story" },
@@ -70,6 +70,9 @@ export const ISSUE_TYPES: { id: IssueType; name: string }[] = [
   { id: "bug", name: "Bug" },
   { id: "improvement", name: "Improvement" },
   { id: "subtask", name: "Sub-task" },
+  // An open question to settle (a connectathon decision item): the question in the summary,
+  // options, decision, rationale and evidence in the description; Done = decided.
+  { id: "decision", name: "Decision" },
   // A request for someone to fill in a form (src/forms/requests.ts): Task.input is the form's
   // canonical, Task.owner the person asked. Created from a form, never picked by hand.
   { id: "fill-form", name: "Form request" },

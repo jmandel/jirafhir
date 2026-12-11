@@ -147,7 +147,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
         </div>
         <button className={`btn btn-toggle ${mine ? "on" : ""}`} onClick={() => setMine(!mine)} aria-pressed={mine}>Only my issues</button>
         <button className={`btn btn-toggle ${recent ? "on" : ""}`} onClick={() => setRecent(!recent)} aria-pressed={recent}>Recently updated</button>
-        <Picker options={["bug", "story", "task", "improvement", "subtask"].map((t) => ({ value: t, label: t[0].toUpperCase() + t.slice(1), icon: <TypeIcon type={t as any} /> }))} value={types} multi search={false} onPick={(t) => setTypes(types.includes(t) ? types.filter((x) => x !== t) : [...types, t])} className={`btn btn-toggle ${types.length ? "on" : ""}`}>
+        <Picker options={["bug", "story", "task", "improvement", "subtask", "decision"].map((t) => ({ value: t, label: t[0].toUpperCase() + t.slice(1), icon: <TypeIcon type={t as any} /> }))} value={types} multi search={false} onPick={(t) => setTypes(types.includes(t) ? types.filter((x) => x !== t) : [...types, t])} className={`btn btn-toggle ${types.length ? "on" : ""}`}>
           Type{types.length ? ` (${types.length})` : ""} <Icon name="chevron" size={12} />
         </Picker>
         {(text || who.length || mine || recent || types.length) ? <button className="link-btn" onClick={() => { setText(""); setWho([]); setMine(false); setRecent(false); setTypes([]); }}>Clear filters</button> : null}
