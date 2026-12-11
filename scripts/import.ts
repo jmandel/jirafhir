@@ -3,7 +3,7 @@
 import { readFileSync } from "fs";
 import {
   CS_KIND, EXT, SYS_PROJECT_KEY, SYS_SOURCE, issueToTask, sprintToBasic,
-  type ColumnId, type Issue, type IssueType, type Sprint,
+  type ColumnId, type Issue, type IssueType, type Resolution, type Sprint,
 } from "../src/model";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
@@ -38,6 +38,7 @@ const searchParams = [
   { id: "task-summary", code: "summary", type: "string", expression: "Task.description", description: "Issue summary text" },
   { id: "task-note", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
   { id: "task-label", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
+  { id: "task-resolution", code: "resolution", type: "token", expression: "Task.statusReason", description: "Resolution of a Done issue (done, wontdo, duplicate, cannotreproduce)" },
   { id: "basic-sprint-state", code: "sprint-state", type: "token", expression: `Basic.extension('${EXT.sprintState}').value`, description: "Sprint state (future, active, closed)" },
   { id: "basic-identifier-proj", code: "project-key", type: "token", expression: "Basic.identifier", description: "Project key" },
 ];
@@ -156,7 +157,8 @@ const daysAgo = (d: number) => new Date(now.getTime() - d * 864e5).toISOString()
 }
 
 // ---- sources 2 & 3: GitHub issue trackers ----
-type GH = { number: number; title: string; body: string; state: string; labels: { name: string }[]; author: { login: string }; assignees: { login: string }[]; createdAt: string; updatedAt: string; closedAt: string | null; comments: { author: { login: string } | null; body: string; createdAt: string }[]; url: string };
+const GH_RESOLUTION: Record<string, Resolution> = { COMPLETED: "done", NOT_PLANNED: "wontdo", DUPLICATE: "duplicate" };
+type GH = { number: number; title: string; body: string; state: string; stateReason?: string; labels: { name: string }[]; author: { login: string }; assignees: { login: string }[]; createdAt: string; updatedAt: string; closedAt: string | null; comments: { author: { login: string } | null; body: string; createdAt: string }[]; url: string };
 
 function importGithub(opts: { file: string; key: string; projId: string; name: string; desc: string; color: string; repo: string; lead: string; epicLabels: string[]; sprintSize: number }) {
   const data: GH[] = JSON.parse(readFileSync(RAW + opts.file, "utf8"));
@@ -206,6 +208,8 @@ function importGithub(opts: { file: string; key: string; projId: string; name: s
       labels: ln.map((l) => l.toLowerCase().replace(/\s+/g, "-")),
       reporter: user(d.author.login), assignee: d.assignees[0] ? user(d.assignees[0].login) : undefined,
       sprint, rank: d.number, parent: epicLabel ? epicIds.get(epicLabel) : undefined, links: [],
+      // GitHub's "closed as not planned" / "duplicate" become Task.status = cancelled.
+      resolution: d.state !== "CLOSED" ? undefined : GH_RESOLUTION[d.stateReason ?? ""] ?? "done",
       points: sprint ? [1, 2, 3, 5, 8][d.number % 5] : undefined,
       created: d.createdAt, updated: d.updatedAt, resolved: d.closedAt ?? undefined, source: d.url,
     });
