@@ -674,7 +674,7 @@ async function buildTransaction(writes: Write[], p: Principal) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
     entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
-  return { tx: { resourceType: "Bundle", type: "transaction", entry }, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
 }
 
 /**
@@ -731,10 +731,10 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
 async function send(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
   // An issue created from a form response bumps a space's counter under If-Match. If someone
   // else took that number first (409), build the transaction again from fresh reads.
-  let r: Response, res: any, sent: any;
+  let r: Response, res: any, sent: any, checked: Write[] = [];
   for (let tries = 0; ; tries++) {
-    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), p);
-    sent = tx;
+    const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p);
+    sent = tx; checked = c;
     r = await fetch(UPSTREAM, {
       method: "POST",
       headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : prefer ?? "return=minimal" },
@@ -753,7 +753,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
-  cache.wrote((sent.entry || []).map((e: any) => String(e.request?.url ?? "").split(/[/?]/)[0]));
+  cache.wroteResources(cacheWrites(sent, res, checked));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -767,6 +767,35 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   const body = e.resource ?? e.response?.outcome ?? null;
   const status = parseInt(e.response?.status) || 200;
   return fhirResponse(body, status === 204 && body ? 200 : status, headers);
+}
+
+/**
+ * What a committed transaction wrote, for the read cache: each entry's type and id (from HAPI's
+ * answer), the resource before (the version the rules checked, for the caller's own writes) and
+ * after, with urn:uuid references resolved to what HAPI created. An update or delete the proxy
+ * added itself (Provenance cleanup, a form request closed) has no known before: its type is
+ * invalidated whole, as is any write still holding an unresolved urn:uuid reference.
+ */
+function cacheWrites(tx: any, res: any, checked: Write[]) {
+  const created = new Map<string, string>();
+  (tx.entry || []).forEach((e: any, k: number) => {
+    const loc = /([A-Z][A-Za-z]+\/[^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1];
+    if (e.fullUrl && loc) created.set(e.fullUrl, loc);
+  });
+  const before = new Map(checked.filter((w) => w.id && w.current).map((w) => [`${w.type}/${w.id}`, w.current]));
+  return (tx.entry || []).map((e: any, k: number) => {
+    const method = e.request?.method;
+    const url = String(e.request?.url ?? "");
+    const type = url.split(/[/?]/)[0];
+    const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
+    let after = method === "DELETE" ? undefined : e.resource;
+    let unresolved = false;
+    if (after && /urn:uuid:/.test(JSON.stringify(after))) {
+      after = JSON.parse(JSON.stringify(after).replace(/urn:uuid:[0-9a-f-]{36}/g, (u) => { const r = created.get(u); if (!r) unresolved = true; return r ?? u; }));
+    }
+    const prev = before.get(`${type}/${id}`);
+    return { type, id, before: prev, after, unknownBefore: unresolved || (method !== "POST" && !prev) };
+  });
 }
 
 /**

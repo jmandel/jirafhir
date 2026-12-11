@@ -11,9 +11,16 @@ function server(initial: string) {
 describe("read cache", () => {
   test("what an answer depends on", () => {
     expect(depsOf("Task?group-identifier=SIA&_count=1000")).toEqual(["Task"]);
-    expect(depsOf("Task/abc")).toEqual(["Task"]);
-    expect(depsOf("Task/abc/_history?_count=50")).toEqual(["Task"]);
-    expect(depsOf("Provenance?target=Task/abc&_count=500")).toEqual(["Provenance"]);
+    expect(depsOf("Task/_history?_since=2026-01-01")).toEqual(["Task"]);
+    expect(depsOf("Task/abc")).toEqual(["Task#all", "Task|_id|abc"]);
+    expect(depsOf("Task/abc/_history?_count=50")).toEqual(["Task#all", "Task|_id|abc"]);
+    expect(depsOf("Composition?_id=p-draft")).toEqual(["Composition#all", "Composition|_id|p-draft"]);
+    expect(depsOf("Provenance?target=Task/abc&_count=500")).toEqual(["Provenance#all", "Provenance|target|Task/abc"]);
+    expect(depsOf("Composition?subject=Group/a,Group/b&category=x|home")).toEqual(["Composition#all", "Composition|subject|Group/a", "Composition|subject|Group/b"]);
+    // Not narrowed: a modifier, a value that is not a literal reference, or the parameter twice.
+    expect(depsOf("Communication?part-of:Task=abc")).toEqual(["Communication"]);
+    expect(depsOf("Communication?part-of=abc")).toEqual(["Communication"]);
+    expect(depsOf("Provenance?target=Task/a&target=Task/b")).toEqual(["Provenance"]);
     expect(depsOf("Communication?recipient=Practitioner/u&_include=Communication:part-of")).toEqual(["*"]);
     expect(depsOf("Task?subject:Group.name=x")).toEqual(["*"]);
     expect(depsOf("Patient?_has:Observation:patient:code=1234")).toEqual(["*"]);
@@ -40,6 +47,40 @@ describe("read cache", () => {
     expect(r.how).toBe("miss");
     expect(r.value.body).toBe("v2");
     expect(s.calls).toBe(2);
+  });
+
+  test("narrowed answers: only writes touching their ids or references invalidate them", async () => {
+    const c = readCache();
+    const s = server("x");
+    const comments = (task: string) => depsOf(`Communication?part-of=Task/${task}&_sort=sent`)!;
+    const task = (id: string) => depsOf(`Task/${id}`)!;
+    for (const k of ["a", "b"]) { await c.get(`c-${k}`, comments(k), s.load); await c.get(`t-${k}`, task(k), s.load); }
+    await c.get("list", depsOf("Communication?_count=10")!, s.load);
+    // A comment on Task/a: Task/a's comment list and the unnarrowed list go; Task/b's stays.
+    c.wroteResources([{ type: "Communication", id: "n1", after: { resourceType: "Communication", partOf: [{ reference: "Task/a" }] } }]);
+    expect((await c.get("c-a", comments("a"), s.load)).how).toBe("miss");
+    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("hit");
+    expect((await c.get("list", depsOf("Communication?_count=10")!, s.load)).how).toBe("miss");
+    // An update of Task/a: Task/a goes, Task/b stays.
+    c.wroteResources([{ type: "Task", id: "a", before: { id: "a" }, after: { id: "a" } }]);
+    expect((await c.get("t-a", task("a"), s.load)).how).toBe("miss");
+    expect((await c.get("t-b", task("b"), s.load)).how).toBe("hit");
+    // A comment moved from Task/b to Task/a: both lists go (judged before and after).
+    await c.get("c-a", comments("a"), s.load);
+    c.wroteResources([{ type: "Communication", id: "n2", before: { partOf: [{ reference: "Task/b" }] }, after: { partOf: [{ reference: "Task/a" }] } }]);
+    expect((await c.get("c-a", comments("a"), s.load)).how).toBe("miss");
+    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("miss");
+    // Versioned or absolute references count as the resource (Provenance targets are versioned).
+    await c.get("p-a", depsOf("Provenance?target=Task/a")!, s.load);
+    c.wroteResources([{ type: "Provenance", id: "pv", after: { target: [{ reference: "Task/a/_history/7" }] } }]);
+    expect((await c.get("p-a", depsOf("Provenance?target=Task/a")!, s.load)).how).toBe("miss");
+    // An update whose before is unknown, or a write seen only by type (backstop): everything of the type.
+    await c.get("c-b", comments("b"), s.load);
+    c.wroteResources([{ type: "Communication", id: "z", unknownBefore: true }]);
+    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("miss");
+    await c.get("t-b", task("b"), s.load);
+    c.wrote(["Task"]);
+    expect((await c.get("t-b", task("b"), s.load)).how).toBe("miss");
   });
 
   test("an answer that may draw on any type is invalidated by any write", async () => {

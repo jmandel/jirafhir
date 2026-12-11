@@ -27,16 +27,55 @@ const ALL = "*";
 /** Types whose writes change the CapabilityStatement (metadata). */
 const META_TYPES = ["SearchParameter", "StructureDefinition", "OperationDefinition", "CapabilityStatement", "ImplementationGuide"];
 
-/** The types an answer for this GET (path relative to the FHIR base, with query) depends on; undefined: not cacheable. */
+/**
+ * Reference search parameters that narrow an answer to the resources pointing at given targets, and
+ * where a written resource keeps those references. A search `Type?param=Ref1,Ref2&…` (no modifier,
+ * literal Type/id values) can only change when a resource of that type pointing at Ref1 or Ref2 is
+ * written (judged before and after the write), so it depends on those keys instead of on every write
+ * of the type. These are the hot, write-heavy lists: page draft saves, comments, Provenance.
+ */
+const NARROW: Record<string, Record<string, (r: any) => (string | undefined)[]>> = {
+  Provenance: { target: (r) => (r.target || []).map((t: any) => t.reference) },
+  Communication: { "part-of": (r) => (r.partOf || []).map((t: any) => t.reference) },
+  Composition: { subject: (r) => [r.subject?.reference] },
+  QuestionnaireResponse: { subject: (r) => [r.subject?.reference] },
+};
+const REF = /^[A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64}$/;
+/** "Task/x/_history/3" or "https://…/fhir/Task/x" -> "Task/x". */
+const baseRef = (ref: string) => /([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(\/_history\/[^/]+)?$/.exec(ref)?.[1] ?? ref;
+/** Keys a write of a resource of `type` bumps: its id, and each narrowing reference it holds. */
+export function keysOf(type: string, id: string | undefined, resource: any): string[] {
+  const keys = id ? [`${type}|_id|${id}`] : [];
+  for (const [param, refs] of Object.entries(NARROW[type] ?? {})) for (const r of resource ? refs(resource) : []) if (r) keys.push(`${type}|${param}|${baseRef(r)}`);
+  return keys;
+}
+
+/**
+ * What an answer for this GET (path relative to the FHIR base, with query) depends on; undefined:
+ * not cacheable. A type (any write of it), `Type#all` plus keys (writes touching those ids or
+ * references), or "*" (any write).
+ */
 export function depsOf(path: string): string[] | undefined {
   const [pathname, query = ""] = path.split("?");
-  const first = pathname.split("/")[0];
+  const parts = pathname.split("/");
+  const first = parts[0];
   if (first === "Subscription" || first === "SubscriptionTopic" || pathname.startsWith("$")) return;
   if (first === "metadata") return META_TYPES;
   if (!/^[A-Z][A-Za-z]+$/.test(first)) return [ALL]; // the base: system search, _history, paging links
-  if (pathname.split("/").some((s) => s.startsWith("$"))) return [ALL]; // operations
+  if (parts.some((s) => s.startsWith("$"))) return [ALL]; // operations
   const q = new URLSearchParams(query);
   for (const k of q.keys()) if (/^_(include|revinclude|has)|\./.test(k) || k.startsWith("_has:")) return [ALL];
+  // One resource (Type/id, its _history or one version): only writes of that resource.
+  if (parts[1] && parts[1] !== "_history" && parts[1] !== "_search") return [`${first}#all`, `${first}|_id|${parts[1]}`];
+  if (parts.length > 1) return [first];
+  // A search narrowed by _id or by a reference parameter to literal targets.
+  for (const param of ["_id", ...Object.keys(NARROW[first] ?? {})]) {
+    const vs = q.getAll(param);
+    if (vs.length !== 1) continue;
+    const values = vs[0].split(",");
+    if (param === "_id" ? values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v)) : values.every((v) => REF.test(v)))
+      return [`${first}#all`, ...values.map((v) => `${first}|${param}|${v}`)];
+  }
   return [first];
 }
 
@@ -54,11 +93,27 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   const fresh = (deps: string[], g: number[]) => deps.every((t, i) => gen(t) === g[i]);
   const drop = (k: string) => { const e = entries.get(k); if (e) { bytes -= e.bytes; entries.delete(k); } };
 
-  /** A write committed (or was seen by the backstop) for these resource types. */
+  const bump = (k: string) => gens.set(k, gen(k) + 1);
+  /** Writes of these types whose resources are not known (the backstop, token records): everything of the type. */
   function wrote(types: Iterable<string>) {
     let any = false;
-    for (const t of new Set(types)) { gens.set(t, gen(t) + 1); any = true; }
-    if (any) { gens.set(ALL, gen(ALL) + 1); stats.invalidations++; }
+    for (const t of new Set(types)) { bump(t); bump(`${t}#all`); any = true; }
+    if (any) { bump(ALL); stats.invalidations++; }
+  }
+  /**
+   * Writes whose resources are known: `before` and `after` are the resource before and after the
+   * write (absent for a create or a delete). An update or delete whose before is not known
+   * invalidates everything of its type.
+   */
+  function wroteResources(ws: { type: string; id?: string; before?: any; after?: any; unknownBefore?: boolean }[]) {
+    if (!ws.length) return;
+    for (const w of ws) {
+      bump(w.type);
+      if (w.unknownBefore) { bump(`${w.type}#all`); continue; }
+      for (const k of new Set([...keysOf(w.type, w.id, w.before), ...keysOf(w.type, w.id, w.after)])) bump(k);
+    }
+    bump(ALL);
+    stats.invalidations++;
   }
 
   /**
@@ -100,7 +155,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   }
 
   return {
-    get, wrote,
+    get, wrote, wroteResources,
     stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
     clear: () => { entries.clear(); bytes = 0; },
   };
