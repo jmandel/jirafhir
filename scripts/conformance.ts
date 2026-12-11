@@ -13,6 +13,7 @@ import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
+import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -351,8 +352,38 @@ const resources: any[] = [
   resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD, restoredSD, patchSD);
 }
 
+// ---- live events (docs/realtime-design.md): subscription topics, the sse channel, Subscription stamps ----
+// Topics are R4 Basics in the shape of the Subscriptions R4 Backport IG 1.2.0-ballot example
+// (Basic/r4-encounter-complete): code fhir-types|SubscriptionTopic, the R5 elements as cross-version
+// extensions. Their canonical (${NS}/SubscriptionTopic/<code>) is served by the proxy from the same
+// definitions (src/live/topics.ts); here they are stored so `GET /fhir/Basic?code=…|SubscriptionTopic` finds them.
+const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0", date: DATE }));
+{
+  const channel = codeSystem(CS_CHANNEL_TYPE, "Subscription channel type", "Custom channel types for Subscription.channel (backport-channel-type extension on channel.type).", [
+    { code: "sse", display: "Server-sent events (JiraFHIR $stream)", definition: "Notifications are read from GET /fhir/$stream?subscription=<id>,<id> as server-sent events (event: fhir-notification, heartbeat, gap). channel.type is rest-hook with this code in backport-channel-type; channel.endpoint is the $stream URL." },
+  ]);
+  const ref = (url: string, title: string, description: string, targets: string[]) => sd(url, title, description, [{ type: "element", expression: "Subscription" }], [
+    { id: "Extension", path: "Extension", short: title, definition: description, min: 0, max: "1" },
+    { id: "Extension.extension", path: "Extension.extension", max: "0" },
+    { id: "Extension.url", path: "Extension.url", fixedUri: url },
+    { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) }] },
+  ]);
+  resources.push(
+    channel, valueSet(channel),
+    ref(EXT_SUB.owner, "Subscription owner", "Who owns this Subscription: the Practitioner who created it, or display \"Anonymous\". Stamped by the JiraFHIR proxy; only the owner may change, delete or stream it.", ["Practitioner"]),
+    ref(EXT_SUB.token, "Subscription agent token", "The agent token (a Basic with code agent-token) this Subscription was created with. Stamped by the proxy; the Subscription stays inside the token's scope and stops when the token is revoked or expires.", ["Basic"]),
+    sd(EXT_SUB.client, "Subscription client", "For a Subscription without an account: a keyed hash of the client's address, so the proxy can cap them per address and only that client may change or stream it. Stamped by the proxy.", [{ type: "element", expression: "Subscription" }], [
+      { id: "Extension", path: "Extension", short: "Subscription client", definition: "A keyed hash of the client address.", min: 0, max: "1" },
+      { id: "Extension.extension", path: "Extension.extension", max: "0" },
+      { id: "Extension.url", path: "Extension.url", fixedUri: EXT_SUB.client },
+      { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "string" }] },
+    ]),
+  );
+}
+
 // Every canonical must resolve on this server, so the id is the last part of the URL.
 for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);
+resources.push(...topicResources);
 
 // Ask the server to generate a snapshot from each differential, then store it with the
 // snapshot, so validators that don't generate snapshots can use it too.

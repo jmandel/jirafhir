@@ -66,6 +66,14 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
     - `gap`
 - **Clients** refetch what they show (skipping their own writes), with a polling fallback when the stream is down.
 
+### As built (stream E1)
+
+- **Topics in R4.** The backport IG 1.1.0 (published) leaves SubscriptionTopic out of scope for R4. Its 1.2.0-ballot build adds an optional form, followed here: a `Basic` with `code` = `http://hl7.org/fhir/fhir-types|SubscriptionTopic` and the R5 elements as cross-version extensions (example `Basic/r4-encounter-complete`; url, version, name, title, date, description and the status modifierExtension use `http://hl7.org/fhir/5.0/StructureDefinition/extension-SubscriptionTopic.*`, while resourceTrigger, canFilterBy and notificationShape use `.../4.3/...`). `scripts/conformance.ts` stores them as `Basic/topic-<code>`; the canonical `…/fhir/SubscriptionTopic/<code>` is answered by the proxy.
+- **HAPI's validator** accepts these Subscriptions only with the backport profile and at least one filter of the form `Type?name=value`, and wants a `channel.endpoint` for rest-hook. So every stored filter carries a resource type (`Task?space=SIG`), an unfiltered Subscription stores `name=*`, and sse Subscriptions use `channel.type` rest-hook + `backport-channel-type` sse (the IG's custom-channel pattern) with the `$stream` URL as endpoint.
+- **Event numbers** are server-wide and only go up, also across restarts (time-based). They are not consecutive per Subscription, so a lost range is always announced with `gap` rather than inferred from a hole. A Last-Event-ID from before a restart always gets `gap`.
+- **Dropped topics:** readiness-changed and connectathon-result-recorded went with the simplified Connectathon pages (readiness checks, results and FMM 2 were removed). The computed-event hook (`live.computed.register`) stays for the next computed value.
+- **Code:** `src/live/topics.ts` (topics, filters, matching), `src/live/notification.ts`, `src/live/server/*` (bus, facts, subscriptions, stream, backstop, computed), `src/live/client.ts` (the browser).
+
 ## 3. Presence (decided, see `docs/live-events-design.md`)
 
 - FHIR message Bundle (`MessageHeader` + `Parameters` payload), sent to `POST /fhir/$process-message`, stamped with the true principal, fanned out, never stored.

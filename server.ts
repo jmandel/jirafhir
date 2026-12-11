@@ -7,7 +7,8 @@ import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 import { agentAuth, type Agent } from "./src/agent/server";
-import { VIA_TYPES, formatScope, setVia } from "./src/agent/model";
+import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
+import { liveEvents } from "./src/live/server";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { SHARED_FORM_ROLES, formRoleOf, type FormRole } from "./src/connectathon/questionnaires";
 import { CAT_EXT_GROUP } from "./src/connectathon/model";
@@ -158,6 +159,11 @@ async function upstream(method: string, path: string, body?: any) {
 //    `test` is 409 naming the path. Conditional or bulk PATCH (a query URL) is refused.
 //  - PUT Type/id with X-JiraFHIR-Restore-From: <versionId> writes that earlier version again as a
 //    new version (the body is ignored), under the same rules; its Provenance says what it restores.
+//  - Subscription: one at a time (POST Subscription, PUT or DELETE Subscription/<id>), never in a
+//    transaction; the owner is stamped (a forged owner is refused) and only the owner may change,
+//    delete or stream one; agent tokens stay inside their scope; at most 25 per account; without an
+//    account only the sse channel, 6 per client address, ending within 15 minutes; rest-hook
+//    endpoints are https and must answer a handshake. Rules in src/live/server/subscriptions.ts.
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write {
   method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any;
@@ -375,6 +381,11 @@ const RULES: Record<string, Rule> = {
     } else r.url = `${NS}/Questionnaire/${w.id ?? crypto.randomUUID()}`;
     r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.owner), { url: EXT_FORM.owner, valueReference: { reference: `Practitioner/${who}` } }];
     r.publisher = await practitionerName(who!);
+  },
+  // Subscriptions are written one at a time through src/live/server (POST Subscription, PUT or
+  // DELETE Subscription/<id>), never inside a transaction; see the rules there.
+  Subscription(w) {
+    throw new Denied(403, `Subscriptions are created, changed and deleted one at a time (POST /fhir/Subscription, PUT or DELETE /fhir/Subscription/<id>), not inside a transaction (${w.method} Subscription${w.id ? `/${w.id}` : ""})`);
   },
   async QuestionnaireResponse(w, who, all, extra) {
     const r = w.resource, cur = w.current;
@@ -605,9 +616,10 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
   }
   // An issue created from a form response bumps a space's counter under If-Match. If someone
   // else took that number first (409), build the transaction again from fresh reads.
-  let r: Response, res: any;
+  let r: Response, res: any, sent: any;
   for (let tries = 0; ; tries++) {
     const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), p);
+    sent = tx;
     r = await fetch(UPSTREAM, {
       method: "POST",
       headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
@@ -625,6 +637,7 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
   // HAPI's own failed JSON Patch test (HAPI-1272), should a patch ever reach it, is a conflict too.
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
+  live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
     return fhirResponse(res, 200, headers);
@@ -654,7 +667,7 @@ async function proxy(req: Request): Promise<Response> {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, x-jirafhir-restore-from, authorization",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, x-jirafhir-restore-from, authorization, last-event-id",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
@@ -670,6 +683,9 @@ async function proxy(req: Request): Promise<Response> {
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
   }
+  // Subscriptions (writes and $status/$events/$binding-token) and SubscriptionTopic reads: src/live/server.
+  const liveResponse = await live.route(req, path, p, clientIp(req));
+  if (liveResponse) return fhirResponse(await liveResponse.text(), liveResponse.status, liveResponse.headers);
   const headers = new Headers();
   for (const h of ["accept", "content-type", "prefer", "cache-control"]) {
     const v = req.headers.get(h);
@@ -771,14 +787,40 @@ async function tokenRoute(req: Request): Promise<Response> {
   return agents.route(req, p.practitioner);
 }
 
+/** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
+const live = liveEvents({
+  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET, read,
+  deny: (status, message, code) => new Denied(status, message, code),
+  tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
+});
+/** The client's address (for anonymous Subscription caps): the socket, or the reverse proxy's X-Forwarded-For. */
+function clientIp(req: Request) {
+  const sock = server.requestIP(req)?.address;
+  const fwd = req.headers.get("x-forwarded-for")?.split(",").pop()?.trim();
+  return sock && /^(127\.|::1$|::ffff:127\.)/.test(sock) && fwd ? fwd : sock;
+}
+/** GET /fhir/$stream: the SSE channel (src/live/server/stream.ts). Streams are not subject to the idle timeout. */
+async function streamRoute(req: Request, srv: Bun.Server<unknown>): Promise<Response> {
+  if (req.method === "OPTIONS") return proxy(req);
+  if (req.method !== "GET") return fhirResponse(outcome("not-supported", "$stream is GET"), 405, new Headers({ "content-type": "application/fhir+json" }));
+  if (/jft_|access_token=/i.test(decodeURIComponent(new URL(req.url).search))) return fhirResponse(outcome("security", "Send agent tokens only in the Authorization header, never in the URL"), 400, new Headers({ "content-type": "application/fhir+json" }));
+  let p: Principal;
+  try { p = await principal(req); } catch (e) {
+    return fhirResponse(outcome(e instanceof Denied ? e.code : "transient", e instanceof Denied ? e.message : "Could not establish who this request acts as"), e instanceof Denied ? e.status : 503, new Headers({ "content-type": "application/fhir+json" }));
+  }
+  srv.timeout(req, 0);
+  return live.stream(req, p, clientIp(req));
+}
+
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
 const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
 
-Bun.serve({
+const server = Bun.serve({
   port: PORT,
   development: process.env.NODE_ENV !== "production",
   routes: {
     "/fhir": proxy,
+    "/fhir/$stream": streamRoute,
     "/fhir/*": proxy,
     "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),
     "/auth/github": (req) => {
@@ -802,3 +844,4 @@ Bun.serve({
   },
 });
 console.log(`JiraFHIR on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
+live.start();

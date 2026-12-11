@@ -15,6 +15,8 @@ export interface AgentTarget {
   /** The object's main request, as curl (the token comes from $JIRAFHIR_TOKEN). */
   curl: (origin: string) => string;
   section: LlmsSection;
+  /** The prompt can include a "subscribe to changes" block (PromptContext.subscribe). */
+  subscribe?: boolean;
 }
 
 const F = (o: string) => `${o}/fhir`;
@@ -28,6 +30,7 @@ export function formTarget(x: FormPromptInput): AgentTarget {
     prompt: (c) => formPrompt(c, x),
     curl: (o) => curlFor("POST", `${F(o)}/QuestionnaireResponse/$validate`, { body: responseSkeleton(q, { request: x.request?.ref }) }),
     section: "forms",
+    subscribe: true,
   };
 }
 
@@ -51,6 +54,7 @@ export function issueTarget(x: IssuePromptInput & { spaceId?: string; extraScope
     prompt: (c) => issuePrompt(c, x),
     curl: (o) => curlFor("POST", `${F(o)}/Communication`, { auth: true, body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${x.task.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] } }),
     section: "issues",
+    subscribe: true,
   };
 }
 
@@ -63,6 +67,7 @@ export function spaceTarget(x: SpacePromptInput): AgentTarget {
     prompt: (c) => spacePrompt(c, x),
     curl: (o) => curlFor("GET", `${F(o)}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_count=200`),
     section: cat ? "connectathon" : "spaces",
+    subscribe: true,
   };
 }
 

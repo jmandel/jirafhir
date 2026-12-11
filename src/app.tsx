@@ -6,6 +6,7 @@ import { Link, match, navigate, useLocation } from "./router";
 import {
   closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
 } from "./store";
+import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus, type LiveStatus } from "./live/client";
 import { Avatar, Icon, Label, Modal, Picker, Popover, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
@@ -58,11 +59,13 @@ function App() {
   // Live updates for the space on screen; on an issue page or an open issue, that issue's space.
   const issueKey = match("/browse/:key", path)?.key ?? query.get("selectedIssue") ?? undefined;
   const liveKey = spaceKey ?? issueKey?.replace(/-\d+$/, "");
-  useEffect(() => {
-    if (!liveKey) return;
-    const t = setInterval(() => { if (document.visibilityState === "visible") pollSpace(liveKey).catch(() => {}); }, 7000);
-    return () => clearInterval(t);
-  }, [liveKey]);
+  // Refetch on a live notification (src/live/client.ts), polling only while the stream is down.
+  const me = useStore((s) => s.me);
+  const liveOn = useStore((s) => s.live);
+  useEffect(() => { setLiveIdentity(me); setLiveEnabled(liveOn); }, [me, liveOn]);
+  const refetchSpace = () => { if (liveKey) pollSpace(liveKey).catch(() => {}); };
+  // The board shows issues and sprints: comments and form changes in the space need no refetch here.
+  useLive({ space: liveKey }, (n) => { if (n.slot === "gap" || n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetchSpace(); }, refetchSpace);
   // Pages with global URLs (a form, a response) tell the shell which space they are in, for the sidebar.
   const pageSpace = useStore((s) => s.pageSpace);
   const sideKey = spaceKey ?? pageSpace;
@@ -131,10 +134,18 @@ function App() {
   );
 }
 
+function liveTitle(on: boolean, s: LiveStatus) {
+  if (!on) return "Live updates paused (click to resume)";
+  if (s === "live") return "Live updates on: streaming changes from the server (click to pause)";
+  if (s === "polling") return "Live updates on: the stream is down, polling every 7 s until it reconnects (click to pause)";
+  return "Live updates on (click to pause)";
+}
+
 function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu }: { onCreate: () => void; onSearch: () => void; inspector: boolean; toggleInspector: () => void; onHelp: () => void; onMenu: () => void }) {
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const live = useStore((s) => s.live);
+  const stream = useLiveStatus();
   return (
     <header className="topbar">
       <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Open navigation" aria-haspopup="dialog"><Icon name="menu" size={20} /></button>
@@ -155,7 +166,7 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu
       <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> <span>Create</span></button>
       <div className="grow" />
       <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search issues</span><kbd>⌘K</kbd></button>
-      <button className={`icon-btn hide-sm ${live ? "live-on" : ""}`} onClick={() => setLive(!live)} title={live ? "Live updates on: polling FHIR _lastUpdated every 7 s" : "Live updates paused"}><Icon name="live" /></button>
+      <button className={`icon-btn hide-sm live-btn ${live ? "live-on" : ""}`} data-stream={live ? stream : "off"} onClick={() => setLive(!live)} title={liveTitle(live, stream)} aria-label={liveTitle(live, stream)}><Icon name="live" /></button>
       <button className={`icon-btn hide-sm ${inspector ? "active" : ""}`} onClick={toggleInspector} title="FHIR traffic inspector (i)"><Icon name="fhir" /></button>
       <button className="icon-btn hide-sm" onClick={onHelp} title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
       {auth.user ? (
@@ -285,6 +296,7 @@ function Sidebar({ spaceKey, path }: { spaceKey?: string; path: string }) {
 /** Phones: the sidebar and the top links in a slide-in drawer (a dialog, so focus stays inside). */
 function NavDrawer({ spaceKey, path, onClose, inspector, toggleInspector }: { spaceKey?: string; path: string; onClose: () => void; inspector: boolean; toggleInspector: () => void }) {
   const live = useStore((s) => s.live);
+  const stream = useLiveStatus();
   return (
     <Modal onClose={onClose} label="Navigation" drawer>
       <div className="drawer-head">
@@ -295,7 +307,7 @@ function NavDrawer({ spaceKey, path, onClose, inspector, toggleInspector }: { sp
       <nav className="drawer-nav" aria-label="Main">
         <NavLinks spaceKey={spaceKey} path={path} both />
         <div className="side-section">Tools</div>
-        <button className="side-item" aria-pressed={live} onClick={() => setLive(!live)}><Icon name="live" /> Live updates: {live ? "on" : "paused"}</button>
+        <button className="side-item" aria-pressed={live} onClick={() => setLive(!live)}><Icon name="live" /> Live updates: {live ? (stream === "live" ? "on (streaming)" : stream === "polling" ? "on (reconnecting, polling meanwhile)" : "on") : "paused"}</button>
         <button className="side-item" aria-pressed={inspector} onClick={() => { toggleInspector(); onClose(); }}><Icon name="fhir" /> {inspector ? "Hide" : "Show"} FHIR traffic inspector</button>
       </nav>
     </Modal>

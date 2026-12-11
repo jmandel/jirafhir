@@ -51,9 +51,27 @@ export async function fhirRequest(method: string, path: string, body?: any, head
   if (json?.resourceType === "Bundle") entry.summary = `Bundle · ${json.total ?? json.entry?.length ?? 0} ${json.total != null ? "total" : "entries"}`;
   else if (json?.resourceType) entry.summary = `${json.resourceType}/${json.id ?? ""}${json.meta?.versionId ? ` v${json.meta.versionId}` : ""}`;
   if (!quiet) emit();
+  if (r.ok && method !== "GET") recordOwnWrites(r.headers.get("location"), json);
   const hs: Record<string, string> = {};
   r.headers.forEach((v, k) => { hs[k] = v; });
   return { ok: r.ok, status: r.status, statusText: r.statusText, ms: entry.ms, bytes: text.length, headers: hs, json };
+}
+
+/**
+ * The versions this tab wrote ("Task/x/_history/3"), so live updates can skip the tab's own
+ * changes (src/live/client.ts). Bounded; the oldest are forgotten first.
+ */
+export const ownWrites = new Set<string>();
+function recordOwnWrites(location: string | null, json: any) {
+  const add = (ref?: string) => {
+    const m = ref && /([A-Z][A-Za-z]+\/[^/]+\/_history\/[^/?]+)/.exec(ref);
+    if (!m) return;
+    ownWrites.add(m[1]);
+    if (ownWrites.size > 500) ownWrites.delete(ownWrites.values().next().value!);
+  };
+  add(location ?? undefined);
+  if (json?.resourceType && json.id && json.meta?.versionId && json.resourceType !== "Bundle") add(`${json.resourceType}/${json.id}/_history/${json.meta.versionId}`);
+  for (const e of json?.resourceType === "Bundle" ? json.entry || [] : []) add(e.response?.location);
 }
 
 /** Search and follow `next` links until the full result set is in hand. */
