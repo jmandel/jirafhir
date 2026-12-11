@@ -25,6 +25,7 @@ function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspector, setInspector] = useState(() => localStorage.getItem("jirafhir.inspector") === "1");
   const [help, setHelp] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const accountPrompt = useStore((s) => s.accountPrompt);
   const openCreate = () => { requireAccount().then((ok) => ok && setCreateOpen(true)); };
 
@@ -33,6 +34,7 @@ function App() {
 
   const proj = match("/p/:key/:view", path) ?? match("/p/:key", path);
   const projectKey = proj?.key;
+  useEffect(() => setNavOpen(false), [path]);
   useEffect(() => { if (projectKey && loaded) loadProject(projectKey); }, [projectKey, loaded]);
   useEffect(() => {
     if (!projectKey) return;
@@ -72,12 +74,13 @@ function App() {
 
   return (
     <div className={`app ${inspector ? "with-inspector" : ""}`}>
-      <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} />
+      <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
         <Sidebar projectKey={projectKey} path={path} />
         <main className="main">{page}</main>
       </div>
       {inspector && <Inspector onClose={() => setInspector(false)} />}
+      {navOpen && <NavDrawer projectKey={projectKey} path={path} onClose={() => setNavOpen(false)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} />}
       {selected && <IssueModal issueKey={selected} />}
       {createOpen && <CreateIssue defaultProject={projectKey} onClose={() => setCreateOpen(false)} />}
       {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate(); }} />}
@@ -88,7 +91,7 @@ function App() {
   );
 }
 
-function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { onCreate: () => void; onSearch: () => void; inspector: boolean; toggleInspector: () => void; onHelp: () => void }) {
+function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu }: { onCreate: () => void; onSearch: () => void; inspector: boolean; toggleInspector: () => void; onHelp: () => void; onMenu: () => void }) {
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const live = useStore((s) => s.live);
@@ -97,6 +100,7 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
   const signIn = `/auth/github?return=${encodeURIComponent(location.pathname + location.search)}`;
   return (
     <header className="topbar">
+      <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Open navigation" aria-haspopup="dialog"><Icon name="menu" size={20} /></button>
       <Link to="/" className="brand" title="Home">
         <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
           <defs><linearGradient id="lg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stopColor="#2684FF" /><stop offset="1" stopColor="#0052CC" /></linearGradient></defs>
@@ -134,16 +138,25 @@ export const GithubMark = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" /></svg>
 );
 
-function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
+/** Project views when inside a project, otherwise the global pages, then every project. */
+function NavLinks({ projectKey, path, both = false }: { projectKey?: string; path: string; both?: boolean }) {
   const projects = useStore((s) => s.projects);
   const p = projects.find((x) => x.key === projectKey);
-  const [collapsed, setCollapsed] = useState(false);
-  if (collapsed) return <aside className="sidebar collapsed"><button className="icon-btn" onClick={() => setCollapsed(false)} title="Expand sidebar"><Icon name="right" /></button></aside>;
-  const item = (to: string, icon: string, label: string) => (
-    <Link to={to} className={`side-item ${path === to || (to.endsWith("/board") && path === `/p/${projectKey}`) ? "active" : ""}`}><Icon name={icon} /> {label}</Link>
+  const item = (to: string, icon: string, label: string) => {
+    const on = path === to || (to.endsWith("/board") && path === `/p/${projectKey}`);
+    return <Link to={to} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}><Icon name={icon} /> {label}</Link>;
+  };
+  const global = (
+    <>
+      <div className="side-section">Navigate</div>
+      {item("/", "home", "Your work")}
+      {item("/issues", "filter", "Filters & search")}
+      {item("/fhir-console", "fhir", "FHIR console")}
+      {item("/about", "list", "How it works")}
+    </>
   );
   return (
-    <aside className="sidebar">
+    <>
       {p ? (
         <>
           <div className="side-project">
@@ -156,25 +169,48 @@ function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
           {item(`/p/${p.key}/issues`, "list", "Issues")}
           {item(`/p/${p.key}/reports`, "chart", "Reports")}
           {p.source && <a className="side-item" href={p.source} target="_blank" rel="noreferrer"><Icon name="external" /> Source tracker</a>}
+          {both && global}
         </>
-      ) : (
-        <>
-          <div className="side-section">Navigate</div>
-          {item("/", "home", "Your work")}
-          {item("/issues", "filter", "Filters & search")}
-          {item("/fhir-console", "fhir", "FHIR console")}
-          {item("/about", "list", "How it works")}
-        </>
-      )}
+      ) : global}
       <div className="side-section">Projects</div>
       {projects.map((x) => (
         <Link key={x.id} to={`/p/${x.key}/board`} className={`side-item ${x.key === projectKey ? "current" : ""}`}>
           <span className="proj-avatar sm" style={{ background: x.color }}>{x.key.slice(0, 2)}</span> {x.name}
         </Link>
       ))}
+    </>
+  );
+}
+
+function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
+  const [collapsed, setCollapsed] = useState(false);
+  if (collapsed) return <aside className="sidebar collapsed"><button className="icon-btn" onClick={() => setCollapsed(false)} title="Expand sidebar"><Icon name="right" /></button></aside>;
+  return (
+    <aside className="sidebar">
+      <NavLinks projectKey={projectKey} path={path} />
       <div className="grow" />
       <button className="side-item collapse-btn" onClick={() => setCollapsed(true)}><Icon name="menu" /> Collapse</button>
     </aside>
+  );
+}
+
+/** Phones: the sidebar and the top links in a slide-in drawer (a dialog, so focus stays inside). */
+function NavDrawer({ projectKey, path, onClose, inspector, toggleInspector }: { projectKey?: string; path: string; onClose: () => void; inspector: boolean; toggleInspector: () => void }) {
+  const live = useStore((s) => s.live);
+  return (
+    <Modal onClose={onClose} label="Navigation" drawer>
+      <div className="drawer-head">
+        <span className="brand-text">Jira<b>FHIR</b></span>
+        <div className="grow" />
+        <button className="icon-btn" onClick={onClose} aria-label="Close navigation"><Icon name="close" /></button>
+      </div>
+      <nav className="drawer-nav" aria-label="Main">
+        <NavLinks projectKey={projectKey} path={path} both />
+        <div className="side-section">Tools</div>
+        <button className="side-item" aria-pressed={live} onClick={() => setLive(!live)}><Icon name="live" /> Live updates: {live ? "on" : "paused"}</button>
+        <button className="side-item" aria-pressed={inspector} onClick={() => { toggleInspector(); onClose(); }}><Icon name="fhir" /> {inspector ? "Hide" : "Show"} FHIR traffic inspector</button>
+      </nav>
+    </Modal>
   );
 }
 
@@ -438,11 +474,20 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
 }
 
 function Shortcuts({ onClose }: { onClose: () => void }) {
-  const rows = [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a project)"], ["l", "Backlog (in a project)"], ["i", "Toggle FHIR inspector"], ["f", "Issue: switch between Issue and FHIR view"], ["?", "This help"], ["Esc", "Close dialogs"], ["⌘↵", "Submit forms / save description"]];
+  const groups: [string, [string, string][]][] = [
+    ["Global", [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a project)"], ["l", "Backlog (in a project)"], ["i", "Toggle FHIR inspector"], ["?", "This help"], ["Esc", "Close the topmost dialog or menu"], ["⌘↵", "Submit forms / save description"]]],
+    ["Board, backlog and search results", [["j  /  k", "Next / previous issue (also ↓ ↑)"], ["n  /  p", "Next / previous column on the board (also → ←)"], ["↵", "Open the focused issue"], ["a", "Assign the focused issue to me"], [".", "Actions menu: move, rank, assign, sprint"], ["⇧ ↑ ↓", "Move the focused issue up or down"], ["⇧ ← →", "Board: move the focused card to the previous / next column"], ["x", "Select for bulk change (backlog, search)"], ["⇧-click  ⌘-click", "Select a range / toggle one"]]],
+    ["Issue", [["f", "Switch between Issue and FHIR view"]]],
+  ];
   return (
-    <Modal onClose={onClose} label="Keyboard shortcuts" width={420}>
+    <Modal onClose={onClose} label="Keyboard shortcuts" width={560}>
       <div className="modal-head"><h2>Keyboard shortcuts</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
-      <div className="modal-body"><table className="kbd-table"><tbody>{rows.map(([k, v]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{v}</td></tr>)}</tbody></table></div>
+      <div className="modal-body">{groups.map(([g, rows]) => (
+        <React.Fragment key={g}>
+          <h3 className="kbd-group">{g}</h3>
+          <table className="kbd-table"><tbody>{rows.map(([k, v]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{v}</td></tr>)}</tbody></table>
+        </React.Fragment>
+      ))}</div>
     </Modal>
   );
 }

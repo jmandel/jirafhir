@@ -1,9 +1,10 @@
 import React, { useMemo, useRef, useState } from "react";
 import { BOARD_COLUMNS, COLUMNS, type ColumnId, type Issue } from "../model";
 import { setQuery } from "../router";
-import { canWrite, completeSprint, createIssue, moveIssue, useStore } from "../store";
+import { canWrite, completeSprint, createIssue, moveIssue, saveIssue, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { ProjectHeader, epicColor, useProjectData } from "./common";
+import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
 
 type GroupBy = "none" | "assignee" | "epic";
 
@@ -22,6 +23,7 @@ export function Board({ projectKey }: { projectKey: string }) {
   // Set synchronously in dragstart; React state lags a frame and early dragover events would be rejected.
   const dragId = useRef<string | null>(null);
   const [completing, setCompleting] = useState(false);
+  useListEntryKeys(".board .card");
 
   const active = data?.sprints.find((s) => s.state === "active");
   const all = data ? [...data.issues.values()] : [];
@@ -66,6 +68,56 @@ export function Board({ projectKey }: { projectKey: string }) {
     if (groupBy === "epic" && (issue.parent ?? "none") !== lane) patch.parent = lane === "none" ? undefined : lane;
     if (Object.keys(patch).length) moveIssue({ ...issue, ...patch }, col, list[index - 1], list[index]);
     else moveIssue(issue, col, list[index - 1], list[index]);
+  };
+
+  // Keyboard and menu alternatives to drag and drop.
+  const colIssues = (c: ColumnId, except?: string) => inScope.filter((x) => x.column === c && x.id !== except).sort((a, b) => a.rank - b.rank);
+  const act = (id: string, fn: () => unknown) => withAccount(() => { fn(); focusIssueSoon(id); });
+  const toColumn = (i: Issue, c: ColumnId) => act(i.id, () => moveIssue(i, c, colIssues(c, i.id).at(-1), undefined));
+  const actionsFor = (i: Issue): MenuAction[] => {
+    const same = colIssues(i.column, i.id);
+    const out: MenuAction[] = BOARD_COLUMNS.filter((c) => c !== i.column).map((c) => ({ group: "Move to column", label: COLUMNS.find((x) => x.id === c)!.name, run: () => toColumn(i, c) }));
+    out.push(
+      { group: "Position", label: "Top of column", disabled: !same.length || same[0].rank > i.rank, run: () => act(i.id, () => moveIssue(i, i.column, undefined, same[0])) },
+      { group: "Position", label: "Bottom of column", disabled: !same.length || same[same.length - 1].rank < i.rank, run: () => act(i.id, () => moveIssue(i, i.column, same[same.length - 1], undefined)) },
+    );
+    if (me && i.assignee !== me) out.push({ group: "Assignee", label: "Assign to me", hint: "a", run: () => act(i.id, () => saveIssue(i, { assignee: me })) });
+    if (i.assignee) out.push({ group: "Assignee", label: "Unassign", run: () => act(i.id, () => saveIssue(i, { assignee: undefined })) });
+    const toBacklog: Partial<Issue> = active ? { sprint: undefined, ...(i.column === "todo" ? { column: "backlog" as ColumnId } : {}) } : { column: "backlog" };
+    out.push({ group: "Sprint", label: "Move to backlog", run: () => withAccount(() => saveIssue(i, toBacklog)) });
+    for (const s of data.sprints.filter((s) => s.state === "future")) out.push({ group: "Sprint", label: `Move to ${s.name}`, run: () => withAccount(() => saveIssue(i, { sprint: s.id })) });
+    out.push({ group: "Issue", label: "Open", hint: "↵", run: () => setQuery("selectedIssue", i.key, false) });
+    return out;
+  };
+  const onCardKey = (e: React.KeyboardEvent<HTMLElement>, i: Issue, laneIssues: Issue[]) => {
+    if (commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false)) || e.metaKey || e.ctrlKey || e.altKey) return;
+    const el = e.currentTarget;
+    const colSel = (c: ColumnId) => `.board .col[data-col="${c}"] .card`;
+    const ci = BOARD_COLUMNS.indexOf(i.column);
+    const horiz = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    if (e.shiftKey && e.key.startsWith("Arrow")) {
+      // Shift+arrows move the card: across columns, or up and down within its column.
+      e.preventDefault();
+      if (horiz) { const to = BOARD_COLUMNS[ci + (e.key === "ArrowRight" ? 1 : -1)]; if (to) toColumn(i, to); return; }
+      const list = laneIssues.filter((x) => x.column === i.column).sort((a, b) => a.rank - b.rank);
+      const ix = list.findIndex((x) => x.id === i.id);
+      if (e.key === "ArrowUp" && ix > 0) act(i.id, () => moveIssue(i, i.column, list[ix - 2], list[ix - 1]));
+      if (e.key === "ArrowDown" && ix < list.length - 1) act(i.id, () => moveIssue(i, i.column, list[ix + 1], list[ix + 2]));
+      return;
+    }
+    if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveFocus(el, colSel(i.column), 1); }
+    else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); moveFocus(el, colSel(i.column), -1); }
+    else if (e.key === "n" || e.key === "p" || horiz) {
+      e.preventDefault();
+      const dir = e.key === "n" || e.key === "ArrowRight" ? 1 : -1;
+      const y = el.getBoundingClientRect().top;
+      for (let k = ci + dir; k >= 0 && k < BOARD_COLUMNS.length; k += dir) {
+        const cards = [...document.querySelectorAll<HTMLElement>(colSel(BOARD_COLUMNS[k]))];
+        if (!cards.length) continue;
+        cards.sort((a, b) => Math.abs(a.getBoundingClientRect().top - y) - Math.abs(b.getBoundingClientRect().top - y))[0].focus();
+        break;
+      }
+    }
   };
 
   return (
@@ -120,7 +172,7 @@ export function Board({ projectKey }: { projectKey: string }) {
                 const items = lane.issues.filter((i) => i.column === c).sort((a, b) => a.rank - b.rank);
                 const over = drag?.over?.col === c && drag.over.lane === lane.id;
                 return (
-                  <div key={c} className={`col ${over ? "drop-over" : ""}`}
+                  <div key={c} data-col={c} className={`col ${over ? "drop-over" : ""}`}
                     onDragOver={(e) => {
                       const id = drag?.id ?? dragId.current;
                       if (!id) return;
@@ -138,7 +190,8 @@ export function Board({ projectKey }: { projectKey: string }) {
                         const isDragged = i.id === drag?.id;
                         if (!isDragged) { if (over && drag!.over!.index === k) out.push(<div key="slot" className="drop-slot" />); k++; }
                         out.push(<Card key={i.id} issue={i} epic={i.parent ? epics.get(i.parent) : undefined} draggable={writable} dragging={isDragged}
-                          onDragStart={() => { dragId.current = i.id; setDrag({ id: i.id }); }} onDragEnd={() => { dragId.current = null; setDrag(null); }} />);
+                          onDragStart={() => { dragId.current = i.id; setDrag({ id: i.id }); }} onDragEnd={() => { dragId.current = null; setDrag(null); }}
+                          onKeyDown={(e) => onCardKey(e, i, lane.issues)} actions={writable ? () => actionsFor(i) : undefined} />);
                       }
                       if (over && drag!.over!.index >= k) out.push(<div key="slot" className="drop-slot" />);
                       return out;
@@ -162,13 +215,18 @@ export function Board({ projectKey }: { projectKey: string }) {
   );
 }
 
-export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragEnd }: { issue: Issue; epic?: Issue; draggable: boolean; dragging: boolean; onDragStart: () => void; onDragEnd: () => void }) {
+export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragEnd, onKeyDown, actions }: {
+  issue: Issue; epic?: Issue; draggable: boolean; dragging: boolean; onDragStart: () => void; onDragEnd: () => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void; actions?: () => MenuAction[];
+}) {
   return (
-    <div className={`card ${dragging ? "dragging" : ""} ${i.column === "done" ? "is-done" : ""}`} draggable={draggable} tabIndex={0}
+    <div className="card-wrap">
+    <div className={`card ${dragging ? "dragging" : ""} ${i.column === "done" ? "is-done" : ""}`} draggable={draggable} tabIndex={0} role="button"
+      aria-label={`${i.key}: ${i.summary}`} data-issue-id={i.id}
       onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", i.key); onDragStart(); }}
       onDragEnd={onDragEnd}
       onClick={() => setQuery("selectedIssue", i.key, false)}
-      onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", i.key, false)}>
+      onKeyDown={onKeyDown}>
       <div className="card-summary">{i.summary}</div>
       {(epic || i.labels.length > 0) && (
         <div className="card-tags">
@@ -185,6 +243,8 @@ export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragE
         <PriorityIcon p={i.priority} />
         <Avatar id={i.assignee} size={24} />
       </div>
+    </div>
+    {actions && <ActionMenu label={`Actions for ${i.key}`} actions={actions} />}
     </div>
   );
 }

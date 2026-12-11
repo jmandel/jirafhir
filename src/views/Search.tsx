@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { compileJql, JQL_EXAMPLES, type Compiled } from "../jql";
 import { JqlEditor } from "./JqlEditor";
+import { BulkBar, SelectBox, commonIssueKeys, moveFocus, useListEntryKeys, useSelection } from "./IssueActions";
 import { ProjectTabs } from "./common";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
@@ -40,6 +41,11 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
   const projects = useStore((s) => s.projects);
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
+  const selection = useSelection(results?.map((i) => i.id) ?? []);
+  // Show the newest copy of each result: edits made here (bulk, "a") land in the store.
+  const data = useStore((s) => s.data);
+  const latest = (i: Issue) => { const l = data[i.project]?.issues.get(i.id); return l && Number(l.versionId) >= Number(i.versionId) ? l : i; };
+  useListEntryKeys(".results-table tbody tr");
 
   useEffect(() => { setDraft(jql); }, [jql]);
   // Sprints and epic keys resolve against loaded projects.
@@ -145,11 +151,19 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
           </div>
           {results && results.length > 0 && (
-            <div className="table-scroll"><table className="issue-table results-table">
-              <thead><tr><th>T</th><th>Key</th><th>Summary</th><th>Assignee</th><th>Reporter</th><th>P</th><th>Status</th><th>Labels</th><th>Created</th><th>Updated</th></tr></thead>
+            <div className="table-scroll"><table className={`issue-table results-table ${writable ? "with-sel" : ""}`}>
+              <thead><tr>{writable && <th className="sel-cell"><SelectBox checked={results.every((i) => selection.sel.has(i.id))} label={`Select all ${results.length} shown`} onToggle={() => (results.every((i) => selection.sel.has(i.id)) ? selection.clear() : selection.set(results.map((i) => i.id)))} /></th>}<th>T</th><th>Key</th><th>Summary</th><th>Assignee</th><th>Reporter</th><th>P</th><th>Status</th><th>Labels</th><th>Created</th><th>Updated</th></tr></thead>
               <tbody>
-                {results.map((i) => (
-                  <tr key={i.id} onClick={() => setQuery("selectedIssue", i.key, false)} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", i.key, false)}>
+                {results.map(latest).map((i) => (
+                  <tr key={i.id} tabIndex={0} data-issue-id={i.id} className={selection.sel.has(i.id) ? "selected" : ""}
+                    onClick={(e) => { if (writable && (e.shiftKey || e.metaKey || e.ctrlKey)) { e.preventDefault(); selection.toggle(i.id, e.shiftKey); } else setQuery("selectedIssue", i.key, false); }}
+                    onKeyDown={(e) => {
+                      if (commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false)) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+                      if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveFocus(e.currentTarget, ".results-table tbody tr", 1); }
+                      else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); moveFocus(e.currentTarget, ".results-table tbody tr", -1); }
+                      else if (e.key === "x" && writable) { e.preventDefault(); selection.toggle(i.id); }
+                    }}>
+                    {writable && <td className="sel-cell"><SelectBox checked={selection.sel.has(i.id)} label={`Select ${i.key}`} onToggle={(range) => selection.toggle(i.id, range)} /></td>}
                     <td><TypeIcon type={i.type} /></td>
                     <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td>
                     <td className="summary-cell">{i.summary}</td>
@@ -166,6 +180,8 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
             </table></div>
           )}
           {results && !results.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3><p className="muted">Try one of the example searches.</p></div>}
+          {writable && results && <BulkBar issues={results.map(latest).filter((i) => selection.sel.has(i.id))} onClear={selection.clear}
+            onSaved={(saved) => { const by = new Map(saved.map((x) => [x.id, x])); setResults((r) => r && r.map((x) => by.get(x.id) ?? x)); }} />}
           {next && <div className="center pad"><button className="btn" onClick={more}>Load more (follows the Bundle's next link)</button></div>}
         </div>
       </div>

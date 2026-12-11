@@ -1,10 +1,11 @@
 import React, { useRef, useState } from "react";
-import { type Issue, type Sprint } from "../model";
+import { COLUMNS, type ColumnId, type Issue, type Sprint } from "../model";
 import { setQuery } from "../router";
 import { canWrite, createIssue, rankBetween, saveIssue, saveSprint, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate } from "../ui";
 import { CompleteSprint } from "./Board";
 import { ProjectHeader, epicColor, useProjectData } from "./common";
+import { ActionMenu, BulkBar, SelectBox, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, useSelection, withAccount, type MenuAction } from "./IssueActions";
 
 export function Backlog({ projectKey }: { projectKey: string }) {
   const { project, data } = useProjectData(projectKey);
@@ -18,20 +19,24 @@ export function Backlog({ projectKey }: { projectKey: string }) {
   const [editing, setEditing] = useState<Sprint | "new" | null>(null);
   const [completing, setCompleting] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  const me = useStore((s) => s.me);
+  useListEntryKeys(".backlog-sections .bl-row");
 
-  const all = [...data.issues.values()];
+  const all = data ? [...data.issues.values()] : [];
   const epics = all.filter((i) => i.type === "epic").sort((a, b) => a.rank - b.rank);
   const epicMap = new Map(epics.map((e) => [e.id, e]));
   const match = (i: Issue) => i.type !== "epic" &&
     (!text || i.summary.toLowerCase().includes(text.toLowerCase()) || i.key.toLowerCase().includes(text.toLowerCase())) &&
     (!epicFilter || (epicFilter === "none" ? !i.parent : i.parent === epicFilter));
-  const sprints = data.sprints.filter((s) => s.state !== "closed");
+  const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
   const hasActive = sprints.some((s) => s.state === "active");
   const sections: { id: string; sprint?: Sprint; issues: Issue[] }[] = [
     ...sprints.map((s) => ({ id: s.id, sprint: s, issues: all.filter((i) => i.sprint === s.id && match(i)) })),
     { id: "backlog", issues: all.filter((i) => !i.sprint && i.column !== "done" && match(i)) },
   ].map((s) => ({ ...s, issues: s.issues.sort((a, b) => a.rank - b.rank) }));
+  const order = sections.flatMap((s) => (collapsed[s.id] ? [] : s.issues.map((i) => i.id)));
+  const selection = useSelection(order);
+  if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
 
   const drop = (sectionId: string, list: Issue[]) => {
     const id = drag?.id ?? dragId.current;
@@ -49,6 +54,45 @@ export function Backlog({ projectKey }: { projectKey: string }) {
     if (issue.sprint === sprint && issue.rank === patch.rank) return;
     saveIssue(issue, patch);
   };
+
+  // Keyboard and menu alternatives to drag and drop. Ranks come from the unfiltered section.
+  const sectionAll = (id: string) => all.filter((i) => i.type !== "epic" && (id === "backlog" ? !i.sprint && i.column !== "done" : i.sprint === id)).sort((a, b) => a.rank - b.rank);
+  const sectionName = (id: string) => (id === "backlog" ? "Backlog" : sprints.find((s) => s.id === id)?.name ?? "sprint");
+  const act = (id: string, fn: () => unknown) => withAccount(() => { fn(); focusIssueSoon(id); });
+  const place = (i: Issue, sectionId: string, where: "top" | "bottom") => {
+    const rest = sectionAll(sectionId).filter((x) => x.id !== i.id);
+    const sprint = sectionId === "backlog" ? undefined : sectionId;
+    const patch: Partial<Issue> = { sprint, rank: where === "top" ? rankBetween(undefined, rest[0]) : rankBetween(rest[rest.length - 1], undefined) };
+    if (!sprint && i.column === "todo") patch.column = "backlog";
+    if (sprint && i.column === "backlog") patch.column = "todo";
+    act(i.id, () => saveIssue(i, patch));
+  };
+  const actionsFor = (i: Issue, secId: string): MenuAction[] => {
+    const rest = sectionAll(secId).filter((x) => x.id !== i.id);
+    return [
+      ...sections.filter((s) => s.id !== secId).map((s) => ({ group: "Move to", label: sectionName(s.id), run: () => place(i, s.id, "bottom") })),
+      { group: "Position", label: `Top of ${sectionName(secId)}`, disabled: !rest.length || rest[0].rank > i.rank, run: () => place(i, secId, "top") },
+      { group: "Position", label: `Bottom of ${sectionName(secId)}`, disabled: !rest.length || rest[rest.length - 1].rank < i.rank, run: () => place(i, secId, "bottom") },
+      ...COLUMNS.filter((c) => c.id !== i.column).map((c) => ({ group: "Status", label: c.name, run: () => act(i.id, () => saveIssue(i, { column: c.id as ColumnId })) })),
+      ...(me && i.assignee !== me ? [{ group: "Assignee", label: "Assign to me", hint: "a", run: () => act(i.id, () => saveIssue(i, { assignee: me })) }] : []),
+      ...(i.assignee ? [{ group: "Assignee", label: "Unassign", run: () => act(i.id, () => saveIssue(i, { assignee: undefined })) }] : []),
+      { group: "Issue", label: selection.sel.has(i.id) ? "Deselect" : "Select for bulk change", hint: "x", run: () => selection.toggle(i.id) },
+      { group: "Issue", label: "Open", hint: "↵", run: () => setQuery("selectedIssue", i.key, false) },
+    ];
+  };
+  const onRowKey = (e: React.KeyboardEvent<HTMLElement>, i: Issue, list: Issue[]) => {
+    if (commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false)) || e.metaKey || e.ctrlKey || e.altKey) return;
+    const rows = ".backlog-sections .bl-row";
+    if (e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const ix = list.findIndex((x) => x.id === i.id);
+      if (e.key === "ArrowUp" && ix > 0) act(i.id, () => saveIssue(i, { rank: rankBetween(list[ix - 2], list[ix - 1]) }));
+      if (e.key === "ArrowDown" && ix < list.length - 1) act(i.id, () => saveIssue(i, { rank: rankBetween(list[ix + 1], list[ix + 2]) }));
+    } else if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveFocus(e.currentTarget, rows, 1); }
+    else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); moveFocus(e.currentTarget, rows, -1); }
+    else if (e.key === "x" && writable) { e.preventDefault(); selection.toggle(i.id); }
+  };
+  const selected = all.filter((i) => selection.sel.has(i.id));
 
   return (
     <div className="page backlog-page">
@@ -100,6 +144,10 @@ export function Backlog({ projectKey }: { projectKey: string }) {
                 }}
                 onDrop={(e) => { e.preventDefault(); drop(sec.id, sec.issues); }}>
                 <div className="bl-head">
+                  {writable && sec.issues.length > 0 && !isCollapsed && (
+                    <SelectBox checked={sec.issues.every((i) => selection.sel.has(i.id))} label={`Select all ${sec.issues.length} in ${sectionName(sec.id)}`}
+                      onToggle={() => { const ids = sec.issues.map((i) => i.id); const allOn = ids.every((id) => selection.sel.has(id)); selection.set(allOn ? [...selection.sel].filter((id) => !ids.includes(id)) : [...new Set([...selection.sel, ...ids])]); }} />
+                  )}
                   <button className="icon-btn" onClick={() => setCollapsed({ ...collapsed, [sec.id]: !isCollapsed })} aria-label={isCollapsed ? "Expand" : "Collapse"}><span className={`chev ${isCollapsed ? "" : "open"}`}><Icon name="right" size={14} /></span></button>
                   <b>{sec.sprint ? sec.sprint.name : "Backlog"}</b>
                   {sec.sprint?.state === "active" && <span className="lozenge lozenge-indeterminate">Active</span>}
@@ -123,7 +171,9 @@ export function Backlog({ projectKey }: { projectKey: string }) {
                       for (const i of sec.issues) {
                         const isDragged = i.id === drag?.id;
                         if (!isDragged) { if (over && drag!.over!.index === k) out.push(<div key="slot" className="drop-slot thin" />); k++; }
-                        out.push(<Row key={i.id} issue={i} epic={i.parent ? epicMap.get(i.parent) : undefined} dragging={isDragged} draggable={writable} onDragStart={() => { dragId.current = i.id; setDrag({ id: i.id }); }} onDragEnd={() => { dragId.current = null; setDrag(null); }} />);
+                        out.push(<Row key={i.id} issue={i} epic={i.parent ? epicMap.get(i.parent) : undefined} dragging={isDragged} draggable={writable} onDragStart={() => { dragId.current = i.id; setDrag({ id: i.id }); }} onDragEnd={() => { dragId.current = null; setDrag(null); }}
+                          selected={writable ? selection.sel.has(i.id) : undefined} onSelect={(range) => selection.toggle(i.id, range)}
+                          onKeyDown={(e) => onRowKey(e, i, sec.issues)} actions={writable ? () => actionsFor(i, sec.id) : undefined} />);
                       }
                       if (over && drag!.over!.index >= k) out.push(<div key="slot" className="drop-slot thin" />);
                       return out;
@@ -137,19 +187,29 @@ export function Backlog({ projectKey }: { projectKey: string }) {
           })}
         </div>
       </div>
+      {writable && <BulkBar issues={selected} onClear={selection.clear} />}
       {editing && <SprintEditor projectId={project.id} sprint={editing === "new" ? undefined : editing} count={data.sprints.length} onClose={() => setEditing(null)} />}
       {completing && <CompleteSprint projectKey={projectKey} sprintId={completing} onClose={() => setCompleting(null)} />}
     </div>
   );
 }
 
-function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd }: { issue: Issue; epic?: Issue; dragging: boolean; draggable: boolean; onDragStart: () => void; onDragEnd: () => void }) {
+function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd, selected, onSelect, onKeyDown, actions }: {
+  issue: Issue; epic?: Issue; dragging: boolean; draggable: boolean; onDragStart: () => void; onDragEnd: () => void;
+  selected?: boolean; onSelect: (range: boolean) => void; onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void; actions?: () => MenuAction[];
+}) {
   return (
-    <div className={`bl-row ${dragging ? "dragging" : ""}`} draggable={draggable} tabIndex={0}
+    <div className={`bl-item ${selected ? "selected" : ""}`}>
+    {selected !== undefined && <SelectBox checked={selected} label={`Select ${i.key}`} onToggle={onSelect} />}
+    <div className={`bl-row ${dragging ? "dragging" : ""}`} draggable={draggable} tabIndex={0} role="button" aria-label={`${i.key}: ${i.summary}`} data-issue-id={i.id}
       onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", i.key); onDragStart(); }}
       onDragEnd={onDragEnd}
-      onClick={() => setQuery("selectedIssue", i.key, false)}
-      onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", i.key, false)}>
+      onClick={(e) => {
+        // Shift-click extends a selection, Ctrl/Cmd-click toggles one; a plain click opens the issue.
+        if (selected !== undefined && (e.shiftKey || e.metaKey || e.ctrlKey)) { e.preventDefault(); onSelect(e.shiftKey); return; }
+        setQuery("selectedIssue", i.key, false);
+      }}
+      onKeyDown={onKeyDown}>
       <TypeIcon type={i.type} />
       <span className={`bl-key ${i.column === "done" ? "struck" : ""}`}>{i.key}</span>
       <span className="bl-summary ellipsis">{i.summary}</span>
@@ -161,6 +221,8 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd }: { 
       <span className="points-cell">{i.points != null ? <span className="points">{i.points}</span> : null}</span>
       <PriorityIcon p={i.priority} />
       <Avatar id={i.assignee} size={24} />
+    </div>
+    {actions && <ActionMenu label={`Actions for ${i.key}`} actions={actions} />}
     </div>
   );
 }
