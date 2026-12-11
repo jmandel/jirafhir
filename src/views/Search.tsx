@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
-import { compileJql, JQL_EXAMPLES, type Compiled } from "../jql";
+import { compileJql, JQL_EXAMPLES, runCompiled, type Compiled } from "../jql";
 import { JqlEditor } from "./JqlEditor";
 import { ProjectTabs } from "./common";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
@@ -36,8 +36,10 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
   const [total, setTotal] = useState<number | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [ran, setRan] = useState<{ ms: number; merged?: number; fellBack?: boolean } | null>(null);
   const [saved, setSaved] = useState<SavedFilter[]>([]);
   const projects = useStore((s) => s.projects);
+  const loadedProjects = useStore((s) => Object.values(s.data).filter((d) => d.loaded).length);
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
 
@@ -49,26 +51,38 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
   // Compile live as the user types so they can see the FHIR query.
   const preview = useMemo(() => {
     try { return { c: compileJql(draft, jqlContext()), e: null }; } catch (e: any) { return { c: null, e: e.message as string }; }
-  }, [draft, projects]);
+  }, [draft, projects, loadedProjects]);
 
   useEffect(() => {
     let cancelled = false;
-    let c: Compiled;
-    try { c = compileJql(jql, jqlContext()); } catch (e: any) { setError(e.message); setResults(null); return; }
-    setError(null);
-    setCompiled(c);
     setLoading(true);
     (async () => {
-      const b = await fhir("GET", `${c.query}&_count=50&_total=accurate`);
+      let c: Compiled;
+      try { c = compileJql(jql, jqlContext()); } catch (e) {
+        // Sprint names resolve against project data, which a shared link can beat to the page.
+        if (!getState().projectsLoaded) return;
+        await Promise.all(getState().projects.map((p) => loadProject(p.key)));
+        if (cancelled) return;
+        c = compileJql(jql, jqlContext());
+      }
+      setError(null);
+      setCompiled(c);
+      const t0 = performance.now();
+      const r = await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p) });
       if (cancelled) return;
+      const b = r.bundle;
       setResults((b.entry || []).map((e: any) => taskToIssue(e.resource)));
       setTotal(b.total ?? null);
       setNext(b.link?.find((l: any) => l.relation === "next")?.url ?? null);
-    })().catch((e) => { if (!cancelled) { setError(e.message); setResults([]); } }).finally(() => !cancelled && setLoading(false));
+      setRan({ ms: Math.round(performance.now() - t0), merged: r.merged, fellBack: r.fellBack });
+    })().catch((e) => { if (!cancelled) { setError(e.message); setResults(null); } }).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [jql, projects.length]);
 
   const run = (q: string) => setQuery("jql", q.trim(), false);
+  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("jirafhir.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
+  const shown = COLS.filter((c) => cols.includes(c.id));
+  const order = currentOrder(jql);
   const more = async () => {
     if (!next) return;
     const b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""));
@@ -129,36 +143,35 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
                 <button className="btn btn-primary" disabled={Boolean(preview.e)}>Search</button>
               </div>
               <div className="jql-hint">
-                {preview.e ? <span className="err">⚠ {preview.e}</span> : <span className="muted">Type for suggestions (Ctrl+Space to show them) · Tab inserts · Enter searches · OR and parentheses compile to FHIR <code>_filter</code></span>}
+                {preview.e ? <span className="err">⚠ {preview.e}</span> : <span className="muted">Type for suggestions (Ctrl+Space to show them) · Tab inserts · Enter searches · OR runs as parallel FHIR searches</span>}
               </div>
             </form>
           )}
-          {preview.c && (
-            <div className="compiled">
-              <div className="compiled-h"><Icon name="fhir" size={14} /> {preview.c.usesFilter ? "Compiles to FHIR search with _filter (OR / parentheses run server-side)" : "Compiles to FHIR search"}</div>
-              <a className="compiled-q mono" href={`/fhir/${preview.c.query}`} target="_blank" rel="noreferrer">GET /fhir/{decodeURIComponent(preview.c.query)}</a>
-            </div>
-          )}
+          {preview.c && <CompiledQuery c={preview.c} />}
           {error && <div className="banner-error">{error}</div>}
           <div className="results-head">
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
+            {!loading && results && ran && <span className="muted small" title={ran.fellBack ? "Too many matches to merge by id, so the single _filter search ran instead" : undefined}>
+              {" "}· {(ran.ms / 1000).toFixed(2)} s{compiled?.branches ? (ran.fellBack ? ` · ran as one _filter search` : ` · ${compiled.branches.length} searches merged in the browser`) : ""}
+            </span>}
+            <div className="grow" />
+            {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} jql={jql} />}
+            {results && results.length > 0 && <ColumnChooser cols={cols} setCols={setCols} />}
           </div>
           {results && results.length > 0 && (
             <div className="table-scroll"><table className="issue-table results-table">
-              <thead><tr><th>T</th><th>Key</th><th>Summary</th><th>Assignee</th><th>Reporter</th><th>P</th><th>Status</th><th>Labels</th><th>Created</th><th>Updated</th></tr></thead>
+              <thead><tr>{shown.map((col) => {
+                const dir = col.sort && order?.field === col.sort ? order.dir : null;
+                return col.sort
+                  ? <th key={col.id} className="sortable" aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}>
+                      <button className="th-sort" title={`Sort by ${col.sort} (rewrites ORDER BY)`} onClick={() => run(withOrder(jql, col.sort!, dir))}>{col.label}{dir && <span className="sort-arrow">{dir === "asc" ? "▲" : "▼"}</span>}</button>
+                    </th>
+                  : <th key={col.id}>{col.label}</th>;
+              })}</tr></thead>
               <tbody>
                 {results.map((i) => (
                   <tr key={i.id} onClick={() => setQuery("selectedIssue", i.key, false)} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", i.key, false)}>
-                    <td><TypeIcon type={i.type} /></td>
-                    <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td>
-                    <td className="summary-cell">{i.summary}</td>
-                    <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span></td>
-                    <td className="nowrap muted"><UserName id={i.reporter} /></td>
-                    <td><PriorityIcon p={i.priority} /></td>
-                    <td><StatusLozenge column={i.column} /></td>
-                    <td><span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span></td>
-                    <td className="nowrap muted small">{fmtDate(i.created)}</td>
-                    <td className="nowrap muted small" title={i.updated}>{timeAgo(i.raw?.meta?.lastUpdated ?? i.updated)}</td>
+                    {shown.map((col) => <React.Fragment key={col.id}>{col.cell(i)}</React.Fragment>)}
                   </tr>
                 ))}
               </tbody>
@@ -169,6 +182,120 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Shows what a query compiles to, including the multi-search plan used for OR. */
+function CompiledQuery({ c }: { c: Compiled }) {
+  if (!c.branches) return (
+    <div className="compiled">
+      <div className="compiled-h"><Icon name="fhir" size={14} /> {c.usesFilter ? "Compiles to FHIR search with _filter (evaluated by the server)" : "Compiles to FHIR search"}</div>
+      <a className="compiled-q mono" href={`/fhir/${c.query}`} target="_blank" rel="noreferrer">GET /fhir/{decodeURIComponent(c.query)}</a>
+    </div>
+  );
+  return (
+    <div className="compiled">
+      <div className="compiled-h" title="Each OR branch is a plain search (tens of ms on HAPI); the same query as one _filter search takes seconds">
+        <Icon name="fhir" size={14} /> Compiles to {c.branches.length} FHIR searches, run in parallel and merged in the browser
+      </div>
+      {c.branches.map((b, k) => <a key={k} className="compiled-q mono" href={`/fhir/${b}`} target="_blank" rel="noreferrer">{k + 1}. GET /fhir/{decodeURIComponent(b)}</a>)}
+      <div className="compiled-q mono">then GET /fhir/Task?_id=<i>ids found above</i>&amp;_sort={c.sort} <span className="muted">(sorts, counts and pages the union)</span></div>
+    </div>
+  );
+}
+
+// Result table columns; `sort` is the JQL ORDER BY field a header click writes.
+type Col = { id: string; label: string; name: string; sort?: string; cell: (i: Issue) => React.ReactNode };
+const COLS: Col[] = [
+  { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => <td><TypeIcon type={i.type} /></td> },
+  { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td> },
+  { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => <td className="summary-cell">{i.summary}</td> },
+  { id: "assignee", label: "Assignee", name: "Assignee", cell: (i) => <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span></td> },
+  { id: "reporter", label: "Reporter", name: "Reporter", cell: (i) => <td className="nowrap muted"><UserName id={i.reporter} /></td> },
+  { id: "priority", label: "P", name: "Priority", sort: "priority", cell: (i) => <td><PriorityIcon p={i.priority} /></td> },
+  { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => <td><StatusLozenge column={i.column} /></td> },
+  { id: "labels", label: "Labels", name: "Labels", cell: (i) => <td><span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span></td> },
+  { id: "due", label: "Due", name: "Due date", sort: "due", cell: (i) => <td className="nowrap muted small">{i.due ? fmtDate(i.due) : ""}</td> },
+  { id: "created", label: "Created", name: "Created", sort: "created", cell: (i) => <td className="nowrap muted small">{fmtDate(i.created)}</td> },
+  { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => <td className="nowrap muted small" title={i.updated}>{timeAgo(i.raw?.meta?.lastUpdated ?? i.updated)}</td> },
+];
+const DEFAULT_COLS = ["type", "key", "summary", "assignee", "priority", "status", "labels", "updated"];
+
+function ColumnChooser({ cols, setCols }: { cols: string[]; setCols: (c: string[]) => void }) {
+  const toggle = (id: string) => {
+    const next = cols.includes(id) ? cols.filter((c) => c !== id) : COLS.map((c) => c.id).filter((c) => c === id || cols.includes(c));
+    if (!next.length) return;
+    setCols(next);
+    localStorage.setItem("jirafhir.columns", JSON.stringify(next));
+  };
+  return (
+    <Picker options={COLS.map((c) => ({ value: c.id, label: c.name }))} value={cols} multi search={false} onPick={toggle} className="btn btn-sm">
+      Columns <Icon name="chevron" size={12} />
+    </Picker>
+  );
+}
+
+const ORDER_RE = /\s*\bORDER\s+BY\s+([\s\S]*)$/i;
+function currentOrder(jql: string): { field: string; dir: "asc" | "desc" } {
+  const m = jql.match(ORDER_RE)?.[1].trim().match(/^(\w+)(?:\s+(asc|desc))?/i);
+  return m ? { field: m[1].toLowerCase(), dir: (m[2]?.toLowerCase() as any) ?? "asc" } : { field: "updated", dir: "desc" };
+}
+/** Clicking a header: the same field flips direction; a new field starts newest / highest first for dates. */
+function withOrder(jql: string, field: string, dir: "asc" | "desc" | null) {
+  const next = dir ? (dir === "asc" ? "DESC" : "ASC") : ["created", "updated", "due"].includes(field) ? "DESC" : "ASC";
+  return `${jql.replace(ORDER_RE, "").trim()} ORDER BY ${field} ${next}`.trim();
+}
+
+/** Download every result (all pages) as CSV, or as the FHIR Bundle of Tasks. */
+function ExportMenu({ compiled, jql }: { compiled: Compiled; jql: string }) {
+  const [busy, setBusy] = useState(false);
+  const users = useStore((s) => s.users);
+  const sprintName = (id?: string) => (id ? Object.values(getState().data).flatMap((d) => d.sprints).find((s) => s.id === id)?.name ?? id : "");
+  const fetchAll = async () => {
+    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p) }, 500);
+    const tasks = (r.bundle.entry || []).map((e: any) => e.resource);
+    let next = r.bundle.link?.find((l: any) => l.relation === "next")?.url;
+    while (next) {
+      const b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""));
+      tasks.push(...(b.entry || []).map((e: any) => e.resource));
+      next = b.link?.find((l: any) => l.relation === "next")?.url;
+    }
+    return tasks;
+  };
+  const download = (name: string, type: string, text: string) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const go = async (kind: string) => {
+    setBusy(true);
+    try {
+      const tasks = await fetchAll();
+      const stamp = new Date().toISOString().slice(0, 10);
+      if (kind === "bundle") {
+        download(`jirafhir-${stamp}.json`, "application/fhir+json", JSON.stringify({ resourceType: "Bundle", type: "searchset", total: tasks.length, link: [{ relation: "self", url: `${location.origin}/issues?jql=${encodeURIComponent(jql)}` }], entry: tasks.map((t: any) => ({ fullUrl: `${location.origin}/fhir/Task/${t.id}`, resource: t })) }, null, 2));
+      } else {
+        const user = (id?: string) => (id ? users.get(id)?.name ?? id : "");
+        const csv = (v: any) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
+        const rows = tasks.map(taskToIssue).map((i: Issue) => [
+          i.key, i.summary, ISSUE_TYPES.find((t) => t.id === i.type)?.name, COLUMNS.find((c) => c.id === i.column)?.name, PRIORITIES.find((p) => p.id === i.priority)?.name,
+          user(i.assignee), user(i.reporter), i.labels.join(" "), sprintName(i.sprint), i.points, i.created, i.updated, i.resolved, i.due, `${location.origin}/browse/${i.key}`,
+        ]);
+        const head = ["Key", "Summary", "Type", "Status", "Priority", "Assignee", "Reporter", "Labels", "Sprint", "Story points", "Created", "Updated", "Resolved", "Due", "URL"];
+        download(`jirafhir-${stamp}.csv`, "text/csv", [head, ...rows].map((r) => r.map(csv).join(",")).join("\r\n"));
+      }
+    } catch (e: any) {
+      toast(`Export failed: ${e.message}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Picker options={[{ value: "csv", label: "CSV (all results)" }, { value: "bundle", label: "FHIR Bundle (JSON)" }]} search={false} onPick={go} className="btn btn-sm">
+      {busy ? "Exporting…" : "Export"} <Icon name="chevron" size={12} />
+    </Picker>
   );
 }
 

@@ -24,15 +24,16 @@ export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "sprint", hint: "Sprint (Basic)", ops: ["=", "in", "is EMPTY", "is not EMPTY"] },
-  { name: "parent", hint: "Epic / parent (part-of)", ops: ["=", "in", "is EMPTY"] },
+  { name: "parent", hint: "Epic / parent (chained part-of)", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "text", hint: "Summary + description contains", ops: ["~"] },
   { name: "summary", hint: "Summary contains", ops: ["~"] },
   { name: "key", hint: "Issue key", ops: ["=", "in"] },
   { name: "created", hint: "authored-on", ops: [">=", "<=", ">", "<", "="] },
   { name: "updated", hint: "_lastUpdated", ops: [">=", "<=", ">", "<"] },
   { name: "resolved", hint: "executionPeriod", ops: [">=", "<=", "is EMPTY", "is not EMPTY"] },
+  { name: "due", hint: "restriction.period.end", ops: ["<", "<=", ">", ">=", "is EMPTY", "is not EMPTY"] },
 ];
-const ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary"];
+const ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
 const OP_HINT: Record<string, string> = {
   "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
   "is EMPTY": "no value", "is not EMPTY": "has a value", ">=": "on or after", "<=": "on or before", ">": "after", "<": "before",
@@ -80,6 +81,9 @@ function values(field: string, vocab: Vocab): Suggestion[] {
         ...vocab.sprints.map((s) => v(s.name, `${s.project} · ${s.state}`)),
       ];
     case "parent": case "epic": case "key": return vocab.epics.map((e) => v(e.key, e.summary));
+    case "due":
+      return [["now()", "today"], ["7d", "within a week"], ["-1d", "yesterday"], [new Date().toISOString().slice(0, 10), "a date"]]
+        .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
     case "created": case "updated": case "resolved":
       return [["-1d", "since yesterday"], ["-7d", "last week"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["startOfDay()", "today"], [new Date().toISOString().slice(0, 10), "a date"]]
         .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
@@ -136,9 +140,13 @@ export function suggest(text: string, cursor: number, vocab: Vocab): SuggestResu
     if (up(prev) === "BY" || prev?.kind === "comma") items = ORDER_FIELDS.map((f) => ({ label: f, insert: f, kind: "field" as SuggestKind }));
     else if (prev && ORDER_FIELDS.includes(prev.v.toLowerCase())) items = [{ label: "DESC", insert: "DESC", kind: "keyword", hint: "newest / highest first" }, { label: "ASC", insert: "ASC", kind: "keyword" }, { label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
     else if (["ASC", "DESC"].includes(up(prev) ?? "")) items = [{ label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
-  } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN") {
+  } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN" || (up(prev) === "NOT" && up(prev2) !== "IS" && !(prev2?.kind === "word" && fieldNames.includes(prev2.v.toLowerCase())))) {
     context = "field";
-    items = [...FIELDS.map((f) => ({ label: f.name, insert: f.name, hint: f.hint, kind: "field" as SuggestKind })), { label: "(", insert: "(", hint: "group with parentheses", kind: "keyword" }];
+    items = [
+      ...FIELDS.map((f) => ({ label: f.name, insert: f.name, hint: f.hint, kind: "field" as SuggestKind })),
+      { label: "(", insert: "(", hint: "group with parentheses", kind: "keyword" },
+      ...(up(prev) !== "NOT" ? [{ label: "NOT", insert: "NOT", hint: "negate the next clause or group", kind: "keyword" as SuggestKind }] : []),
+    ];
     if (!prev) items.push({ label: "ORDER BY", insert: "ORDER BY", kind: "keyword" });
   } else if (prev.kind === "word" && fieldNames.includes(prev.v.toLowerCase()) && !(prev2?.kind === "op")) {
     const f = FIELDS.find((x) => x.name === prev.v.toLowerCase())!;
@@ -165,7 +173,7 @@ export function suggest(text: string, cursor: number, vocab: Vocab): SuggestResu
     for (const t of toks) depth += t.kind === "lp" ? 1 : t.kind === "rp" ? -1 : 0;
     items = [
       { label: "AND", insert: "AND", kind: "keyword", hint: "both must match" },
-      { label: "OR", insert: "OR", kind: "keyword", hint: "either matches (_filter)" },
+      { label: "OR", insert: "OR", kind: "keyword", hint: "either matches (one search per branch)" },
       ...(depth > 0 ? [{ label: ")", insert: ")", kind: "keyword" as SuggestKind, hint: "close group" }] : []),
       { label: "ORDER BY", insert: "ORDER BY", kind: "keyword", hint: "sort results" },
     ];

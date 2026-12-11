@@ -565,3 +565,11 @@ textarea.input { resize: vertical; line-height: 20px; }
 .about-doc td:first-child { white-space: nowrap; font-weight: 500; }
 .about-doc li { margin: 3px 0; }
 .md-opt b { white-space: nowrap; flex-shrink: 0; }
+
+/* stream B */
+.results-head { gap: 8px; }
+.th-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+.th-sort:hover { color: var(--text); text-decoration: underline; }
+.th-sort:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 2px; }
+.sort-arrow { font-size: 9px; }
+.compiled-q i { font-style: italic; color: var(--text-subtle); }
