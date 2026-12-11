@@ -942,7 +942,7 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .agent-scope.on { background: #fff3eb; }
 .agent-scope input { margin-top: 3px; accent-color: #a54800; }
 .agent-scope span { min-width: 0; overflow-wrap: anywhere; }
-.agent-text textarea { font-size: 12px; line-height: 17px; min-height: 260px; white-space: pre; overflow: auto; }
+.agent-text textarea { font-size: 12px; line-height: 17px; min-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
 .agent-noacct { background: var(--bg-sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 12px; }
 .agent-noacct p { margin: 0 0 8px; }
 .agent-done ul { padding-left: 18px; }

@@ -257,16 +257,14 @@ export function FormPage({ id }: { id: string }) {
   </>;
   const side = <>
     <div className="row wrap gap-sm side-status">
-      {q.status === "active" && <Link to={fillUrl(q)} className="btn btn-primary"><Icon name="edit" size={14} /> Fill in</Link>}
       {q.status === "active" && <button className="btn" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>}
     </div>
     <div className="details">
       <div className="details-head">Details</div>
-      <Field label="Status"><span className="field-static">{formLozenge(q.status)} {q.status === "draft" && isOwner && <span className="muted small">Publish it in Build</span>}</span></Field>
+      {q.status === "draft" && isOwner && <Field label="Status"><span className="field-static">{formLozenge(q.status)} <span className="muted small">Publish it in Build</span></span></Field>}
       <Field label="Space">{space ? <Link to={spaceFormsUrl(space.key)} className="field-static"><span className="proj-avatar sm" style={{ background: space.color }}>{space.key.slice(0, 2)}</span> {space.name}</Link> : <span className="field-static muted">None</span>}</Field>
       <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} /></span></Field>
       <Field label="Version"><span className="field-static">v{q.version} <VersionLinks q={q} /></span></Field>
-      <Field label="Responses"><span className="field-static">{qrs ? <>{done.length} submitted{qrs.length > done.length ? `, ${qrs.length - done.length} draft${qrs.length - done.length === 1 ? "" : "s"}` : ""}</> : "…"}</span></Field>
       {mapping && <Field label="Creates issues"><span className="field-static">in {mapping.space ?? spaceKey ?? "this space"} · {becameIssues} so far</span></Field>}
       <Field label="Public link">
         <span className="field-static">{isPublic(q) ? <>
@@ -275,9 +273,9 @@ export function FormPage({ id }: { id: string }) {
       </Field>
       <Field label="Changed"><span className="field-static">{fmtDate(q.date ?? q.meta?.lastUpdated)}</span></Field>
     </div>
-    <div>
-      <h3 className="section-h">Requests <span className="muted small">{requests.length}</span></h3>
-      {!requests.length ? <p className="muted small">Nobody has been asked to fill this in.</p> : (
+    {requests.length > 0 && <div>
+      <h3 className="section-h">Requests <span className="count">{requests.length}</span></h3>
+      {(
         <div className="child-list">
           {requests.map((i) => (
             <div key={i.id} className="child-row" onClick={() => setQuery("selectedIssue", i.key, false)}>
@@ -287,7 +285,7 @@ export function FormPage({ id }: { id: string }) {
           ))}
         </div>
       )}
-    </div>
+    </div>}
   </>;
   return (
     <div className="page issue-page form-page">
