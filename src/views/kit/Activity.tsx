@@ -94,7 +94,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
         <div key={c.id} className="comment">
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
-            <div className="comment-head"><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
+            <div className="comment-head"><span><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /></span> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
               {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir-console?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
             </div>
             {edit?.id === c.id ? (
