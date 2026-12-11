@@ -287,7 +287,17 @@ const RULES: Record<string, Rule> = {
       }
     }
     if (r) {
-      r.extension = (r.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
+      // Labels and links are sets: two people adding the same one at once (each a patch) keep one copy.
+      const seen = new Set<string>();
+      const keyOf = (e: any) => e.url === EXT.label ? `l|${e.valueCoding?.code}`
+        : e.url === EXT.link ? `k|${e.extension?.find((x: any) => x.url === "type")?.valueCode}|${e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference}` : undefined;
+      r.extension = (r.extension || []).filter((e: any) => {
+        const k = e.url !== EXT.modifiedBy && keyOf(e);
+        if (!k) return e.url !== EXT.modifiedBy;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
       r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
     }
     // A form request names the form (input) and the person asked (owner).

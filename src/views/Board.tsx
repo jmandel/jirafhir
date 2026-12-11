@@ -67,8 +67,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
     const patch: Partial<Issue> = {};
     if (groupBy === "assignee" && (issue.assignee ?? "none") !== lane) patch.assignee = lane === "none" ? undefined : lane;
     if (groupBy === "epic" && (issue.parent ?? "none") !== lane) patch.parent = lane === "none" ? undefined : lane;
-    if (Object.keys(patch).length) moveIssue({ ...issue, ...patch }, col, list[index - 1], list[index]);
-    else moveIssue(issue, col, list[index - 1], list[index]);
+    moveIssue(issue, col, list[index - 1], list[index], patch);
   };
 
   // Keyboard and menu alternatives to drag and drop.

@@ -2,9 +2,11 @@ import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
-  COLUMNS, CS_KIND, EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
+  COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
   sprintToBasic, taskToIssue, type ColumnId, type Comment, type Issue, type Space, type Sprint, type User,
 } from "./model";
+import { FIELD_LABEL, applyEdit, bulkPatch, changedFields, fieldPatch, hasSetChanges, seenValue, setChanges, setOps, touchOps, unlinkPatch, type IssueField } from "./issuePatch";
+import { JSON_PATCH_TYPE, fhirPathPatch } from "./patch";
 
 /** What the Issues app has loaded for one space, by space key. */
 interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string }
@@ -51,7 +53,8 @@ let toastSeq = 0;
 export function toast(text: string, kind: Toast["kind"] = "info", action?: Toast["action"]) {
   const id = ++toastSeq;
   set((s) => ({ toasts: [...s.toasts, { id, text, kind, action }] }));
-  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), action ? 7000 : 4000);
+  // An error with an action (a conflict: "Apply mine anyway") stays long enough to read and decide.
+  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), action ? (kind === "error" ? 15000 : 7000) : 4000);
 }
 export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 
@@ -252,34 +255,73 @@ function putLocal(i: Issue) {
   setPD(i.space, { issues, since: d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since });
 }
 
-/** PUT with If-Match on the version the edit started from (issueToTask leaves meta out). */
-const putIssue = (i: Issue) => update({ ...issueToTask(i), meta: { versionId: i.versionId } });
+/** PATCH a Task: a JSON Patch (array) or a FHIRPath Patch (Parameters). Resolves to the stored Task. */
+const patchTask = (id: string, body: any) => fhir("PATCH", `Task/${id}`, body, Array.isArray(body) ? { "content-type": JSON_PATCH_TYPE } : {});
 
-export async function saveIssue(i: Issue, patch: Partial<Issue>, opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
+/**
+ * Save an edit to an issue as field intents (src/issuePatch.ts): label and link changes as a
+ * FHIRPath Patch (never conflicts), the other fields as a JSON Patch that tests each field as
+ * the user saw it (`i`). If someone changed one of those fields since, nothing is overwritten:
+ * the issue is refreshed and a toast says who changed what, offering "Apply mine anyway".
+ * A 409 that was only about positions (another field moved an extension) re-reads and retries.
+ */
+export async function saveIssue(i: Issue, patch: Partial<Issue>, _opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
   const now = new Date().toISOString();
-  let next: Issue = { ...i, ...patch, updated: now, modifiedBy: state.me };
-  if (patch.column === "done" && i.column !== "done") { next.resolved = now; next.resolution = patch.resolution ?? "done"; }
-  if (patch.column && patch.column !== "done") { next.resolved = undefined; next.resolution = undefined; }
+  const next = applyEdit(i, patch, state.me, now);
+  const fields = changedFields(i, next);
+  const sets = setChanges(i, next);
+  if (!fields.length && !hasSetChanges(sets)) return i;
   putLocal(next); // optimistic
   try {
-    let saved: any;
-    try {
-      saved = await putIssue(next);
-    } catch (e) {
-      // HAPI answers a stale If-Match with 409 rather than 412.
-      if (!(e instanceof FhirError) || (e.status !== 412 && e.status !== 409)) throw e;
-      // Someone else saved first: re-read, re-apply only our fields, try once more.
-      const fresh = taskToIssue(await fhir("GET", `Task/${i.id}`));
-      next = { ...fresh, ...patch, updated: now, modifiedBy: state.me };
-      saved = await putIssue(next);
-      toast(`${i.key} changed elsewhere; your edit was merged on top`, "info");
+    let raw = i.raw;
+    if (hasSetChanges(sets)) raw = await patchTask(i.id, fhirPathPatch([...setOps(sets), ...touchOps(now)]));
+    for (let tries = 0; fields.length; tries++) {
+      // Did someone change a field this edit sets since the user looked? Then it's not ours to overwrite.
+      const fresh = taskToIssue(raw);
+      const lost = fields.filter((f) => seenValue(f, fresh) !== seenValue(f, i));
+      if (lost.length) { conflict(i, fresh, lost, patch); return; }
+      try {
+        raw = await patchTask(i.id, fieldPatch(raw, applyEdit(fresh, patch, state.me, now), fields, now));
+        break;
+      } catch (e) {
+        if (!(e instanceof FhirError) || e.status !== 409 || tries >= 3) throw e;
+        raw = await fhir("GET", `Task/${i.id}`, undefined, { "cache-control": "no-cache" }, true);
+      }
     }
-    const out = taskToIssue(saved);
+    const out = taskToIssue(raw);
     putLocal(out);
     return out;
   } catch (e: any) {
     putLocal(i);
     toast(`Could not save ${i.key}: ${e.message}`, "error");
+  }
+}
+
+/** "Lloyd changed Status to Done while you were editing; your change wasn't applied", with "Apply mine anyway". */
+function conflict(seen: Issue, fresh: Issue, fields: IssueField[], patch: Partial<Issue>) {
+  putLocal(fresh);
+  const via = viaOf(fresh.raw);
+  const who = (fresh.modifiedBy ? state.users.get(fresh.modifiedBy)?.name ?? fresh.modifiedBy : "Someone") + (via ? ` via agent (${via.label})` : "");
+  const what = fields.map((f) => describeField(f, fresh)).join(" and ");
+  toast(`${who} changed ${what} while you were editing; your change wasn't applied`, "error", { label: "Apply mine anyway", run: () => { saveIssue(fresh, patch); } });
+}
+
+function describeField(f: IssueField, i: Issue): string {
+  const label = FIELD_LABEL[f];
+  const to = (v: string | undefined) => `${label} to ${v ?? "None"}`;
+  const issueKey = (id?: string) => (id ? pd(i.space).issues.get(id)?.key ?? id : undefined);
+  switch (f) {
+    case "status": return to(i.column === "done" && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution) : COLUMNS.find((c) => c.id === i.column)?.name);
+    case "assignee": return to(i.assignee ? state.users.get(i.assignee)?.name ?? i.assignee : undefined);
+    case "priority": return to(PRIORITIES.find((p) => p.id === i.priority)?.name);
+    case "type": return to(ISSUE_TYPES.find((t) => t.id === i.type)?.name);
+    case "summary": return to(`“${i.summary.length > 60 ? i.summary.slice(0, 57) + "…" : i.summary}”`);
+    case "sprint": return to(i.sprint ? pd(i.space).sprints.find((s) => s.id === i.sprint)?.name ?? i.sprint : undefined);
+    case "points": return to(i.points != null ? String(i.points) : undefined);
+    case "parent": return to(issueKey(i.parent));
+    case "due": return to(i.due?.slice(0, 10));
+    case "description": return "the Description";
+    case "rank": return "its position (Rank)";
   }
 }
 
@@ -334,9 +376,10 @@ export async function deleteIssue(i: Issue): Promise<boolean> {
     searchAll(`Communication?part-of=Task/${i.id}&_elements=id&_count=500`),
     searchAll(`Task?link-target=Task/${i.id}&_count=200`),
   ]);
+  // Each unlink is a patch removing the links by value, so it can't clobber other edits to those issues.
   const unlink = linking.map(taskToIssue).map((src) => ({
-    resource: issueToTask({ ...src, links: src.links.filter((l) => l.target !== i.id), modifiedBy: state.me, updated: new Date().toISOString() }),
-    request: { method: "PUT", url: `Task/${src.id}`, ifMatch: `W/"${src.versionId}"` },
+    resource: unlinkPatch(src, i.id, new Date().toISOString()),
+    request: { method: "PATCH", url: `Task/${src.id}` },
   }));
   try {
     await fhir("POST", "", {
@@ -362,48 +405,29 @@ export function rankBetween(before?: Issue, after?: Issue) {
   return 0;
 }
 
-export async function moveIssue(i: Issue, column: ColumnId, before?: Issue, after?: Issue) {
+/** Move to a column and between two issues; `extra` carries other fields a drop changes (a swimlane's assignee or epic). */
+export async function moveIssue(i: Issue, column: ColumnId, before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
   const rank = rankBetween(before, after);
-  if (i.column === column && i.rank === rank) return;
-  return saveIssue(i, { column, rank });
+  if (i.column === column && i.rank === rank && !Object.keys(extra).length) return;
+  return saveIssue(i, { ...extra, column, rank });
 }
 
 /**
- * Apply `change` to many issues and save them as ONE FHIR transaction Bundle, each PUT guarded
- * with If-Match. A transaction is all-or-nothing: if any entry is stale (HAPI answers 409/412),
- * nothing is written; we then re-read those Tasks, re-apply the change once, and try again.
- * Resolves to the saved issues, or undefined if nothing was saved (the error is toasted).
+ * Apply `change` to many issues and save them as ONE FHIR transaction Bundle of PATCH entries
+ * (FHIRPath Patch per issue: the chosen fields overwritten, labels added or removed by value).
+ * A bulk edit sets the chosen values on every selected issue whatever they were, so the patches
+ * carry no preconditions; the proxy re-reads and re-applies if someone saves at the same moment.
+ * A transaction is all-or-nothing. Resolves to the saved issues, or undefined (the error is toasted).
  */
 export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<Issue>): Promise<Issue[] | undefined> {
   const now = new Date().toISOString();
-  const apply = (i: Issue) => {
-    const patch = change(i);
-    const next: Issue = { ...i, ...patch, updated: now, modifiedBy: state.me };
-    if (patch.column === "done" && i.column !== "done") next.resolved = now;
-    if (patch.column && patch.column !== "done") next.resolved = undefined;
-    return next;
-  };
-  const send = (list: Issue[]) => fhir("POST", "", {
-    resourceType: "Bundle", type: "transaction",
-    entry: list.map((i) => ({ resource: issueToTask(i), request: { method: "PUT", url: `Task/${i.id}`, ...(i.versionId ? { ifMatch: `W/"${i.versionId}"` } : {}) } })),
-  }, { prefer: "return=representation" });
-  let next = issues.map(apply);
+  const next = issues.map((i) => applyEdit(i, change(i), state.me, now));
   next.forEach(putLocal); // optimistic
   try {
-    let res: any;
-    try {
-      res = await send(next);
-    } catch (e) {
-      if (!(e instanceof FhirError) || (e.status !== 409 && e.status !== 412)) throw e;
-      // Someone saved one of these first, so nothing was written. Re-read all of them and retry once.
-      const fresh = await searchAll(`Task?_id=${issues.map((i) => i.id).join(",")}&_count=${issues.length}`);
-      const byId = new Map(fresh.map((t) => [t.id, taskToIssue(t)]));
-      const gone = issues.filter((i) => !byId.has(i.id));
-      if (gone.length) throw new Error(`${gone.map((i) => i.key).join(", ")} no longer exist${gone.length === 1 ? "s" : ""}`);
-      next = issues.map((i) => apply(byId.get(i.id)!));
-      res = await send(next);
-      toast("Some of these issues changed elsewhere; your edit was applied on top of the latest versions", "info");
-    }
+    const res = await fhir("POST", "", {
+      resourceType: "Bundle", type: "transaction",
+      entry: issues.map((i, k) => ({ resource: bulkPatch(i, next[k], changedFields(i, next[k]), now), request: { method: "PATCH", url: `Task/${i.id}` } })),
+    }, { prefer: "return=representation" });
     const out = (res.entry || []).map((e: any, ix: number) =>
       e.resource?.resourceType === "Task" ? taskToIssue(e.resource) : { ...next[ix], versionId: e.response?.location?.split("/_history/")[1] ?? next[ix].versionId });
     out.forEach(putLocal);
@@ -429,10 +453,10 @@ export async function completeSprint(key: string, s: Sprint, moveTo: string | un
   // One FHIR transaction moves every unfinished issue atomically.
   if (open.length) {
     const now = new Date().toISOString();
-    const updated = open.map((i) => ({ ...i, sprint: moveTo, column: (moveTo ? i.column : "backlog") as ColumnId, updated: now, modifiedBy: state.me }));
+    const updated = open.map((i) => applyEdit(i, { sprint: moveTo, column: (moveTo ? i.column : "backlog") as ColumnId }, state.me, now));
     const res = await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: updated.map((i) => ({ resource: issueToTask(i), request: { method: "PUT", url: `Task/${i.id}`, ifMatch: `W/"${i.versionId}"` } })),
+      entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now), request: { method: "PATCH", url: `Task/${u.id}` } })),
     });
     const issues = new Map(pd(key).issues);
     for (const e of res.entry || []) {
