@@ -1,4 +1,4 @@
-// Import Connectathon 44 and the candidate SMART Imaging Access event into a FHIR server
+// Import Connectathon 44 (with its SMART Imaging Access track) into a FHIR server
 // (docs/connectathon-design.md, "Data import"), straight to HAPI (not through the app's proxy).
 //
 //   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--validate-all] [--overwrite-edits] [--data <dir>]
@@ -11,10 +11,11 @@
 //   - Group/cat44 (event); 26 track Groups (cat44-<slug>), each with its home page
 //     (Composition/page-<track>: a copy of the event's template filled with the Confluence content,
 //     from-template set) and a Participation (sign-up) form whose choices are the page's roles and scenarios
+//   - the demo accounts it writes as or for (u-importer, u-joshbot "jmandel-bot", u-lloydbot, u-you), only when missing
 //   - leads as Practitioners (cat-<name>; an existing gh-* Practitioner is reused only on an exact name match),
 //     added to their track Group as members with role lead
-//   - Group/smart-imaging-2027-01 (candidate event) + Group/smart-imaging-2027-01-track, its template, the drafted track page,
-//     decision items D1-D10, GitHub issues #13/#22/#23 and their Dec 17 proposals as issues, and example
+//   - Group/smart-imaging-2027-01-track (SIA), a Connectathon 44 track that runs as its own virtual session on Jan 21
+//     2027: the drafted track page (a copy of the cat44 template), decision items D1-D10, GitHub issues #13/#22/#23 and their Dec 17 proposals as issues, and example
 //     sign-ups from the demo accounts (u-joshbot, u-lloydbot, u-you), each marked "Example data"
 // Every record carries the import-source extension (source page, import date). A resource is written only if
 // it differs from what the server has; each write goes in a transaction with a Provenance by u-importer, so
@@ -32,7 +33,7 @@ import {
 import { FORM_DATE } from "../src/connectathon/questionnaires";
 import { eventSections, homePage, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
 import { pageComposition } from "../src/wiki/model";
-import { assertNoCredentials, eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
+import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
 import { exampleParticipation } from "../src/connectathon/examples";
 
 // ---------- arguments ----------
@@ -165,7 +166,7 @@ function merge(r: any, cur: any) {
 }
 
 // --- pages ---
-const CAT = "cat44", SIA_EVENT = "smart-imaging-2027-01", SIA_TRACK = "smart-imaging-2027-01-track";
+const CAT = "cat44", SIA_TRACK = "smart-imaging-2027-01-track";
 const tplSource = { url: "https://confluence.hl7.org/spaces/FHIR/pages/498537691", note: `Built from templates.json (sources ${(templates.trackTemplate?.sources || []).join(", ")})` };
 const pages: any[] = [];
 const page = (c: any, s: Partial<ImportSource>) => { const r = withSource(c, s); pages.push(r); return r; };
@@ -210,15 +211,11 @@ for (const x of tracksJson.tracks) {
   perTrackForms.push(withSource(participationFromPage(id, { title: p.title, sections: trackSections(t) }), { ...s0, note: "Generated from the track page's roles and scenarios" }));
 }
 
-// --- SMART Imaging Access (candidate standalone event) ---
+// --- SMART Imaging Access (a Connectathon 44 track; its testing is a separate virtual session) ---
 assertNoCredentials(smart, "smart-imaging.json");
 const siaSrc = { url: "https://confluence.hl7.org/spaces/FHIRI/pages/513540505", pageId: "513540505", title: smart.name, note: "Drafted from smart-imaging.json (IG proposal 506659034, call notes 504660578-515408544)" };
-const siaEvent = smartImagingEvent(smart);
-const siaTrack = smartImagingTrack(smart);
-groups.push(eventGroup(SIA_EVENT, "SIAJAN", "SMART Imaging Access Virtual Connectathon (candidate, Jan 21 2027)", `Candidate standalone virtual Connectathon on ${smart.event?.date?.value}, proposed by ${smart.event?.proposedBy?.value}; details to be circulated. One track: SMART Imaging Access.`, undefined, siaSrc));
-page(homePage(SIA_EVENT, siaEvent.name, eventSections(siaEvent), { author: IMPORTER, date: pageDate() }), siaSrc);
-const siaTemplate = await templateFor(SIA_EVENT);
-const siaPage = page(homePage(SIA_TRACK, siaTrack.title, trackSections(siaTrack), { author: IMPORTER, date: pageDate(), fromTemplate: siaTemplate }), siaSrc);
+const siaTrack = smartImagingTrack(smart, eventJson.dates);
+const siaPage = page(homePage(SIA_TRACK, siaTrack.title, trackSections(siaTrack), { author: IMPORTER, date: pageDate(), fromTemplate: catTemplate }), siaSrc);
 const siaQPart = withSource(participationFromPage(SIA_TRACK, { title: siaPage.title, sections: trackSections(siaTrack) }), { ...siaSrc, note: "Generated from the drafted (proposed) roles and scenarios" });
 perTrackForms.push(siaQPart);
 const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
@@ -255,13 +252,21 @@ gh.forEach((g: any, i: number) => {
   }));
 });
 const tasks = issues.map((i) => withSource(issueToTask(i), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
-groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", SIA_EVENT, siaTrack, [], issues.length, undefined, siaSrc));
+groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], issues.length, undefined, siaSrc));
 
 // Practitioners last-minute: source = first track page they lead; note lists their tracks.
 const practitioners = [...people.values()].map(({ _source, ...p }) => withSource({ ...p, telecom: p.telecom.length ? p.telecom : undefined, extension: p.extension }, { ..._source, note: `Track lead of: ${leadTracks.get(p.id)!.join(", ")}` }));
 
 // Order matters for referential integrity: people, spaces, pages, forms, responses, issues.
-const all = [...practitioners, ...groups, ...pages, ...perTrackForms, ...responses, ...tasks].map(clean);
+// The accounts the import writes as (u-importer) and the example sign-ups' authors: created when missing, never changed.
+const accounts = [
+  { id: IMPORTER, name: "Import Bot" }, { id: "u-joshbot", name: "jmandel-bot", login: "jmandel-bot" },
+  { id: "u-lloydbot", name: "lloydbot" }, { id: "u-you", name: "Demo User" },
+].map((a) => ({ resourceType: "Practitioner", id: a.id, active: true, name: [{ text: a.name }], ...(a.login ? { extension: [{ url: EXT.githubLogin, valueString: a.login }] } : {}) }));
+const missingAccounts: any[] = [];
+for (const a of accounts) if (!(await req("GET", `Practitioner/${a.id}`)).ok) missingAccounts.push(a);
+
+const all = [...missingAccounts, ...practitioners, ...groups, ...pages, ...perTrackForms, ...responses, ...tasks].map(clean);
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
 const provenance = (target: string, activity: "CREATE" | "UPDATE") => ({
@@ -326,7 +331,7 @@ console.log(`
 Imported (source ${DATA}, import date ${IMPORTED}) into ${BASE}:
   event Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "event")}, track Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "track")}
   Practitioners ${count("Practitioner")} new (${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).length} existing gh-* reused: ${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).join(", ")})
-  Compositions ${count("Composition")} (2 track page templates, 2 event pages, ${tracksJson.tracks.length + 1} track pages)
+  Compositions ${count("Composition")} (1 track page template, 1 event page, ${tracksJson.tracks.length + 1} track pages)
   Questionnaires ${count("Questionnaire")} (${perTrackForms.length} participation)
   QuestionnaireResponses ${count("QuestionnaireResponse")} (${exampleParticipation().length} example sign-ups)
   Tasks ${count("Task")} (${(smart.decisionItems || []).length} decisions, ${gh.length} GitHub issues, ${gh.length} Dec 17 proposals)

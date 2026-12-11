@@ -150,39 +150,29 @@ export function eventFromSource(e: any): EventPage {
   });
 }
 
-// ---------- SMART Imaging Access (candidate standalone event) ----------
+// ---------- SMART Imaging Access (a Connectathon 44 track with its own virtual session) ----------
 // smart-imaging.json tags each value with its basis (stated, derived, inferred) and source page ids. The
 // pages carry the values only; where they came from is in the records' import-source extension.
 
-export function smartImagingEvent(x: any): EventPage {
-  const ev = x.event, b = x.ballot;
-  const blocks = (ev.schedule?.blocks || []).filter((bl: any) => bl.kind !== "break");
-  return strip({
-    name: x.name, shortName: "SMART Imaging Jan 2027", status: "candidate" as const, start: ev.date.value, end: ev.date.value,
-    datesAsWritten: s(ev.schedule?.asWritten), format: s(ev.format?.value),
-    administrator: { name: s(ev.proposedBy?.value), role: "Proposed by", emails: [] },
-    registration: {},
-    keyDates: [
-      ...blocks.map((bl: any): KeyDate => ({ kind: "event", label: `Testing session ${bl.start}–${bl.end} ${bl.tz}`, audience: "everyone", start: ev.date.value, asWritten: s(ev.schedule?.asWritten), agenda: [], resources: [] })),
-      { kind: "other", label: "Check in on the candidate event (Dec 17 call)", audience: "everyone", start: "2026-12-17", asWritten: s(ev.nextCheckIn?.value), agenda: [], resources: [] },
-      { kind: "ballot", label: "Requested ballot open (STU)", audience: "everyone", start: b?.requestForm?.requestedOpenDate, agenda: [], notes: `Out-of-cycle request ${b?.outOfCycleRequest?.decision} ${b?.outOfCycleRequest?.vote} (${b?.outOfCycleRequest?.decisionDate}).`, resources: [] },
-      { kind: "other", label: "Ballot scope lock (proposed)", audience: "everyone", asWritten: s(b?.scopeLock?.value), agenda: [], resources: [] },
-    ],
-    links: [], participantChecklist: [], leadChecklist: [],
-    notes: [
-      `Status: ${x.status}. ${ev.detailsStatus?.value ?? ""}`,
-      `Chat: ${ev.chat?.value ?? ""}`,
-      `Timing: ${b?.gapBetweenConnectathonAndBallot?.value ?? ""}`,
-    ].join("\n\n"),
-  });
+/**
+ * "Runs as a virtual session on Jan 21, 2027, 10:00–12:00 and 13:00–14:00 ET (separate from the Jan 12–14 event days)."
+ * The track's session is not on the main event days; scripts/narrow-to-connectathon.ts writes the same sentence.
+ */
+export function smartImagingSession(x: any, eventDates?: { start?: string; end?: string }) {
+  const ev = x.event;
+  const blocks = (ev?.schedule?.blocks || []).filter((bl: any) => bl.kind !== "break");
+  const times = blocks.length ? `, ${blocks.map((bl: any) => `${bl.start}–${bl.end}`).join(" and ")} ${blocks[0].tz}` : "";
+  const day = (iso?: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? ""); return m ? `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1]} ${Number(m[3])}` : ""; };
+  const main = eventDates?.start && eventDates.end ? ` (separate from the ${day(eventDates.start)}–${Number(eventDates.end.slice(8, 10))} event days)` : "";
+  return `Runs as a virtual session on ${day(ev?.date?.value)}, ${ev?.date?.value?.slice(0, 4)}${times}${main}.`;
 }
 
 /** The SMART Imaging track page, drafted from the IG proposal and call notes. Its roles and scenarios are marked proposed. */
-export function smartImagingTrack(x: any): Track {
+export function smartImagingTrack(x: any, eventDates?: { start?: string; end?: string }): Track {
   const sp = x.specification, fm = x.fmm2Requirement, ei = x.expectedImplementers;
   return strip({
     title: "SMART Imaging Access",
-    shortDescription: `Test ${sp.title} (${sp.igProposal?.packageId}) across independent implementations ahead of the requested ${x.ballot?.requestForm?.requestedOpenDate} STU ballot, to document FMM 2 evidence.`,
+    shortDescription: `${smartImagingSession(x, eventDates)} Test ${sp.title} (${sp.igProposal?.packageId}) across independent implementations ahead of the requested ${x.ballot?.requestForm?.requestedOpenDate} STU ballot, to document FMM 2 evidence.`,
     longDescription: [
       fm.statement,
       `Coverage areas: ${(fm.coverageAreas || []).join("; ")}.`,
