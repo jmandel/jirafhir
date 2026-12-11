@@ -19,7 +19,7 @@ import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } fr
 import { depsOf, readCache } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
-import { type BodyLease, binaryProxy, bodyBudget, readLimited } from "./src/binary/server";
+import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -900,7 +900,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
   }
   // Subscriptions (writes and $status/$events/$binding-token) and SubscriptionTopic reads: src/live/server.
-  const liveResponse = await live.route(req, path, p, clientIp(req));
+  const liveResponse = await live.route(req, path, p, clientIp(req), lease);
   if (liveResponse) return fhirResponse(await liveResponse.text(), liveResponse.status, liveResponse.headers);
   // Images: an <img> or a browser tab gets the bytes (src/binary/server.ts); HAPI's own binary operations are off-limits.
   if (/\$binary-access/.test(path)) return refuse(403, "forbidden", "$binary-access-read and $binary-access-write are not available; read images as GET /fhir/Binary/<id>");
@@ -918,9 +918,17 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (upload && !/json/.test(req.headers.get("content-type") ?? "")) return refuse(415, "not-supported", "POST Binary takes a FHIR JSON Binary (Content-Type: application/fhir+json) with contentType, securityContext and base64 data");
     // Uploads need an account and are rate-limited (per token, else per account) before the body is read.
     if (upload && !p.practitioner) return refuse(401, "login", "Choose an account (X-Stoke-Acting-As: <Practitioner id>) or send an agent token to upload images");
-    if (upload && !binary.take(p.tokenId ?? p.practitioner!)) return refuse(429, "throttled", "Too many image uploads; wait a few seconds and try again");
+    // …per token or account, per client address and site-wide (src/binary/server.ts uploadLimits).
+    let admitted: UploadAdmission | undefined;
+    const declared = Number(req.headers.get("content-length") ?? 0);
+    if (upload) {
+      admitted = uploads.admit(p.tokenId ?? p.practitioner!, clientIp(req), declared);
+      if ("refused" in admitted) { const r = refuse(429, "throttled", admitted.refused.message); r.headers.set("retry-after", String(admitted.refused.retryAfter)); return r; }
+    }
     const max = upload ? MAX_IMAGE_BODY : MAX_BODY;
     const read = await readLimited(req, max, lease);
+    // The bytes actually read: none when refused on Content-Length or for the budget, up to `max` when cut off.
+    if (admitted && "settle" in admitted) admitted.settle("text" in read ? Buffer.byteLength(read.text) : read.refused === "busy" || declared > max ? 0 : max);
     if ("refused" in read) {
       if (read.refused === "busy") { const r = refuse(503, "transient", "The server is busy receiving other large requests; retry in a few seconds"); r.headers.set("retry-after", "2"); return r; }
       return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
@@ -1144,8 +1152,9 @@ async function fhirBaseRoute(req: Request): Promise<Response> {
   return new Response(await r.text(), { status: r.status, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
-/** Images: the Binary write rule, upload rate limit and serving (src/binary/server.ts). */
+/** Images: the Binary write rule and serving, and the upload limits (src/binary/server.ts). */
 const binary = binaryProxy({ upstream: UPSTREAM, read, deny: (status, message, code) => new Denied(status, message, code) });
+const uploads = uploadLimits(uploadLimitsFromEnv(process.env));
 
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
 const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });

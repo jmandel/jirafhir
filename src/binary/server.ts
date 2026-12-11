@@ -8,7 +8,7 @@
 //    upload (undo); after that only the sweeper (src/binary/sweep.ts) deletes them.
 //  - GET Binary/<id> (or its _history/<v>) asking for anything but FHIR is answered with the raw
 //    bytes, under headers that keep a browser from treating them as anything but an image.
-import { IMAGE_CONTEXT_TYPES, MAX_IMAGE_BYTES, base64Size, isBase64, isImageType, sniffImage } from "./model";
+import { IMAGE_CONTEXT_TYPES, MAX_IMAGE_BODY, MAX_IMAGE_BYTES, base64Size, isBase64, isImageType, sniffImage } from "./model";
 import { isDraft, isPageResource } from "../wiki/model";
 import { isTokenBasic } from "../agent/model";
 
@@ -24,9 +24,6 @@ interface BinaryWrite { method: "POST" | "PUT" | "DELETE"; type: string; id?: st
 
 /** The uploader may delete an image this long after uploading it. */
 export const UNDO_MS = 24 * 3600_000;
-/** Uploads per principal: a burst, then one every REFILL_MS. */
-const BURST = 30, REFILL_MS = 6_000;
-
 export function binaryProxy(d: Deps) {
   /** Who uploaded a Binary: the author of its create Provenance. */
   async function uploader(id: string): Promise<string | undefined> {
@@ -71,19 +68,6 @@ export function binaryProxy(d: Deps) {
     w.resource = { resourceType: "Binary", contentType: type, securityContext: { reference: ref }, data };
   }
 
-  /** Uploads per principal (key: token id, else account): a burst, then one every few seconds. */
-  const buckets = new Map<string, { n: number; at: number }>();
-  function take(key: string, now = Date.now()): boolean {
-    const b = buckets.get(key) ?? { n: BURST, at: now };
-    b.n = Math.min(BURST, b.n + (now - b.at) / REFILL_MS);
-    b.at = now;
-    buckets.set(key, b);
-    if (buckets.size > 10_000) for (const [k, v] of buckets) if (now - v.at > BURST * REFILL_MS) buckets.delete(k);
-    if (b.n < 1) return false;
-    b.n -= 1;
-    return true;
-  }
-
   /**
    * GET or HEAD Binary/<id>[/_history/<v>] asking for anything but FHIR (an <img>, a browser tab):
    * the raw bytes with the stored image type. Undefined for anything else (FHIR JSON or XML
@@ -124,7 +108,91 @@ export function binaryProxy(d: Deps) {
     }).catch(() => {});
   }
 
-  return { rule, take, serve, expunge };
+  return { rule, serve, expunge };
+}
+
+/** Token buckets by key: `capacity` units each, refilled at one unit per `refillMs`. */
+export function tokenBuckets(capacity: number, refillMs: number) {
+  const m = new Map<string, { n: number; at: number }>();
+  const level = (key: string, now: number) => {
+    const b = m.get(key) ?? { n: capacity, at: now };
+    b.n = Math.min(capacity, b.n + Math.max(0, now - b.at) / refillMs);
+    b.at = now;
+    m.set(key, b);
+    // A bucket untouched for capacity * refillMs is full again, the same as no bucket.
+    if (m.size > 10_000) for (const [k, v] of m) if (k !== key && now - v.at > capacity * refillMs) m.delete(k);
+    return b;
+  };
+  return {
+    /** Whole seconds until `cost` units are free for `key`; 0 when they are free now. */
+    wait(key: string, cost = 1, now = Date.now()): number {
+      const b = level(key, now), need = Math.min(cost, capacity);
+      return b.n >= need ? 0 : Math.max(1, Math.ceil(((need - b.n) * refillMs) / 1000));
+    },
+    take(key: string, cost = 1, now = Date.now()) { level(key, now).n -= Math.min(cost, capacity); },
+    give(key: string, n: number, now = Date.now()) { const b = level(key, now); b.n = Math.min(capacity, b.n + n); },
+  };
+}
+
+/** Upload limits (docs/security-model.md, "Images", Rate). Per account or token; per client address; site-wide. */
+export interface UploadLimitConfig {
+  /** Per token (else account): a burst, then one every `everyS` seconds. */
+  account: { burst: number; everyS: number };
+  /** Per client address (clientIp in server.ts). */
+  ip: { burst: number; everyS: number };
+  /** Everyone together: uploads per minute, and megabytes of request body per hour. */
+  site: { perMinute: number; mbPerHour: number };
+}
+export const UPLOAD_LIMIT_DEFAULTS: UploadLimitConfig = { account: { burst: 30, everyS: 6 }, ip: { burst: 30, everyS: 6 }, site: { perMinute: 60, mbPerHour: 300 } };
+
+/** The limits from STOKE_UPLOAD_IP_BURST, STOKE_UPLOAD_IP_EVERY_S, STOKE_UPLOAD_SITE_PER_MINUTE and STOKE_UPLOAD_SITE_MB_PER_HOUR (positive numbers; anything else keeps the default). */
+export function uploadLimitsFromEnv(env: Record<string, string | undefined>): UploadLimitConfig {
+  const n = (name: string, dflt: number) => { const v = Number(env[name]); return env[name] && v > 0 && Number.isFinite(v) ? v : dflt; };
+  const d = UPLOAD_LIMIT_DEFAULTS;
+  return {
+    account: d.account,
+    ip: { burst: n("STOKE_UPLOAD_IP_BURST", d.ip.burst), everyS: n("STOKE_UPLOAD_IP_EVERY_S", d.ip.everyS) },
+    site: { perMinute: n("STOKE_UPLOAD_SITE_PER_MINUTE", d.site.perMinute), mbPerHour: n("STOKE_UPLOAD_SITE_MB_PER_HOUR", d.site.mbPerHour) },
+  };
+}
+
+export type UploadAdmission = { refused: { retryAfter: number; message: string } } | { settle(received: number): void };
+
+/**
+ * Image upload limits, checked before the body is read. An upload needs room in all four buckets
+ * (its account or token, its client address, site-wide uploads, site-wide bytes) and takes from
+ * them only when all have room. The bytes bucket is charged the declared Content-Length (or the
+ * largest upload body, when none is declared) up front; `settle` corrects it to the bytes read.
+ * A site-wide refusal is logged (at most once a minute) so abuse shows up in the logs.
+ */
+export function uploadLimits(c: UploadLimitConfig = UPLOAD_LIMIT_DEFAULTS, log: (msg: string) => void = (m) => console.warn(m)) {
+  const account = tokenBuckets(c.account.burst, c.account.everyS * 1000);
+  const ip = tokenBuckets(c.ip.burst, c.ip.everyS * 1000);
+  const count = tokenBuckets(c.site.perMinute, 60_000 / c.site.perMinute);
+  const bytesPerHour = c.site.mbPerHour * 1_000_000;
+  const bytes = tokenBuckets(bytesPerHour, 3_600_000 / bytesPerHour);
+  let lastLog = -Infinity, unlogged = 0;
+  function siteLog(what: string, who: string, addr: string, now: number) {
+    if (now - lastLog < 60_000) { unlogged++; return; }
+    log(`image uploads: site-wide limit reached (${what}); refused an upload by ${who} from ${addr}${unlogged ? ` and ${unlogged} more since the last report` : ""}`);
+    lastLog = now; unlogged = 0;
+  }
+  return {
+    admit(who: string, addr: string | undefined, declared: number, now = Date.now()): UploadAdmission {
+      const a = addr ?? "unknown address";
+      const reserve = Math.min(declared > 0 ? declared : MAX_IMAGE_BODY, MAX_IMAGE_BODY);
+      let w = account.wait(who, 1, now);
+      if (w) return { refused: { retryAfter: w, message: `Too many image uploads by this account (or token): at most ${c.account.burst} at once, then one every ${c.account.everyS} s; try again in ${w} s` } };
+      w = ip.wait(a, 1, now);
+      if (w) return { refused: { retryAfter: w, message: `Too many image uploads from your network address: at most ${c.ip.burst} at once, then one every ${c.ip.everyS} s; try again in ${w} s` } };
+      w = count.wait("site", 1, now);
+      if (w) { siteLog(`${c.site.perMinute} uploads a minute`, who, a, now); return { refused: { retryAfter: w, message: `The site is receiving too many image uploads (at most ${c.site.perMinute} a minute from everyone together); try again in ${w} s` } }; }
+      w = bytes.wait("site", reserve, now);
+      if (w) { siteLog(`${c.site.mbPerHour} MB an hour`, who, a, now); return { refused: { retryAfter: w, message: `The site has received as much image data as it takes in an hour (${c.site.mbPerHour} MB from everyone together); try again in ${w} s` } }; }
+      account.take(who, 1, now); ip.take(a, 1, now); count.take("site", 1, now); bytes.take("site", reserve, now);
+      return { settle(received: number) { if (received < reserve) bytes.give("site", reserve - received); else if (received > reserve) bytes.take("site", received - reserve); } };
+    },
+  };
 }
 
 /**

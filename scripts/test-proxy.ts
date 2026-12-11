@@ -21,11 +21,13 @@ const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
 const A = "u-you", B = "u-joshbot";
 let failures = 0;
+/** Headers added to every request (the images block sets a forwarded client address). */
+let reqHeaders: Record<string, string> = {};
 
 async function req(as: string | null, method: string, path: string, body?: any, headers: Record<string, string> = {}) {
   const r = await fetch(`${FHIR}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-stoke-acting-as": as } : {}), ...headers },
+    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-stoke-acting-as": as } : {}), ...reqHeaders, ...headers },
     body: typeof body === "string" ? body : body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
@@ -1395,6 +1397,10 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const UP = process.argv[3] ?? process.env.FHIR_UPSTREAM;
   if (UP && /\.exe\.xyz/.test(UP)) throw new Error("Refusing to run against production");
   const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  // Uploads are limited per client address too. The proxy takes the address from X-Forwarded-For
+  // on a loopback connection, so each run uploads from its own address (198.18.0.0/15, a test range).
+  const fwd = () => ({ "x-forwarded-for": `198.${18 + Math.floor(Math.random() * 2)}.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}` });
+  reqHeaders = fwd();
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
   // Tokens are B's, so these runs don't add to A's token list (which the agent block reads).
   const mintTok = async (scope: string) => {
@@ -1550,18 +1556,37 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     assert("…the deletion is logged", logs.some((l) => l.includes(`Binary/${gifId}`)), logs.join(" | "));
     x = await fetch(`${FHIR}/Binary/${gifId}`, { headers: { accept: "image/*" } });
     assert("…and it is gone", x.status === 404, String(x.status));
-    expect("clean up: the comment", (await req(A, "DELETE", `Communication/${cm.json.id}`)).status, 200);
+    // An image pasted into a comment after the scan, before the delete: the re-check finds it.
+    const race = await req(B, "POST", "Binary", img("image/gif", GIF, ctx)); // B: A has used much of its upload allowance by now
+    expect("an image for the race check", race.status, 201, race.json);
+    made.push(race.json.id);
+    let cm2: any;
+    s = await sweepBinaries({ upstream: UP, now: Date.now() + 25 * 3600_000, only: [race.json.id], log: (m) => logs.push(m), afterScan: async () => {
+      cm2 = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: ctx }], payload: [{ contentString: `pasted ![late](/fhir/Binary/${race.json.id})` }] });
+    } });
+    assert("an image referenced between the scan and the delete is kept", cm2?.status === 201 && s.deleted.length === 0 && s.kept[0] === race.json.id, JSON.stringify(s));
+    assert("…and that is logged", logs.some((l) => l.includes(`kept Binary/${race.json.id}`)), logs.slice(-2).join(" | "));
+    expect("clean up: the comments", (await req(A, "DELETE", `Communication/${cm.json.id}`)).status, 200);
+    if (cm2?.json?.id) await req(A, "DELETE", `Communication/${cm2.json.id}`);
   } else console.log("skip sweeper (needs the FHIR server's URL as the second argument)");
 
   console.log("## Rate limit");
   const cp = await req(null, "POST", "Practitioner", { resourceType: "Practitioner", name: [{ text: "Image rate test" }] });
-  let limited = 0;
-  for (let n = 0; n < 32; n++) {
-    const y = await req(cp.json.id, "POST", "Binary", img("image/gif", GIF, ctx));
-    if (y.status === 429) limited++;
-    else if (y.json?.id) await req(cp.json.id, "DELETE", `Binary/${y.json.id}`);
+  // Each from another address, so only the account's own limit applies. A run soon after another
+  // may meet the site-wide limit (60 a minute); that refusal is waited out, not counted.
+  let limited: Response | undefined, n = 0, siteWaits = 0;
+  while (n < 40 && !limited) {
+    const y = await fetch(`${FHIR}/Binary`, { method: "POST", headers: { "content-type": "application/fhir+json", "x-stoke-acting-as": cp.json.id, ...fwd() }, body: JSON.stringify(img("image/gif", GIF, ctx)) });
+    const j = await y.json().catch(() => null);
+    if (y.status === 429 && /^The site/.test(j?.issue?.[0]?.diagnostics ?? "") && siteWaits++ < 70) { await new Promise((res) => setTimeout(res, 1000 * Number(y.headers.get("retry-after") ?? 1))); continue; }
+    n++;
+    if (y.status === 429) limited = Object.assign(y, { outcome: j });
+    else if (j?.id) await req(cp.json.id, "DELETE", `Binary/${j.id}`);
   }
-  assert("uploads past the burst are refused (429)", limited >= 1, `${limited} refused`);
+  const why = (limited as any)?.outcome?.issue?.[0]?.diagnostics ?? "";
+  assert("uploads past the account's burst are refused (429)", Boolean(limited) && n >= 31 && /this account/.test(why), `${n} uploads; ${why}`);
+  assert("…with Retry-After", Number(limited?.headers.get("retry-after")) > 0, String(limited?.headers.get("retry-after")));
+  reqHeaders = {};
 
   // Clean up: the uploader (A, or B for the token uploads) may delete for a day.
   for (const id of made.filter((id) => id !== jpegId && id !== gifId)) if ((await req(A, "DELETE", `Binary/${id}`)).status === 403) await req(B, "DELETE", `Binary/${id}`);
