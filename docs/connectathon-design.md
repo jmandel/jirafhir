@@ -43,3 +43,7 @@ Inside an event, the sidebar lists only the event and its tracks. Not in scope: 
   - Decision items D1–D10 with their evidence and stated/inferred labels.
   - The 3 open GitHub issues (#13, #22, #23) and the December 17 proposals as issues in the track space, linked to their sources.
 - Every imported record carries its Confluence page id or URL and the import date.
+
+## Next (decided Dec 11)
+
+Track and event pages move from form responses to wiki pages (`Composition`, subject = the track or event Group, Markdown sections). Roles and scenarios become coded sections, so sign-up choices are still generated from them. Leads stay Group members. The track template becomes a page template. The kickoff call becomes an `Appointment` in the Calendar round. Sign-up stays a form.

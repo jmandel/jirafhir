@@ -1,6 +1,6 @@
 # Next round: live events, subscriptions, presence, co-editing (and a path to wiki pages)
 
-Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Subscriptions everywhere** (browser tabs too); **Markdown source editor** (CodeMirror-style with live preview, also for the future wiki); first co-editing target is **the shared Connectathon form pages**. Builds on `docs/live-events-design.md` (presence decisions) and `docs/security-model.md`.
+Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Subscriptions everywhere** (browser tabs too); **Markdown source editor** (CodeMirror-style with live preview, also for the future wiki); first co-editing target was the shared Connectathon form pages; **changed Dec 11: those pages become wiki pages (Composition), and co-editing targets wiki pages first** (section 6 is pulled forward). Builds on `docs/live-events-design.md` (presence decisions) and `docs/security-model.md`.
 
 ## Principles
 
