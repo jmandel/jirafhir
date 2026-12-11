@@ -6,27 +6,27 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
 
 - **Storage:** an unmodified HAPI FHIR JPA server (R4, Postgres) is the only datastore. There is no application database.
 - **Bun server (~370 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
-  - **Write rules:** only Task, Communication and Basic can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules:
+  - **Write rules:** only Task, Communication, Basic and Group can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules:
     - Tasks are open to everyone.
-    - Only a comment's sender may edit or delete it. The exception is deleting an issue, which takes its comments with it.
+    - Only a comment's sender may edit or delete it. The exception is deleting the resource a comment is on, which takes its comments with it.
     - Sprints are open to everyone, and saved filters only to their author.
-    - Projects are read-only, apart from bumping the issue counter by one.
+    - Spaces (Groups) can't be created or deleted. An update may bump the issue counter by one, or add and remove members (open to everyone for now); nothing else may change.
   - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by, `Communication.sender` and a saved filter's `author`.
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
 - **Browser:** all reads and writes are FHIR REST calls. The in-app FHIR traffic inspector (key `i`) shows each one.
 
-Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
+Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
 
 ## Resource mappings
 
 | Jira concept | FHIR | Detail |
 |---|---|---|
 | Issue | `Task` | One resource per issue (table below) |
-| Comment | `Communication` | `partOf` → Task, `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown), `recipient` → each @-mentioned Practitioner |
+| Comment | `Communication` | `partOf` → Task (or any other resource), `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown), `recipient` → each @-mentioned Practitioner |
 | User / account | `Practitioner` | `name.text`, optional GitHub login (extension + identifier) and avatar in `photo`. Anyone can pick or create one; no passwords |
-| Project | `Basic` (code `project`) | `identifier` = project key; extensions for name, description, lead, colour, source, issue counter |
-| Sprint | `Basic` (code `sprint`) | `subject` → project; extensions for state (future/active/closed), period, goal |
+| Space (Jira's project) | `Group` (`type` practitioner, `actual` true) | `identifier` = space key, `name`, `member.entity` → each Practitioner who reported, was assigned or commented there; extensions for description, lead, colour, source, issue counter |
+| Sprint | `Basic` (code `sprint`) | `subject` → the space's Group; extensions for state (future/active/closed), period, goal |
 | Saved filter | `Basic` (code `filter`) | `code.text` = name, `author` → Practitioner, extension holds the JQL text |
 | Activity / history | `Task/_history` | Versions diffed in the browser ("X changed Status: To Do → In Progress") |
 | Audit record | `Provenance` | One per write: `target` = the exact version written (`Task/x/_history/7`), `agent.who` = the acting Practitioner, `activity` = CREATE or UPDATE (v3-DataOperation), `recorded` = when |
@@ -37,7 +37,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Field | Element |
 |---|---|
 | Key (SIG-23) | `identifier` (issue-key system) |
-| Project | `groupIdentifier` |
+| Space | `groupIdentifier` (the space key) |
 | Summary | `description` |
 | Description | `note[0].text` (Markdown) |
 | Status column | `businessStatus` (Backlog, To Do, In Progress, In Review, Done), mirrored into `status` (draft, ready, in-progress, completed) |
@@ -49,19 +49,19 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Created / updated / resolved / due | `authoredOn` / `lastModified` / `executionPeriod.end` / `restriction.period.end` |
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
 
-A link is stored once, as an `issue-link` extension on the issue it was made from. The other issue finds it with `Task?link-target=Task/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
+A link is stored once, as an `issue-link` extension on the issue it was made from. Its target is a Reference to any resource: usually another issue, but it may be a space, a form or a response. The other side finds it with `Task?link-target={Type}/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
 
 **Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
-- CodeSystems and ValueSets: `kind` (project, sprint, filter), `issue-type`, `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
-- A StructureDefinition for each extension, with its context (Task, Basic or Practitioner), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference(Task)).
+- CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type`, `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
+- A StructureDefinition for each extension, with its context (Task, Basic, Group or Practitioner), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource).
 - An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
 - The FHIR view of an issue has **Validate** buttons that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 
 **Custom SearchParameters** (`scripts/search-params.ts`, created over REST before loading data):
 - `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`) and `Task.resolution` (`statusReason`)
-- `Task.link-target` (inward links), `Task.due` (`restriction.period.end`), `Task.rank`
+- `Task.link-target` (inward links, from any resource type), `Task.due` (`restriction.period.end`), `Task.rank`
 - `Task.priority-order` and `Task.status-order`: numbers computed with FHIRPath `iif()`, because token sorts are alphabetical (`asap` < `routine` < `stat` < `urgent`)
-- `Basic.sprint-state`, `Basic.project-key`
+- `Basic.sprint-state`. Spaces need none: `Group?identifier=…/sid/project-key|SIG` is a standard search.
 
 ## FHIR features doing the work
 
@@ -79,13 +79,13 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - The compiled URL is shown under the query box.
 - **Concurrency:**
   - Every edit is a `PUT` with `If-Match: W/"version"`. On a 412 the app re-reads, re-applies its change and retries.
-  - Issue keys come from a counter on the project's Basic resource, bumped under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key. `If-None-Exist` on the key guards against duplicates.
+  - Issue keys come from a counter on the space's Group, bumped under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key. `If-None-Exist` on the key guards against duplicates.
   - HAPI answers a stale `If-Match` with 409 Conflict, not the 412 the spec describes, so the app treats both as "someone else saved first".
 - **Transactions:**
   - Completing a sprint moves every open issue in one Bundle, each entry with `ifMatch`.
-  - Creating an issue bumps the project counter and creates the Task in one Bundle.
+  - Creating an issue bumps the space's counter and creates the Task in one Bundle.
   - Deleting an issue removes the Task, its Communications and their Provenance together.
-- **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. The History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
+- **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. History works the same for any resource type: the History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
 
 ## Rich text
 
@@ -98,7 +98,7 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - GitHub-flavoured Markdown: headings, emphasis, strikethrough, lists, task lists, tables, code blocks, quotes, autolinks, images by URL, and sanitized inline HTML such as `<details>` and `<kbd>`.
 - Tracker references:
   - Issue keys (`SIG-23`) become live links that open the issue, struck through when Done.
-  - In GitHub-imported projects, `#123` resolves to that project's issue, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its project is loaded in the browser.
+  - In GitHub-imported spaces, `#123` resolves to that space's issue, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its space is loaded in the browser.
   - `@login` becomes a mention.
 - Editors have Write/Preview tabs, a toolbar, and `#` / `@` autocomplete.
 
@@ -116,7 +116,7 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - Extensions plus custom SearchParameters filled the gaps (sprint, label, summary text) without changing the server.
 
 **Friction**
-- **`Basic` as a catch-all:** projects, sprints and filters have no real FHIR home, so they're `Basic` resources whose meaning lives entirely in extensions.
+- **`Basic` as a catch-all:** sprints and filters have no real FHIR home, so they're `Basic` resources whose meaning lives entirely in extensions. Projects started that way too; they are now `Group`s (spaces), which gives them real membership and lets an R4 `Questionnaire.useContext` point at one.
 - **Missing search parameters in R4:** there are none for `Task.description` or `Communication.about`. Summary search needed a custom parameter, and comments use `partOf` rather than the semantically better `about`.
 - **Only four priority codes:** `Task.priority` can't represent Jira's five levels.
 - **HAPI merges `meta.tag` on update,** so a removed label would stick. Labels moved to an extension.
@@ -134,4 +134,4 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - **Authorization isn't FHIR's job:** the write rules and author stamping live in the proxy. The proxy reads the stored resource before each update or delete to check who owns it.
 - **Validation of free-text codes:** HAPI doesn't look codes up in a `fragment` CodeSystem, so `$validate` warns about every label.
 
-**Verdict:** a plain FHIR server was enough to build an interactive multi-user tracker: board, backlog, sprints, search, history, comments and concurrent editing. The friction was in modelling non-clinical concepts (everything ended up in `Basic` plus extensions) and in the gaps and performance of HAPI's `_filter`, not in core REST behaviour.
+**Verdict:** a plain FHIR server was enough to build an interactive multi-user tracker: board, backlog, sprints, search, history, comments and concurrent editing. The friction was in modelling non-clinical concepts (much of it ended up in `Basic` plus extensions) and in the gaps and performance of HAPI's `_filter`, not in core REST behaviour.

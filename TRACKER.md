@@ -22,6 +22,6 @@ Design: docs/workspace-design.md. Decisions: space-first navigation; spaces beco
 
 | Stream | Scope | Status |
 |---|---|---|
-| R: generalize | kind registry, generic comments/history/links/FHIR view, space-first shell and URLs (with redirects), Group migration + proxy rules | in progress |
+| R: generalize | kind registry, generic comments/history/links/FHIR view, space-first shell and URLs (with redirects), Group migration + proxy rules | done on branch, verified on a local copy of production data (migration, proxy test, browser smoke and write tests at 1440 and 412 px). Production: deploy, then `migrate-spaces.ts` and `conformance.ts` against HAPI |
 | F: forms engine | builder, fill renderer (enableWhen, required), response table and summaries, $extract mapping, as standalone modules under src/forms | in progress |
 | I: integrate | Forms section in the space shell, form requests (fill-form Tasks), bug-report form → issue, Inbox, cross-kind search | after R and F |
