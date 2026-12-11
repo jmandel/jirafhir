@@ -11,12 +11,14 @@ import { ViaAgent } from "../agent/AgentMenu";
 import { viaOf } from "../agent/model";
 import { kindOfSpace, tracksOfEvent } from "../connectathon/data";
 
-/** Home: every space (each event with its tracks under it), then your work. */
+/** Home: your work, then every space (each event with its tracks under it). */
 export function Home() {
   const all = useStore((s) => s.spaces);
   return (
     <div className="page w-list home-page">
       <div className="page-head"><h1>Home</h1></div>
+      <h2 className="section-h">Your work</h2>
+      <YourWork />
       <h2 className="section-h">Spaces</h2>
       <ul className="space-list">
         {spacesInOrder(all).map(({ space: p, depth }) => {
@@ -32,8 +34,6 @@ export function Home() {
           );
         })}
       </ul>
-      <h2 className="section-h">Your work</h2>
-      <YourWork />
     </div>
   );
 }
