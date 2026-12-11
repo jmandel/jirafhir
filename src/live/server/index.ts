@@ -134,7 +134,7 @@ export function liveEvents(d: LiveDeps) {
         return json({ resourceType: "Bundle", type: "searchset", total: mine.length, entry: mine.map((s) => ({ resource: subs.statusOf(s), search: { mode: "match" } })) });
       }
       if (req.method === "GET" || req.method === "HEAD") return; // reads and searches: HAPI
-      if (req.method === "PATCH") return refuse(405, "not-supported", "Subscriptions are changed with PUT");
+      if (req.method === "PATCH") return refuse(403, "forbidden", "Subscriptions are changed with PUT Subscription/<id> (the whole resource), not PATCH");
       // Writes: one Subscription at a time.
       m = /^Subscription(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(path);
       if (!m) return refuse(403, "forbidden", `Conditional and bulk requests (${req.method} ${path}) are not allowed; address one Subscription by id`);
