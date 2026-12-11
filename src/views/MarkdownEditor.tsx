@@ -4,8 +4,8 @@ import { useStore } from "../store";
 import { Avatar, TypeIcon } from "../ui";
 
 /** Markdown textarea with Write / Preview, a small toolbar, and @person / #issue autocomplete. */
-export function MarkdownEditor({ value, onChange, onSubmit, onCancel, project, placeholder = "Markdown supported", minRows = 4, autoFocus, id }: {
-  value: string; onChange: (v: string) => void; onSubmit?: () => void; onCancel?: () => void; project?: string;
+export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, placeholder = "Markdown supported", minRows = 4, autoFocus, id }: {
+  value: string; onChange: (v: string) => void; onSubmit?: () => void; onCancel?: () => void; space?: string;
   placeholder?: string; minRows?: number; autoFocus?: boolean; id?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -35,10 +35,10 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, project, p
     const issues = Object.values(data).flatMap((d) => [...d.issues.values()]);
     return issues
       .filter((i) => !trigger.q || i.key.toLowerCase().includes(trigger.q) || i.summary.toLowerCase().includes(trigger.q))
-      .sort((a, b) => Number(a.project !== project) - Number(b.project !== project) || Number(!a.key.toLowerCase().startsWith(trigger.q)) - Number(!b.key.toLowerCase().startsWith(trigger.q)) || b.rank - a.rank)
+      .sort((a, b) => Number(a.space !== space) - Number(b.space !== space) || Number(!a.key.toLowerCase().startsWith(trigger.q)) - Number(!b.key.toLowerCase().startsWith(trigger.q)) || b.rank - a.rank)
       .slice(0, 8)
       .map((i) => ({ insert: `${i.key} `, node: <><TypeIcon type={i.type} /> <b className="mono">{i.key}</b> <span className="ellipsis">{i.summary}</span></> }));
-  }, [trigger, dismissed, users, data, project]);
+  }, [trigger, dismissed, users, data, space]);
   useEffect(() => setHi(0), [trigger?.from, trigger?.q]);
 
   const apply = (next: string, selStart: number, selEnd = selStart) => {
@@ -118,7 +118,7 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, project, p
           )}
         </div>
       ) : (
-        <div className="md-preview">{value.trim() ? <Markdown text={value} project={project} /> : <span className="muted">Nothing to preview</span>}</div>
+        <div className="md-preview">{value.trim() ? <Markdown text={value} space={space} /> : <span className="muted">Nothing to preview</span>}</div>
       )}
       <div className="md-help muted small">Markdown: **bold**, _italic_, `code`, lists, tables, task lists · <b>#</b> references an issue · <b>@</b> mentions someone</div>
     </div>

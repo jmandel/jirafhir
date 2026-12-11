@@ -1,10 +1,10 @@
 // Mapping between Jira concepts and plain FHIR R4 resources.
 //
-//   Project  -> Basic (code=project), identifier = project key
-//   Sprint   -> Basic (code=sprint), subject = project
+//   Space    -> Group (type=practitioner, actual=true), identifier = space key, member = Practitioner
+//   Sprint   -> Basic (code=sprint), subject = the space's Group
 //   User     -> Practitioner
-//   Issue    -> Task  (groupIdentifier = project key, identifier = issue key)
-//   Comment  -> Communication (partOf = Task)
+//   Issue    -> Task  (groupIdentifier = space key, identifier = issue key)
+//   Comment  -> Communication (partOf = Task, or any other resource)
 //   Activity -> Task/_history (version diffs)
 
 export const BASE = "https://jirafhir.exe.xyz/fhir";
@@ -19,14 +19,15 @@ export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
 export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
 export const CS_RESOLUTION = `${NS}/CodeSystem/resolution`;
 export const SYS_ISSUE_KEY = `${NS}/sid/issue-key`;
-export const SYS_PROJECT_KEY = `${NS}/sid/project-key`;
+/** Space key (SIG, IGP): Group.identifier and Task.groupIdentifier. The URL predates spaces. */
+export const SYS_SPACE_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
 export const EXT = {
   sprint: `${NS}/StructureDefinition/sprint`,
   points: `${NS}/StructureDefinition/story-points`,
   rank: `${NS}/StructureDefinition/rank`,
   link: `${NS}/StructureDefinition/issue-link`,
-  projectName: `${NS}/StructureDefinition/project-name`,
+  // Space extensions on Group; the URLs predate spaces (they were Basic projects).
   projectLead: `${NS}/StructureDefinition/project-lead`,
   projectDesc: `${NS}/StructureDefinition/project-description`,
   projectColor: `${NS}/StructureDefinition/project-color`,
@@ -80,7 +81,14 @@ export const PRIORITIES: { id: Priority; name: string }[] = [
   { id: "routine", name: "Low" },
 ];
 
+/**
+ * `target` is a Task id for a link to another issue, or `Type/id` for a link to any other
+ * resource (a form, a response, ...). The extension stores a full Reference either way.
+ */
 export interface IssueLink { type: "blocks" | "is blocked by" | "relates to" | "duplicates" | "is duplicated by"; target: string }
+/** IssueLink.target -> Reference.reference, and back. */
+export const linkRef = (target: string) => (target.includes("/") ? target : `Task/${target}`);
+export const linkTarget = (ref: string) => (ref?.startsWith("Task/") ? ref.slice(5) : ref);
 /** A link is stored once, on the issue it was made from; the other issue shows the inverse. */
 export const LINK_INVERSE: Record<IssueLink["type"], IssueLink["type"]> = {
   blocks: "is blocked by", "is blocked by": "blocks", "relates to": "relates to", duplicates: "is duplicated by", "is duplicated by": "duplicates",
@@ -90,7 +98,7 @@ export interface Issue {
   id: string;
   versionId?: string;
   key: string;
-  project: string;
+  space: string; // space key (Task.groupIdentifier)
   summary: string;
   description: string;
   type: IssueType;
@@ -114,10 +122,11 @@ export interface Issue {
   raw?: any;
 }
 
-export interface Project { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; counter: number; raw?: any }
-export interface Sprint { id: string; versionId?: string; project: string; name: string; goal?: string; state: "future" | "active" | "closed"; start?: string; end?: string; raw?: any }
+export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; counter: number; members: string[]; raw?: any }
+export interface Sprint { id: string; versionId?: string; space: string /* Group id */; name: string; goal?: string; state: "future" | "active" | "closed"; start?: string; end?: string; raw?: any }
 export interface User { id: string; name: string; login?: string; avatar?: string }
-export interface Comment { id: string; issue: string; author?: string; body: string; created: string; raw?: any }
+/** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
+export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
 
 const ext = (r: any, url: string) => (r.extension || []).find((e: any) => e.url === url);
 
@@ -129,7 +138,7 @@ export function taskToIssue(t: any): Issue {
     id: t.id,
     versionId: t.meta?.versionId,
     key: t.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value ?? t.id,
-    project: t.groupIdentifier?.value ?? "",
+    space: t.groupIdentifier?.value ?? "",
     summary: t.description ?? "",
     description: t.note?.[0]?.text ?? "",
     type: (t.code?.coding?.find((c: any) => c.system === CS_ISSUE_TYPE)?.code ?? "task") as IssueType,
@@ -146,7 +155,7 @@ export function taskToIssue(t: any): Issue {
     parent: t.partOf?.[0]?.reference?.replace("Task/", ""),
     links: (t.extension || []).filter((e: any) => e.url === EXT.link).map((e: any) => ({
       type: e.extension?.find((x: any) => x.url === "type")?.valueCode,
-      target: e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference?.replace("Task/", ""),
+      target: linkTarget(e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference),
     })),
     created: t.authoredOn ?? t.meta?.lastUpdated,
     updated: t.lastModified ?? t.meta?.lastUpdated,
@@ -168,7 +177,7 @@ export function issueToTask(i: Issue): any {
     { url: EXT.rank, valueDecimal: i.rank },
     ...i.labels.map((l) => ({ url: EXT.label, valueCoding: { system: CS_LABEL, code: l } })),
     ...(i.modifiedBy ? [{ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${i.modifiedBy}` } }] : []),
-    ...i.links.map((l) => ({ url: EXT.link, extension: [{ url: "type", valueCode: l.type }, { url: "target", valueReference: { reference: `Task/${l.target}` } }] })),
+    ...i.links.map((l) => ({ url: EXT.link, extension: [{ url: "type", valueCode: l.type }, { url: "target", valueReference: { reference: linkRef(l.target) } }] })),
   ];
   const otherIds = (i.raw?.identifier || []).filter((x: any) => x.system !== SYS_ISSUE_KEY && x.system !== SYS_SOURCE);
   if (i.source) otherIds.push({ system: SYS_SOURCE, value: i.source });
@@ -177,7 +186,7 @@ export function issueToTask(i: Issue): any {
     ...(i.id ? { id: i.id } : {}),
     extension,
     identifier: [{ system: SYS_ISSUE_KEY, value: i.key }, ...otherIds],
-    groupIdentifier: { system: SYS_PROJECT_KEY, value: i.project },
+    groupIdentifier: { system: SYS_SPACE_KEY, value: i.space },
     status: res?.taskStatus ?? col.taskStatus,
     ...(res ? { statusReason: { coding: [{ system: CS_RESOLUTION, code: res.id, display: res.name }], text: res.name } } : {}),
     businessStatus: { coding: [{ system: CS_COLUMN, code: col.id, display: col.name }], text: col.name },
@@ -197,18 +206,39 @@ export function issueToTask(i: Issue): any {
   return t;
 }
 
-export function basicToProject(b: any): Project {
+export function groupToSpace(g: any): Space {
   return {
-    id: b.id,
-    versionId: b.meta?.versionId,
-    key: b.identifier?.find((i: any) => i.system === SYS_PROJECT_KEY)?.value,
-    name: ext(b, EXT.projectName)?.valueString,
-    description: ext(b, EXT.projectDesc)?.valueMarkdown ?? "",
-    lead: ext(b, EXT.projectLead)?.valueReference?.reference?.replace("Practitioner/", ""),
-    color: ext(b, EXT.projectColor)?.valueString ?? "#0C66E4",
-    source: ext(b, EXT.projectSource)?.valueUrl,
-    counter: ext(b, EXT.issueCounter)?.valueInteger ?? 0,
-    raw: b,
+    id: g.id,
+    versionId: g.meta?.versionId,
+    key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value,
+    name: g.name ?? g.id,
+    description: ext(g, EXT.projectDesc)?.valueMarkdown ?? "",
+    lead: ext(g, EXT.projectLead)?.valueReference?.reference?.replace("Practitioner/", ""),
+    color: ext(g, EXT.projectColor)?.valueString ?? "#0C66E4",
+    source: ext(g, EXT.projectSource)?.valueUrl,
+    counter: ext(g, EXT.issueCounter)?.valueInteger ?? 0,
+    members: (g.member || []).map((m: any) => m.entity?.reference?.replace("Practitioner/", "")).filter(Boolean),
+    raw: g,
+  };
+}
+
+/** A space as a Group: a set of Practitioners (its members), with the space's settings in extensions. */
+export function spaceToGroup(s: Space): any {
+  return {
+    resourceType: "Group",
+    ...(s.id ? { id: s.id } : {}),
+    extension: [
+      ...(s.description ? [{ url: EXT.projectDesc, valueMarkdown: s.description }] : []),
+      { url: EXT.projectColor, valueString: s.color },
+      ...(s.source ? [{ url: EXT.projectSource, valueUrl: s.source }] : []),
+      ...(s.lead ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${s.lead}` } }] : []),
+      { url: EXT.issueCounter, valueInteger: s.counter },
+    ],
+    identifier: [{ system: SYS_SPACE_KEY, value: s.key }],
+    type: "practitioner",
+    actual: true,
+    name: s.name,
+    member: s.members.map((id) => ({ entity: { reference: `Practitioner/${id}` } })),
   };
 }
 
@@ -217,7 +247,7 @@ export function basicToSprint(b: any): Sprint {
   return {
     id: b.id,
     versionId: b.meta?.versionId,
-    project: b.subject?.reference?.replace("Basic/", ""),
+    space: b.subject?.reference?.replace(/^(Group|Basic)\//, ""), // Basic: before the move to Group
     name: b.code?.text ?? "Sprint",
     goal: ext(b, EXT.sprintGoal)?.valueString,
     state: ext(b, EXT.sprintState)?.valueCode ?? "future",
@@ -232,7 +262,7 @@ export function sprintToBasic(s: Sprint): any {
     resourceType: "Basic",
     ...(s.id ? { id: s.id } : {}),
     code: { coding: [{ system: CS_KIND, code: "sprint" }], text: s.name },
-    subject: { reference: `Basic/${s.project}` },
+    subject: { reference: `Group/${s.space}` },
     extension: [
       ...(s.goal ? [{ url: EXT.sprintGoal, valueString: s.goal }] : []),
       { url: EXT.sprintState, valueCode: s.state },
@@ -255,6 +285,7 @@ export function commToComment(c: any): Comment {
   return {
     id: c.id,
     issue: c.partOf?.[0]?.reference?.replace("Task/", ""),
+    about: c.partOf?.[0]?.reference ?? "",
     author: c.sender?.reference?.replace("Practitioner/", ""),
     body: c.payload?.[0]?.contentString ?? "",
     created: c.sent ?? c.meta?.lastUpdated,

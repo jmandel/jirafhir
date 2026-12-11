@@ -8,7 +8,7 @@ export const SEARCH_PARAMS: { id: string; base: string; code: string; type: stri
   { id: "task-note", base: "Task", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
   { id: "task-label", base: "Task", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
   { id: "task-resolution", base: "Task", code: "resolution", type: "token", expression: "Task.statusReason", description: "Resolution of a Done issue (done, wontdo, duplicate, cannotreproduce)" },
-  { id: "task-link-target", base: "Task", code: "link-target", type: "reference", expression: `Task.extension('${EXT.link}').extension('target').value`, target: ["Task"], description: "Issue this one links to (blocks, relates to, duplicates); search it to find inward links" },
+  { id: "task-link-target", base: "Task", code: "link-target", type: "reference", expression: `Task.extension('${EXT.link}').extension('target').value`, description: "What this issue links to (blocks, relates to, duplicates): another issue or any other resource; search it to find inward links" },
   { id: "task-due", base: "Task", code: "due", type: "date", expression: "Task.restriction.period.end", description: "Due date" },
   { id: "task-rank", base: "Task", code: "rank", type: "number", expression: `Task.extension('${EXT.rank}').value`, description: "Backlog order" },
   // Token sorts are alphabetical (asap < routine < stat < urgent), so ORDER BY priority and
@@ -16,7 +16,6 @@ export const SEARCH_PARAMS: { id: string; base: string; code: string; type: stri
   { id: "task-priority-order", base: "Task", code: "priority-order", type: "number", expression: "Task.priority.select(iif($this = 'stat', 1, iif($this = 'asap', 2, iif($this = 'urgent', 3, 4))))", description: "Priority as a number: 1 Highest (stat) to 4 Low (routine)" },
   { id: "task-status-order", base: "Task", code: "status-order", type: "number", expression: `Task.businessStatus.coding.where(system = '${CS_COLUMN}').code.select(iif($this = 'backlog', 1, iif($this = 'todo', 2, iif($this = 'inprogress', 3, iif($this = 'review', 4, 5)))))`, description: "Workflow column as a number: 1 Backlog to 5 Done" },
   { id: "basic-sprint-state", base: "Basic", code: "sprint-state", type: "token", expression: `Basic.extension('${EXT.sprintState}').value`, description: "Sprint state (future, active, closed)" },
-  { id: "basic-identifier-proj", base: "Basic", code: "project-key", type: "token", expression: "Basic.identifier", description: "Project key" },
 ];
 
 export function searchParameter(sp: (typeof SEARCH_PARAMS)[number]) {

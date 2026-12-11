@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { COLUMNS, PRIORITIES, type ColumnId, type Issue } from "../model";
 import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, useStore } from "../store";
 import { Avatar, Icon, Picker, Popover, PriorityIcon, StatusLozenge, useUserOptions } from "../ui";
+// Generic list helpers live in the kit; re-exported for the issue views that already use them.
+export { SelectBox, moveFocus, useListEntryKeys, useSelection } from "./kit/ListView";
 
 export interface MenuAction { label: string; group: string; run: () => void; disabled?: boolean; hint?: string }
 
@@ -67,31 +69,6 @@ export function focusIssueSoon(id: string) {
   requestAnimationFrame(() => setTimeout(() => document.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(id)}"]`)?.focus(), 0));
 }
 
-/** Focus the next/previous element matching `selector` relative to `from`. */
-export function moveFocus(from: Element, selector: string, delta: number) {
-  const list = [...document.querySelectorAll<HTMLElement>(selector)];
-  const ix = list.indexOf(from as HTMLElement);
-  const to = list[Math.max(0, Math.min(list.length - 1, ix + delta))];
-  to?.focus();
-  return to;
-}
-
-/** With nothing focused, j or k focuses the first issue so the list can be driven from the keyboard. */
-export function useListEntryKeys(selector: string) {
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => {
-      if ((e.key !== "j" && e.key !== "k") || e.metaKey || e.ctrlKey || e.altKey) return;
-      const a = document.activeElement;
-      if (a && a !== document.body) return;
-      if (document.querySelector(".modal, .popover")) return;
-      const first = document.querySelector<HTMLElement>(selector);
-      if (first) { e.preventDefault(); first.focus(); }
-    };
-    document.addEventListener("keydown", on);
-    return () => document.removeEventListener("keydown", on);
-  }, [selector]);
-}
-
 /** Keys shared by board cards, backlog rows and result rows. Returns true if handled. */
 export function commonIssueKeys(e: React.KeyboardEvent, i: Issue, open: () => void) {
   if (e.metaKey || e.ctrlKey || e.altKey) return false;
@@ -112,38 +89,6 @@ export function commonIssueKeys(e: React.KeyboardEvent, i: Issue, open: () => vo
   return false;
 }
 
-/** Selection checkbox with shift-click range support (the parent decides what a range is). */
-export function SelectBox({ checked, label, onToggle }: { checked: boolean; label: string; onToggle: (range: boolean) => void }) {
-  return (
-    <input type="checkbox" className="sel-box" checked={checked} aria-label={label}
-      onClick={(e) => { e.stopPropagation(); onToggle(e.shiftKey); }} onChange={() => {}} onKeyDown={(e) => e.stopPropagation()} />
-  );
-}
-
-/** Selection with Gmail/Jira semantics: click toggles, shift extends a range from the last toggled item. */
-export function useSelection(order: string[]) {
-  const [sel, setSel] = useState<Set<string>>(new Set());
-  const anchor = useRef<string | null>(null);
-  const toggle = (id: string, range = false) => {
-    const from = anchor.current; // read now: the updater below runs after the anchor moves
-    setSel((cur) => {
-      const next = new Set(cur);
-      if (range && from && order.includes(from)) {
-        const [a, b] = [order.indexOf(from), order.indexOf(id)].sort((x, y) => x - y);
-        const on = !cur.has(id) || cur.has(from);
-        for (const x of order.slice(a, b + 1)) on ? next.add(x) : next.delete(x);
-      } else if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-    anchor.current = id;
-  };
-  // Drop ids that are no longer listed (filtered out, deleted).
-  const visible = new Set(order);
-  const current = new Set([...sel].filter((id) => visible.has(id)));
-  return { sel: current, toggle, set: (ids: string[]) => { setSel(new Set(ids)); anchor.current = ids[ids.length - 1] ?? null; }, clear: () => { setSel(new Set()); anchor.current = null; } };
-}
-
 /** Bulk-change bar: every change is one FHIR transaction across the selected Tasks. */
 export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear: () => void; onSaved?: (saved: Issue[]) => void }) {
   const data = useStore((s) => s.data);
@@ -151,9 +96,9 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const userOptions = useUserOptions();
   const [busy, setBusy] = useState<string | null>(null);
   if (!issues.length) return null;
-  const projects = [...new Set(issues.map((i) => i.project))];
-  const oneProject = projects.length === 1 ? data[projects[0]] : undefined;
-  const sprints = (oneProject?.sprints ?? []).filter((s) => s.state !== "closed");
+  const spaces = [...new Set(issues.map((i) => i.space))];
+  const oneSpace = spaces.length === 1 ? data[spaces[0]] : undefined;
+  const sprints = (oneSpace?.sprints ?? []).filter((s) => s.state !== "closed");
   const labelsInSel = [...new Set(issues.flatMap((i) => i.labels))].sort();
   const allLabels = [...new Set(Object.values(data).flatMap((d) => [...d.issues.values()].flatMap((i) => i.labels)))].sort();
   const n = issues.length;
@@ -173,11 +118,11 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
       <Picker options={COLUMNS.map((c) => ({ value: c.id, label: c.name, icon: <StatusLozenge column={c.id} /> }))} onPick={(c: ColumnId) => run(`status → ${COLUMNS.find((x) => x.id === c)!.name}`, () => ({ column: c }))} search={false} className="btn btn-sm" title="Change status of the selected issues">Status <Icon name="chevron" size={12} /></Picker>
       <Picker options={userOptions} onPick={(v) => run(`assignee → ${v ? getState().users.get(v)?.name ?? v : "Unassigned"}`, () => ({ assignee: v }))} className="btn btn-sm" width={300} title="Assign the selected issues">Assignee <Icon name="chevron" size={12} /></Picker>
       <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} onPick={(p) => run(`priority → ${PRIORITIES.find((x) => x.id === p)!.name}`, () => ({ priority: p }))} search={false} className="btn btn-sm">Priority <Icon name="chevron" size={12} /></Picker>
-      {oneProject ? (
+      {oneSpace ? (
         <Picker options={[{ value: undefined as string | undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]}
           onPick={(v) => run(`sprint → ${sprints.find((s) => s.id === v)?.name ?? "backlog"}`, (i) => ({ sprint: v, ...(v && i.column === "backlog" ? { column: "todo" as ColumnId } : !v && i.column === "todo" ? { column: "backlog" as ColumnId } : {}) }))}
           className="btn btn-sm">Sprint <Icon name="chevron" size={12} /></Picker>
-      ) : <button className="btn btn-sm" disabled title="Sprints belong to one project; select issues from a single project">Sprint</button>}
+      ) : <button className="btn btn-sm" disabled title="Sprints belong to one space; select issues from a single space">Sprint</button>}
       <Picker options={allLabels.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] }))}
         onCreate={(t) => { const l = t.toLowerCase().replace(/\s+/g, "-"); run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] })); }} placeholder="Add a label…" className="btn btn-sm">+ Label</Picker>
       {labelsInSel.length > 0 && <Picker options={labelsInSel.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`remove label ${l}`, (i) => ({ labels: i.labels.filter((x) => x !== l) }))} className="btn btn-sm">− Label</Picker>}

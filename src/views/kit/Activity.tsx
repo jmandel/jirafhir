@@ -1,0 +1,224 @@
+// Comments, History and "All" for any resource: comments are Communications whose partOf is
+// the resource, history is its `_history` diffed by its kind, and each version links to the
+// Provenance the proxy wrote for it.
+import React, { useEffect, useState } from "react";
+import type { Change, Kind } from "../../kinds";
+import type { Comment } from "../../model";
+import { Link } from "../../router";
+import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore } from "../../store";
+import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
+import { MarkdownEditor } from "../MarkdownEditor";
+
+/** The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x"). */
+export function Activity<T>({ kind, target, version, space, writable }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean }) {
+  const [tab, setTab] = useState<"all" | "comments" | "history">(kind.activity.comments ? "comments" : "history");
+  const tabs = kind.activity.comments ? (["all", "comments", "history"] as const) : (["history"] as const);
+  return (
+    <>
+      <div className="tabs" role="tablist">
+        {tabs.map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={`tab ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}>
+            {t === "all" ? "All" : t === "comments" ? "Comments" : "History"}
+          </button>
+        ))}
+      </div>
+      {tab !== "history" && <Comments kind={kind} target={target} version={version} space={space} writable={writable} withHistory={tab === "all"} />}
+      {tab === "history" && <History kind={kind} target={target} version={version} />}
+    </>
+  );
+}
+
+export function Comments<T>({ kind, target, version, space, writable, withHistory = false }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean; withHistory?: boolean }) {
+  const [list, setList] = useState<Comment[] | null>(null);
+  const [draft, setDraft] = useState("");
+  const [focused, setFocused] = useState(false);
+  const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const me = useStore((s) => s.me);
+  const [busy, setBusy] = useState(false);
+  const live = useStore((s) => s.live);
+  useEffect(() => { setList(null); loadComments(target).then(setList).catch(() => setList([])); }, [target]);
+  // Live: re-read the thread every few seconds (cheap, and it catches edits and deletes too).
+  useEffect(() => {
+    if (!live) return;
+    const sig = (cs: Comment[]) => cs.map((c) => `${c.id}@${c.raw?.meta?.versionId}`).join();
+    const t = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      loadComments(target, true).then((fresh) => setList((cur) => (cur && sig(cur) === sig(fresh) ? cur : fresh))).catch(() => {});
+    }, 7000);
+    return () => clearInterval(t);
+  }, [target, live]);
+  const post = async () => {
+    if (!draft.trim() || busy) return;
+    setBusy(true);
+    const c = await attempt("Could not post the comment", () => addComment(target, draft.trim()));
+    setBusy(false);
+    if (!c) return; // keep the draft
+    setList((cur) => [...(cur ?? []), c]);
+    setDraft("");
+    setFocused(false);
+  };
+  const saveEdit = async (c: Comment, text: string) => {
+    const n = await attempt("Could not save the comment", () => editComment(c, text));
+    if (!n) return;
+    setList((cur) => (cur ?? []).map((x) => (x.id === c.id ? n : x)));
+    setEdit(null);
+  };
+  const remove = async (c: Comment) => {
+    if (!(await attempt("Could not delete the comment", () => deleteComment(c).then(() => true)))) return;
+    setList((cur) => (cur ?? []).filter((x) => x.id !== c.id));
+  };
+  // The "All" tab interleaves the resource's versions with the comments, newest first.
+  const hist = useHistory(kind, target, version, withHistory);
+  const time = (iso?: string) => (iso ? Date.parse(iso) : 0);
+  const rows: { at: number; c?: Comment; h?: HistItem }[] = [
+    ...(list ?? []).map((c) => ({ at: time(c.created), c })),
+    ...(withHistory && hist ? hist.items.map((h) => ({ at: time(h.at), h })) : []),
+  ].sort((a, b) => b.at - a.at);
+  return (
+    <div className="comments">
+      {!writable && <button className="btn" onClick={() => requireAccount()}><Icon name="comment" /> Choose an account to comment</button>}
+      {writable && (
+        <div className="comment-new">
+          <Avatar id={me} size={32} />
+          <div className="grow">
+            {focused
+              ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} space={space} minRows={3} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
+              : <textarea className="input" rows={1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} readOnly />}
+            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim() || busy}>{busy ? "Saving…" : "Save"}</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
+          </div>
+        </div>
+      )}
+      {!list || (withHistory && !hist) ? <Spinner /> : !rows.length ? <div className="muted pad-v">No comments yet.</div> : rows.map(({ c, h }) => h ? <HistEntry key={`v${h.versionId}`} kind={kind} item={h} /> : c && (
+        <div key={c.id} className="comment">
+          <Avatar id={c.author} size={32} />
+          <div className="grow comment-body">
+            <div className="comment-head"><b><UserName id={c.author} /></b> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
+              {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir-console?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
+            </div>
+            {edit?.id === c.id ? (
+              <div>
+                <MarkdownEditor autoFocus value={edit.text} onChange={(text) => setEdit({ ...edit, text })} space={space} minRows={3} onCancel={() => setEdit(null)} />
+                <div className="row gap-sm">
+                  <button className="btn btn-primary btn-sm" onClick={() => saveEdit(c, edit.text)}>Save</button>
+                  <button className="btn btn-sm" onClick={() => setEdit(null)}>Cancel</button>
+                </div>
+              </div>
+            ) : <Markdown text={c.body} space={space} />}
+            {writable && c.author === me && edit?.id !== c.id && (
+              <div className="comment-actions">
+                <button className="link-btn small" onClick={() => setEdit({ id: c.id, text: c.body })}>Edit</button> ·{" "}
+                <button className="link-btn small" onClick={() => remove(c)}>Delete</button>
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- history ----------
+export interface HistItem { versionId: string; at: string; who?: string; changes?: Change[] } // no changes: the creating version
+
+/** The resource's versions from `_history`, diffed pairwise by its kind: newest first, the creation last. */
+export function useHistory<T>(kind: Kind<T>, target: string, version?: string, enabled = true) {
+  const [versions, setVersions] = useState<any[] | null>(null);
+  // Names in the diffs (people, sprints, issue keys) come from the store, so re-render when it fills in.
+  useStore((s) => s.users);
+  useStore((s) => s.data);
+  useEffect(() => { if (enabled) loadVersions(target).then(setVersions).catch(() => setVersions([])); }, [target, version, enabled]);
+  if (!versions) return null;
+  const parsed = versions.map((r) => kind.parse(r));
+  const items: HistItem[] = parsed.slice(1).map((v, k) => ({
+    versionId: versions[k + 1].meta?.versionId, at: versions[k + 1].meta?.lastUpdated, who: kind.activity.who(v, false),
+    changes: kind.activity.diff ? kind.activity.diff(parsed[k], v) : [],
+  })).reverse();
+  if (parsed[0]) items.push({ versionId: versions[0].meta?.versionId, at: kind.activity.created(parsed[0]) ?? versions[0].meta?.lastUpdated, who: kind.activity.who(parsed[0], true) });
+  return { versions, items };
+}
+
+const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir-console?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
+
+export function HistEntry({ kind, item: { versionId, at, who, changes }, prov }: { kind: Kind; item: HistItem; prov?: string }) {
+  // Versions written by the import scripts carry no editor.
+  const name = who ? <UserName id={who} /> : "System (import)";
+  return (
+    <div className="hist-entry">
+      <Avatar id={who} size={28} />
+      <div className="grow">
+        {!changes ? (
+          <div><b>{name}</b> created the {kind.name.toLowerCase()} <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span></div>
+        ) : <>
+          <div><b>{name}</b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span></div>
+          {changes.map((c) =>
+            c.text ? <DescriptionChange key={c.field} field={c.field} before={c.text[0]} after={c.text[1]} />
+            : c.added ? (
+              <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span>{" "}
+                {c.added.map((x) => <span key={"+" + x} className="hist-add">+ {x}</span>)}
+                {c.removed!.map((x) => <span key={"-" + x} className="hist-remove">− {x}</span>)}
+              </div>
+            )
+            : c.from != null && <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>)}
+        </>}
+      </div>
+    </div>
+  );
+}
+
+export function History<T>({ kind, target, version }: { kind: Kind<T>; target: string; version?: string }) {
+  const h = useHistory(kind, target, version);
+  const [prov, setProv] = useState(new Map<string, string>());
+  useEffect(() => { loadProvenance(target).then(setProv).catch(() => {}); }, [target, version]);
+  if (!h) return <Spinner />;
+  return (
+    <div className="history">
+      <p className="muted small">Read from <code>GET {target}/_history</code>: {h.versions.length} version{h.versions.length === 1 ? "" : "s"}, diffed client-side.</p>
+      {h.items.map((it) => <HistEntry key={it.versionId} kind={kind} item={it} prov={prov.get(it.versionId)} />)}
+    </div>
+  );
+}
+
+type DiffLine = { op: " " | "+" | "-" | "…"; text: string };
+/** Line diff (LCS over the lines between the common prefix and suffix), with one line of context each side. */
+function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a ? a.split("\n") : [], y = b ? b.split("\n") : [];
+  let p = 0;
+  while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  let s = 0;
+  while (s < x.length - p && s < y.length - p && x[x.length - 1 - s] === y[y.length - 1 - s]) s++;
+  const xm = x.slice(p, x.length - s), ym = y.slice(p, y.length - s);
+  const L = Array.from({ length: xm.length + 1 }, () => new Array<number>(ym.length + 1).fill(0));
+  for (let i = xm.length - 1; i >= 0; i--) for (let j = ym.length - 1; j >= 0; j--) L[i][j] = xm[i] === ym[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out: DiffLine[] = [];
+  if (p > 1) out.push({ op: "…", text: "" });
+  if (p > 0) out.push({ op: " ", text: x[p - 1] });
+  let i = 0, j = 0;
+  while (i < xm.length || j < ym.length) {
+    if (i < xm.length && j < ym.length && xm[i] === ym[j]) { out.push({ op: " ", text: xm[i] }); i++; j++; }
+    else if (j >= ym.length || (i < xm.length && L[i + 1][j] >= L[i][j + 1])) out.push({ op: "-", text: xm[i++] });
+    else out.push({ op: "+", text: ym[j++] });
+  }
+  if (s > 0) out.push({ op: " ", text: x[x.length - s] });
+  if (s > 1) out.push({ op: "…", text: "" });
+  return out;
+}
+
+function DescriptionChange({ field, before, after }: { field: string; before: string; after: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = lineDiff(before, after);
+  const plus = lines.filter((l) => l.op === "+").length, minus = lines.filter((l) => l.op === "-").length;
+  const pl = (k: number) => `${k} line${k === 1 ? "" : "s"}`;
+  const summary = !before ? `added (${pl(plus)})` : !after ? `removed (${pl(minus)})` : [plus && `+${pl(plus)}`, minus && `−${pl(minus)}`].filter(Boolean).join(", ");
+  const cls = { "+": "add", "-": "del", " ": "ctx", "…": "gap" };
+  return (
+    <div className="hist-change">
+      <span className="muted">{field}:</span> {summary}{" "}
+      <button className="link-btn small" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "Hide diff" : "Show diff"}</button>
+      {open && (
+        <pre className="desc-diff">
+          {lines.map((l, k) => <div key={k} className={`dl dl-${cls[l.op]}`}><span className="dl-op" aria-hidden>{l.op === "…" ? "" : l.op}</span>{l.op === "…" ? "⋯" : l.text || " "}</div>)}
+        </pre>
+      )}
+    </div>
+  );
+}

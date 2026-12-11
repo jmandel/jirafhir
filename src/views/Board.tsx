@@ -3,13 +3,13 @@ import { BOARD_COLUMNS, COLUMNS, type ColumnId, type Issue } from "../model";
 import { setQuery } from "../router";
 import { attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
-import { ProjectHeader, epicColor, useProjectData } from "./common";
+import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
 
 type GroupBy = "none" | "assignee" | "epic";
 
-export function Board({ projectKey }: { projectKey: string }) {
-  const { project, data } = useProjectData(projectKey);
+export function Board({ spaceKey }: { spaceKey: string }) {
+  const { space, data } = useSpaceData(spaceKey);
   const me = useStore((s) => s.me);
   const users = useStore((s) => s.users);
   const writable = useStore(canWrite);
@@ -51,7 +51,7 @@ export function Board({ projectKey }: { projectKey: string }) {
     }));
   }, [visible, groupBy, users]);
 
-  if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
 
   // Calendar days from today to the sprint's last day, both local.
   const daysLeft = active?.end ? Math.round((parseDate(active.end.slice(0, 10)).getTime() - new Date().setHours(0, 0, 0, 0)) / 864e5) : undefined;
@@ -123,7 +123,7 @@ export function Board({ projectKey }: { projectKey: string }) {
 
   return (
     <div className="page board-page">
-      <ProjectHeader project={project} crumb="Board" title={active ? active.name : `${project.key} board`}
+      <SpaceHeader space={space} view="board" title={active ? active.name : `${space.key} board`}
         actions={active && writable && <button className="btn" onClick={() => setCompleting(true)}>Complete sprint</button>}>
         {active && (
           <div className="sprint-meta">
@@ -131,7 +131,7 @@ export function Board({ projectKey }: { projectKey: string }) {
             {active.end && <span className="chip"><Icon name="clock" size={14} /> {daysLeft! > 0 ? `${daysLeft} day${daysLeft === 1 ? "" : "s"} remaining` : daysLeft === 0 ? "Ends today" : `ended ${fmtDate(active.end)}`}</span>}
           </div>
         )}
-      </ProjectHeader>
+      </SpaceHeader>
 
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search board" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search board" /></div>
@@ -197,7 +197,7 @@ export function Board({ projectKey }: { projectKey: string }) {
                       if (over && drag!.over!.index >= k) out.push(<div key="slot" className="drop-slot" />);
                       return out;
                     })()}
-                    {c === "todo" && lane.id === lanes[0].id && writable && <QuickCreate projectKey={projectKey} sprint={active?.id} />}
+                    {c === "todo" && lane.id === lanes[0].id && writable && <QuickCreate spaceKey={spaceKey} sprint={active?.id} />}
                   </div>
                 );
               })}
@@ -211,7 +211,7 @@ export function Board({ projectKey }: { projectKey: string }) {
           </div>
         )}
       </div>
-      {completing && active && <CompleteSprint projectKey={projectKey} sprintId={active.id} onClose={() => setCompleting(false)} />}
+      {completing && active && <CompleteSprint spaceKey={spaceKey} sprintId={active.id} onClose={() => setCompleting(false)} />}
     </div>
   );
 }
@@ -252,7 +252,7 @@ export function Card({ issue: i, epic, parent, draggable, dragging, onDragStart,
   );
 }
 
-function QuickCreate({ projectKey, sprint }: { projectKey: string; sprint?: string }) {
+function QuickCreate({ spaceKey, sprint }: { spaceKey: string; sprint?: string }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
@@ -262,7 +262,7 @@ function QuickCreate({ projectKey, sprint }: { projectKey: string; sprint?: stri
     if (busy) return;
     setBusy(true);
     // Clear only once the issue exists, so a failed write keeps the text.
-    const created = await createIssue(projectKey, { summary: v.trim(), sprint, column: "todo" });
+    const created = await createIssue(spaceKey, { summary: v.trim(), sprint, column: "todo" });
     setBusy(false);
     if (created) setV("");
   };
@@ -276,8 +276,8 @@ function QuickCreate({ projectKey, sprint }: { projectKey: string; sprint?: stri
   );
 }
 
-export function CompleteSprint({ projectKey, sprintId, onClose }: { projectKey: string; sprintId: string; onClose: () => void }) {
-  const data = useStore((s) => s.data[projectKey]);
+export function CompleteSprint({ spaceKey, sprintId, onClose }: { spaceKey: string; sprintId: string; onClose: () => void }) {
+  const data = useStore((s) => s.data[spaceKey]);
   const sprint = data.sprints.find((s) => s.id === sprintId)!;
   const issues = [...data.issues.values()].filter((i) => i.sprint === sprintId && i.type !== "epic");
   const done = issues.filter((i) => i.column === "done").length;
@@ -301,7 +301,7 @@ export function CompleteSprint({ projectKey, sprintId, onClose }: { projectKey: 
       </div>
       <div className="modal-foot"><div className="grow" />
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); const ok = await attempt("Could not complete the sprint", () => completeSprint(projectKey, sprint, dest || undefined).then(() => true)); setBusy(false); if (ok) onClose(); }}>{busy ? "Completing…" : "Complete sprint"}</button>
+        <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); const ok = await attempt("Could not complete the sprint", () => completeSprint(spaceKey, sprint, dest || undefined).then(() => true)); setBusy(false); if (ok) onClose(); }}>{busy ? "Completing…" : "Complete sprint"}</button>
       </div>
     </Modal>
   );

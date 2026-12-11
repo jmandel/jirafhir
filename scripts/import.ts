@@ -1,9 +1,9 @@
-// Loads projects, users, sprints, issues and comments into the FHIR server.
+// Loads spaces (Groups), users, sprints, issues and comments into the FHIR server.
 // usage: bun scripts/import.ts http://localhost:8080/fhir
 import { readFileSync } from "fs";
 import {
-  CS_KIND, EXT, SYS_PROJECT_KEY, SYS_SOURCE, issueToTask, sprintToBasic,
-  type ColumnId, type Issue, type IssueType, type Resolution, type Sprint,
+  EXT, issueToTask, spaceToGroup, sprintToBasic,
+  type ColumnId, type Issue, type IssueType, type Resolution, type Space, type Sprint,
 } from "../src/model";
 import { SEARCH_PARAMS, searchParameter } from "./search-params";
 
@@ -70,22 +70,10 @@ local("u-importer", "Import Bot");
 local("u-joshbot", "joshbot");
 local("u-lloydbot", "lloydbot");
 
-// ---- projects ----
-const projects: any[] = [];
-function project(id: string, key: string, name: string, desc: string, color: string, source: string, lead: string, counter: number) {
-  projects.push({
-    resourceType: "Basic", id,
-    code: { coding: [{ system: CS_KIND, code: "project" }] },
-    identifier: [{ system: SYS_PROJECT_KEY, value: key }],
-    extension: [
-      { url: EXT.projectName, valueString: name },
-      { url: EXT.projectDesc, valueMarkdown: desc },
-      { url: EXT.projectColor, valueString: color },
-      { url: EXT.projectSource, valueUrl: source },
-      { url: EXT.projectLead, valueReference: { reference: `Practitioner/${lead}` } },
-      { url: EXT.issueCounter, valueInteger: counter },
-    ],
-  });
+// ---- spaces (Groups; members are filled in once issues and comments are known) ----
+const spaces: Space[] = [];
+function space(id: string, key: string, name: string, description: string, color: string, source: string, lead: string, counter: number) {
+  spaces.push({ id, key, name, description, color, source, lead, counter, members: [] });
 }
 
 const sprints: Sprint[] = [];
@@ -101,11 +89,11 @@ const daysAgo = (d: number) => new Date(now.getTime() - d * 864e5).toISOString()
   const P = "SIG";
   const sigPage = "https://build.fhir.org/signatures.html";
   const findings: any[] = JSON.parse(readFileSync(new URL("../data/sig-findings.json", import.meta.url).pathname, "utf8"));
-  project("proj-sig", P, "FHIR Digital Signatures (R6) review",
+  space("proj-sig", P, "FHIR Digital Signatures (R6) review",
     `A review of the R6 CI-build [Digital Signatures](${sigPage}) page (Security Work Group, heading for **Normative**).\n\nEach issue quotes the spec text it is about and proposes a resolution. The findings come from reading the page, its examples (including decoding the example JWS and certificate) and the pages it links to. They were filed by joshbot, with follow-up nitpicks from lloydbot, and were not copied from any existing tracker.`,
     "#6E5DC6", sigPage, "u-joshbot", 0);
-  sprints.push({ id: "sprint-sig-1", project: "proj-sig", name: "SIG Sprint 1 · Ballot triage", state: "active", start: daysAgo(3).slice(0, 10), end: daysAgo(-11).slice(0, 10), goal: "Triage the High-priority review findings before the next R6 ballot" });
-  sprints.push({ id: "sprint-sig-2", project: "proj-sig", name: "SIG Sprint 2 · Examples", state: "future", goal: "Rebuild the worked examples so they verify" });
+  sprints.push({ id: "sprint-sig-1", space: "proj-sig", name: "SIG Sprint 1 · Ballot triage", state: "active", start: daysAgo(3).slice(0, 10), end: daysAgo(-11).slice(0, 10), goal: "Triage the High-priority review findings before the next R6 ballot" });
+  sprints.push({ id: "sprint-sig-2", space: "proj-sig", name: "SIG Sprint 2 · Examples", state: "future", goal: "Rebuild the worked examples so they verify" });
   const epicIds = new Map<string, string>();
   let n = 0;
   const ordered = [...findings.filter((f) => f.type === "epic"), ...findings.filter((f) => f.type !== "epic")];
@@ -117,7 +105,7 @@ const daysAgo = (d: number) => new Date(now.getTime() - d * 864e5).toISOString()
     const examples = /example/i.test(f.epic ?? "") || (f.labels || []).includes("examples");
     const sprint = f.type === "epic" ? undefined : f.priority === "asap" || f.priority === "stat" ? "sprint-sig-1" : examples ? "sprint-sig-2" : undefined;
     issues.push({
-      id, key: `${P}-${n}`, project: P, type: f.type, summary: f.summary,
+      id, key: `${P}-${n}`, space: P, type: f.type, summary: f.summary,
       description: `${f.section ? `**Section:** ${f.section}\n\n` : ""}${f.description}`,
       column: f.type === "epic" ? "inprogress" : sprint ? "todo" : "backlog", priority: f.priority,
       labels: f.labels || [], links: [], rank: ix, parent, sprint,
@@ -129,7 +117,7 @@ const daysAgo = (d: number) => new Date(now.getTime() - d * 864e5).toISOString()
   const nitsPath = new URL("../data/sig-lloydbot.json", import.meta.url).pathname;
   const nits: { index: number; summary: string; comments: string[] }[] = (await Bun.file(nitsPath).exists()) ? JSON.parse(readFileSync(nitsPath, "utf8")) : [];
   for (const nit of nits) {
-    const issue = issues.find((i) => i.project === P && i.summary === nit.summary);
+    const issue = issues.find((i) => i.space === P && i.summary === nit.summary);
     if (!issue) { console.warn("lloydbot: no issue for", nit.summary); continue; }
     nit.comments.forEach((body, k) => comments.push({
       resourceType: "Communication", id: `c-${issue.id}-lloydbot-${k}`, status: "completed",
@@ -138,7 +126,7 @@ const daysAgo = (d: number) => new Date(now.getTime() - d * 864e5).toISOString()
       payload: [{ contentString: body }],
     }));
   }
-  projects.find((p) => p.id === "proj-sig").extension.find((e: any) => e.url === EXT.issueCounter).valueInteger = n;
+  spaces.find((p) => p.id === "proj-sig")!.counter = n;
 }
 
 // ---- sources 2 & 3: GitHub issue trackers ----
@@ -151,9 +139,9 @@ function importGithub(opts: { file: string; key: string; projId: string; name: s
   const P = opts.key;
   const active = `sprint-${P.toLowerCase()}-active`;
   const next = `sprint-${P.toLowerCase()}-next`;
-  sprints.push({ id: `sprint-${P.toLowerCase()}-prev`, project: opts.projId, name: `${P} Sprint 41`, state: "closed", start: daysAgo(24).slice(0, 10), end: daysAgo(11).slice(0, 10), goal: "Clear the triage queue" });
-  sprints.push({ id: active, project: opts.projId, name: `${P} Sprint 42`, state: "active", start: daysAgo(10).slice(0, 10), end: daysAgo(-4).slice(0, 10), goal: `Ship the approved ${opts.name} fixes` });
-  sprints.push({ id: next, project: opts.projId, name: `${P} Sprint 43`, state: "future" });
+  sprints.push({ id: `sprint-${P.toLowerCase()}-prev`, space: opts.projId, name: `${P} Sprint 41`, state: "closed", start: daysAgo(24).slice(0, 10), end: daysAgo(11).slice(0, 10), goal: "Clear the triage queue" });
+  sprints.push({ id: active, space: opts.projId, name: `${P} Sprint 42`, state: "active", start: daysAgo(10).slice(0, 10), end: daysAgo(-4).slice(0, 10), goal: `Ship the approved ${opts.name} fixes` });
+  sprints.push({ id: next, space: opts.projId, name: `${P} Sprint 43`, state: "future" });
   let maxN = 0;
 
   // epics derived from the most common topical labels
@@ -162,7 +150,7 @@ function importGithub(opts: { file: string; key: string; projId: string; name: s
     const id = `${P.toLowerCase()}-epic-${label.toLowerCase().replace(/[^a-z0-9]/g, "-")}`;
     epicIds.set(label, id);
     issues.push({
-      id, key: `${P}-E${epicIds.size}`, project: P, type: "epic", summary: `${label[0].toUpperCase()}${label.slice(1)} work`,
+      id, key: `${P}-E${epicIds.size}`, space: P, type: "epic", summary: `${label[0].toUpperCase()}${label.slice(1)} work`,
       description: `Groups every ${opts.repo} issue carrying the GitHub label **${label}**.`, column: "inprogress", priority: "urgent",
       labels: [label], links: [], rank: -100 + epicIds.size, created: data[0].createdAt, updated: now.toISOString(), reporter: "u-importer",
     });
@@ -187,7 +175,7 @@ function importGithub(opts: { file: string; key: string; projId: string; name: s
     const epicLabel = opts.epicLabels.find((l) => ln.includes(l));
     const body = (d.body || "").length > MAX_BODY ? d.body.slice(0, MAX_BODY) + "\n\n…(truncated)" : d.body || "";
     issues.push({
-      id: `${P.toLowerCase()}-${d.number}`, key: `${P}-${d.number}`, project: P, type, column,
+      id: `${P.toLowerCase()}-${d.number}`, key: `${P}-${d.number}`, space: P, type, column,
       priority: ln.includes("bug") ? "asap" : "urgent",
       summary: d.title, description: body,
       labels: ln.map((l) => l.toLowerCase().replace(/\s+/g, "-")),
@@ -209,14 +197,14 @@ function importGithub(opts: { file: string; key: string; projId: string; name: s
     });
   }
   // "Duplicate of #123" / "see #123" style references become issue links
-  for (const i of issues.filter((x) => x.project === P && x.type !== "epic")) {
+  for (const i of issues.filter((x) => x.space === P && x.type !== "epic")) {
     const refs = new Set([...i.description.matchAll(/(?:^|\s)#(\d{2,5})\b/g)].map((m) => Number(m[1])));
     for (const r of refs) {
       const target = `${P.toLowerCase()}-${r}`;
       if (target !== i.id && issues.some((x) => x.id === target)) i.links.push({ type: /duplicate/i.test(i.description) ? "duplicates" : "relates to", target });
     }
   }
-  project(opts.projId, P, opts.name, opts.desc, opts.color, `https://github.com/${opts.repo}/issues`, user(opts.lead), maxN);
+  space(opts.projId, P, opts.name, opts.desc, opts.color, `https://github.com/${opts.repo}/issues`, user(opts.lead), maxN);
 }
 
 importGithub({
@@ -230,9 +218,21 @@ importGithub({
   color: "#1F845A", lead: "cmoesel", epicLabels: [], sprintSize: 14,
 });
 
-console.log({ users: users.size, projects: projects.length, sprints: sprints.length, issues: issues.length, comments: comments.length });
-await transaction([...users.values(), ...projects, ...sprints.map((s) => sprintToBasic(s))]);
-console.log("users/projects/sprints loaded");
+// Members of a space: its lead and everyone who reported, was assigned or commented there.
+for (const sp of spaces) {
+  const ids = new Set<string>(sp.lead ? [sp.lead] : []);
+  const tasks = new Set<string>();
+  for (const i of issues.filter((x) => x.space === sp.key)) {
+    tasks.add(`Task/${i.id}`);
+    for (const id of [i.reporter, i.assignee]) if (id) ids.add(id);
+  }
+  for (const c of comments) if (tasks.has(c.partOf[0].reference)) ids.add(c.sender.reference.replace("Practitioner/", ""));
+  sp.members = [...ids].sort();
+}
+
+console.log({ users: users.size, spaces: spaces.length, sprints: sprints.length, issues: issues.length, comments: comments.length });
+await transaction([...users.values(), ...spaces.map(spaceToGroup), ...sprints.map((s) => sprintToBasic(s))]);
+console.log("users/spaces/sprints loaded");
 // epics first so partOf targets exist
 issues.sort((a, b) => (a.type === "epic" ? 0 : 1) - (b.type === "epic" ? 0 : 1));
 await transaction(issues.map((i) => issueToTask(i)), 10000); // one bundle: links point across issues

@@ -63,6 +63,8 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }) {
     external: "M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3.5h-9v-9H6",
     trash: "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9",
     settings: "M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4",
+    inbox: "M2 9h3.5l1 2h3l1-2H14M2 9l2-5.5h8L14 9v4.5H2z",
+    form: "M4 2h8v12H4zM6 5h4M6 8h4M6 11h2",
     home: "M2.5 7.5 8 3l5.5 4.5V13h-3.5V9.5h-4V13H2.5z",
     filter: "M2.5 3.5h11L9.5 8.5v4l-3 1.5v-5.5z",
     clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.5V8l2.5 1.5",

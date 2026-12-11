@@ -6,7 +6,7 @@
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
 import {
   COLUMNS, CS_COLUMN, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_SPRINT_STATE, EXT, ISSUE_TYPES, NS,
-  PROFILE_ISSUE, SYS_ISSUE_KEY, SYS_PROJECT_KEY, SYS_SOURCE,
+  PROFILE_ISSUE, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_SOURCE,
 } from "../src/model";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
@@ -53,9 +53,9 @@ const LINK_TYPES: Code[] = [
 ];
 
 const codeSystems = [
+  // Spaces were Basic resources with code "project" until Dec 2026; they are Groups now.
   codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in JiraFHIR, in Basic.code.", [
-    { code: "project", display: "Project", definition: "A project: identifier is the project key; extensions hold its name, lead, colour and issue counter." },
-    { code: "sprint", display: "Sprint", definition: "A sprint: subject is the project; extensions hold its state, period and goal." },
+    { code: "sprint", display: "Sprint", definition: "A sprint: subject is the space's Group; extensions hold its state, period and goal." },
     { code: "filter", display: "Saved filter", definition: "A saved JQL search: code.text is its name, author its owner, and the jql extension its query." },
   ]),
   codeSystem(CS_ISSUE_TYPE, "Issue type", "Jira issue types, carried in Task.code.",
@@ -88,7 +88,7 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Practitioner";
+type Ctx = "Task" | "Basic" | "Group" | "Practitioner";
 interface ExtDef { url: string; title: string; description: string; context: Ctx; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
@@ -96,12 +96,12 @@ const defs: ExtDef[] = [
   { url: EXT.rank, title: "Rank", description: "Order of the issue in the backlog and on the board; lower comes first. A decimal so an issue can be placed between two others without renumbering.", context: "Task", max: "1", type: "decimal" },
   { url: EXT.label, title: "Label", description: "A label on the issue. Repeats, one per label. Searchable as Task?label=.", context: "Task", max: "*", type: "Coding" },
   { url: EXT.modifiedBy, title: "Last modified by", description: "The Practitioner who saved this version. Stamped by the JiraFHIR proxy on every write; the matching Provenance resource is the full audit record.", context: "Task", max: "1", type: "Reference", targets: ["Practitioner"] },
-  { url: EXT.projectName, title: "Project name", description: "Display name of the project.", context: "Basic", max: "1", type: "string" },
-  { url: EXT.projectDesc, title: "Project description", description: "Description of the project, in Markdown.", context: "Basic", max: "1", type: "markdown" },
-  { url: EXT.projectLead, title: "Project lead", description: "The project lead.", context: "Basic", max: "1", type: "Reference", targets: ["Practitioner"] },
-  { url: EXT.projectColor, title: "Project colour", description: "CSS colour used for the project's avatar, e.g. #6E5DC6.", context: "Basic", max: "1", type: "string" },
-  { url: EXT.projectSource, title: "Project source", description: "Where the project's issues came from, e.g. a GitHub repository.", context: "Basic", max: "1", type: "url" },
-  { url: EXT.issueCounter, title: "Issue counter", description: "Number of the last issue key handed out; the next issue is KEY-(counter+1). Bumped under If-Match in the same transaction that creates the Task.", context: "Basic", max: "1", type: "integer" },
+  // A space is a Group; its name is Group.name. The URLs say "project" because spaces began as projects.
+  { url: EXT.projectDesc, title: "Space description", description: "Description of the space, in Markdown.", context: "Group", max: "1", type: "markdown" },
+  { url: EXT.projectLead, title: "Space lead", description: "The space's lead.", context: "Group", max: "1", type: "Reference", targets: ["Practitioner"] },
+  { url: EXT.projectColor, title: "Space colour", description: "CSS colour used for the space's avatar, e.g. #6E5DC6.", context: "Group", max: "1", type: "string" },
+  { url: EXT.projectSource, title: "Space source", description: "Where the space's issues came from, e.g. a GitHub repository.", context: "Group", max: "1", type: "url" },
+  { url: EXT.issueCounter, title: "Issue counter", description: "Number of the last issue key handed out in the space; the next issue is KEY-(counter+1). Bumped under If-Match in the same transaction that creates the Task.", context: "Group", max: "1", type: "integer" },
   { url: EXT.sprintGoal, title: "Sprint goal", description: "What the sprint aims to achieve.", context: "Basic", max: "1", type: "string" },
   { url: EXT.sprintState, title: "Sprint state", description: "future, active or closed. Searchable as Basic?sprint-state=.", context: "Basic", max: "1", type: "code", binding: CS_SPRINT_STATE },
   { url: EXT.sprintPeriod, title: "Sprint period", description: "Start and end dates of the sprint.", context: "Basic", max: "1", type: "Period" },
@@ -137,8 +137,8 @@ function sd(url: string, title: string, description: string, context: any[], ele
   };
 }
 
-// issue-link is complex: one "type" part (code) and one "target" part (Reference(Task)).
-const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another one (blocks, is blocked by, relates to, duplicates). Repeats, one per link. Stored on one side only; the other issue shows the inverse.",
+// issue-link is complex: one "type" part (code) and one "target" part (Reference to any resource).
+const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another issue or to any other resource, such as a form (blocks, is blocked by, relates to, duplicates). Repeats, one per link. Stored on one side only; the other side finds it with Task?link-target= and shows the inverse.",
   [{ type: "element", expression: "Task" }], [
     { id: "Extension", path: "Extension", short: "Issue link", definition: "A link from this issue to another one.", min: 0, max: "*" },
     { id: "Extension.extension", path: "Extension.extension", slicing: { discriminator: [{ type: "value", path: "url" }], rules: "closed" }, min: 2 },
@@ -146,10 +146,10 @@ const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another one
     { id: "Extension.extension:type.extension", path: "Extension.extension.extension", max: "0" },
     { id: "Extension.extension:type.url", path: "Extension.extension.url", fixedUri: "type" },
     { id: "Extension.extension:type.value[x]", path: "Extension.extension.value[x]", min: 1, type: [{ code: "code" }], binding: { strength: "required", valueSet: vsOf(CS_LINK_TYPE) } },
-    { id: "Extension.extension:target", path: "Extension.extension", sliceName: "target", short: "Linked issue", definition: "The other issue.", min: 1, max: "1" },
+    { id: "Extension.extension:target", path: "Extension.extension", sliceName: "target", short: "Linked issue or resource", definition: "The other issue, or any other resource.", min: 1, max: "1" },
     { id: "Extension.extension:target.extension", path: "Extension.extension.extension", max: "0" },
     { id: "Extension.extension:target.url", path: "Extension.extension.url", fixedUri: "target" },
-    { id: "Extension.extension:target.value[x]", path: "Extension.extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Task"] }] },
+    { id: "Extension.extension:target.value[x]", path: "Extension.extension.value[x]", min: 1, type: [{ code: "Reference" }] },
     { id: "Extension.url", path: "Extension.url", fixedUri: EXT.link },
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
@@ -161,7 +161,7 @@ const taskExts: [string, string, string][] = [
 ];
 const issueProfile = {
   resourceType: "StructureDefinition",
-  ...common(PROFILE_ISSUE, "Issue", "A Jira issue as a Task: the key in identifier, the project in groupIdentifier, the summary in description, the Markdown description in note, the column in businessStatus and the type in code."),
+  ...common(PROFILE_ISSUE, "Issue", "A Jira issue as a Task: the key in identifier, the space key in groupIdentifier, the summary in description, the Markdown description in note, the column in businessStatus and the type in code."),
   fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "Task",
   baseDefinition: "http://hl7.org/fhir/StructureDefinition/Task", derivation: "constraint",
   differential: { element: [
@@ -174,8 +174,8 @@ const issueProfile = {
     { id: "Task.identifier:issueKey.value", path: "Task.identifier.value", min: 1 },
     { id: "Task.identifier:source", path: "Task.identifier", sliceName: "source", short: "Where the issue was imported from, e.g. a GitHub issue URL", min: 0, max: "1" },
     { id: "Task.identifier:source.system", path: "Task.identifier.system", min: 1, fixedUri: SYS_SOURCE },
-    { id: "Task.groupIdentifier", path: "Task.groupIdentifier", short: "Project key", min: 1 },
-    { id: "Task.groupIdentifier.system", path: "Task.groupIdentifier.system", min: 1, fixedUri: SYS_PROJECT_KEY },
+    { id: "Task.groupIdentifier", path: "Task.groupIdentifier", short: "Space key (the space's Group.identifier)", min: 1 },
+    { id: "Task.groupIdentifier.system", path: "Task.groupIdentifier.system", min: 1, fixedUri: SYS_SPACE_KEY },
     { id: "Task.groupIdentifier.value", path: "Task.groupIdentifier.value", min: 1 },
     { id: "Task.partOf", path: "Task.partOf", short: "Epic or parent issue", max: "1" },
     { id: "Task.businessStatus", path: "Task.businessStatus", short: "Board column", min: 1, binding: { strength: "required", valueSet: vsOf(CS_COLUMN) } },

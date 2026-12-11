@@ -27,7 +27,7 @@ export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: strin
   const [cursor, setCursor] = useState(value.length);
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
-  const projects = useStore((s) => s.projects);
+  const projects = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
 
