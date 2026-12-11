@@ -14,10 +14,10 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 
 const theme = EditorView.theme({
-  "&": { fontSize: "14px", border: "1px solid var(--border-input, #8590a2)", borderRadius: "4px", background: "var(--bg, #fff)", height: "100%" },
-  "&.cm-focused": { outline: "2px solid var(--blue, #0c66e4)", outlineOffset: "-1px" },
+  "&": { fontSize: "14px", border: "1px solid var(--border-strong)", borderRadius: "4px", background: "var(--bg)", height: "100%" },
+  "&.cm-focused": { outline: "2px solid var(--blue)", outlineOffset: "-1px" },
   ".cm-scroller": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", lineHeight: "21px", overflow: "auto" },
-  ".cm-content": { padding: "10px 0", caretColor: "var(--text, #172b4d)" },
+  ".cm-content": { padding: "10px 0", caretColor: "var(--text)" },
   ".cm-line": { padding: "0 12px" },
   // Others' cursors: always labelled with the name (colour is only a hint).
   ".cm-ySelectionInfo": { opacity: 1, fontFamily: "system-ui, sans-serif", fontSize: "11px", top: "-1.35em", borderRadius: "3px", padding: "0 4px", whiteSpace: "nowrap" },

@@ -5,7 +5,7 @@ import { Popover } from "../../ui";
 export interface MenuItem { label: string; hint?: string; run?: () => void; href?: string; danger?: boolean }
 
 /** A button that opens a keyboard-navigable menu (↑ ↓ Home End, Esc closes, Tab leaves). */
-export function MenuButton({ label, children, items, head, className = "", width = 240 }: { label: string; children: React.ReactNode; items: MenuItem[]; head?: React.ReactNode; className?: string; width?: number }) {
+export function MenuButton({ label, children, items, head, foot, className = "", width = 240 }: { label: string; children: React.ReactNode; items: MenuItem[]; head?: React.ReactNode; foot?: React.ReactNode; className?: string; width?: number }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -35,6 +35,7 @@ export function MenuButton({ label, children, items, head, className = "", width
                 : <button key={it.label} role="menuitem" className={`menu-item ${it.danger ? "danger" : ""}`} onClick={() => { close(); it.run?.(); }}>{body}</button>;
             })}
           </div>
+          {foot}
         </Popover>
       )}
     </>

@@ -376,13 +376,38 @@ function SiteFooter() {
  * Who you are. Signed out, the button opens the account chooser directly; signed in, it shows
  * your name and a menu about your account only (site pages live in the sidebar and footer).
  */
+type Theme = "system" | "light" | "dark";
+/** System / Light / Dark, remembered in this browser (stoke.theme); index.html applies it before first paint. */
+function ThemeChoice() {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("stoke.theme") as Theme) || "system");
+  const pick = (t: Theme) => {
+    setTheme(t);
+    if (t === "system") localStorage.removeItem("stoke.theme"); else localStorage.setItem("stoke.theme", t);
+    (window as any).stokeApplyTheme?.();
+  };
+  return (
+    <div className="theme-choice">
+      <span id="theme-label">Theme</span>
+      <div className="seg" role="radiogroup" aria-labelledby="theme-label">
+        {(["system", "light", "dark"] as Theme[]).map((t) => (
+          <button key={t} role="radio" aria-checked={theme === t} className={theme === t ? "on" : ""} onClick={() => pick(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function AccountMenu(_: { onHelp: () => void }) {
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
   const user = useStore((s) => s.users.get(s.me));
   const live = useStore((s) => s.live);
   const name = user?.name ?? me;
-  if (!me) return <button className="btn btn-primary-subtle" aria-label="Choose account" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>;
+  if (!me) return (
+    <MenuButton label="Choose account" items={[{ label: "Choose an account…", hint: "No password: pick who you are", run: () => requireAccount() }]} foot={<ThemeChoice />} width={260} className="btn btn-primary-subtle">
+      <Icon name="user" /> <span>Choose account</span>
+    </MenuButton>
+  );
   const items: MenuItem[] = [
     { label: "My open issues", run: () => navigate(`/issues?q=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
     { label: "My agent tokens", run: () => navigate("/settings/agent-tokens") },
@@ -392,7 +417,7 @@ function AccountMenu(_: { onHelp: () => void }) {
   ];
   const head = <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{name}</b><div className="muted small">Everything you do here is recorded as {name}.</div></div></div>;
   return (
-    <MenuButton label={`Account: ${name}`} items={items} head={head} width={280} className="me-picker me-named">
+    <MenuButton label={`Account: ${name}`} items={items} head={head} foot={<ThemeChoice />} width={280} className="me-picker me-named">
       <Avatar id={me} size={28} title={false} /> <span className="me-name ellipsis">{name}</span>
     </MenuButton>
   );

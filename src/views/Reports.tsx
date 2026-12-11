@@ -5,7 +5,8 @@ import { useStore } from "../store";
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { SpaceHeader, useSpaceData } from "./common";
 
-const INK = "#172B4D", MID = "#579DFF", LIGHT = "#CCE0FF", GRID = "#DFE1E6", MUTED = "#626F86";
+// Theme colours (styles.css tokens), so the charts follow light and dark.
+const INK = "var(--text)", MID = "var(--chart-bar)", LIGHT = "var(--blue-subtle-2)", GRID = "var(--border)", MUTED = "var(--text-subtlest)";
 
 export function Reports({ spaceKey }: { spaceKey: string }) {
   const { space, data } = useSpaceData(spaceKey);

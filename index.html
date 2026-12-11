@@ -7,6 +7,19 @@
     <meta name="description" content="A workspace that lives in FHIR." />
     <link rel="icon" type="image/svg+xml" href="./src/logo.svg" />
     <link rel="stylesheet" href="./src/styles.css" />
+    <script>
+      // Theme before first paint: stoke.theme is "light", "dark" or "system" (the default, which follows the OS).
+      (function () {
+        var m = window.matchMedia("(prefers-color-scheme: dark)");
+        var apply = function () {
+          var t = localStorage.getItem("stoke.theme") || "system";
+          document.documentElement.dataset.theme = t === "dark" || (t === "system" && m.matches) ? "dark" : "light";
+        };
+        apply();
+        m.addEventListener("change", apply);
+        window.stokeApplyTheme = apply;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

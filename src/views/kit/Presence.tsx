@@ -2,7 +2,7 @@
 // quiet "… is editing" marker next to a section someone else has an editor open on.
 import React from "react";
 import { useStore } from "../../store";
-import { Icon } from "../../ui";
+import { AV_COLORS, Icon } from "../../ui";
 import { usePeople, type Person } from "../../live/presenceClient";
 
 const MAX_SHOWN = 4;
@@ -18,7 +18,6 @@ function AgentIcon({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
-const AV_COLORS = ["#0052CC", "#00875A", "#5243AA", "#DE350B", "#FF8B00", "#00A3BF", "#6554C0", "#172B4D"];
 
 /** "Ada" or "Ada via agent (Claude)" (the ViaAgent wording). */
 export const personName = (p: Person) => (p.via ? `${p.name} via agent (${p.via.label})` : p.name);
