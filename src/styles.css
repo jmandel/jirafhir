@@ -925,3 +925,52 @@ thead .fr-sticky { background: var(--bg-sunken); }
 @media (max-width: 1100px) {
   .form-page .issue-cols { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* agent pivots: the agent menu, its preview, token manager, "via agent" and the footer */
+.icon-btn.agent-btn { color: #a54800; }
+.icon-btn.agent-btn:hover, .icon-btn.agent-btn.open { background: #fff3eb; color: #8a3c00; }
+.icon-btn.agent-btn:focus-visible { outline: 2px solid #a54800; outline-offset: 1px; }
+.agent-menu { display: flex; flex-direction: column; padding: 4px 0; }
+.agent-menu-head { display: flex; align-items: center; gap: 6px; padding: 6px 12px 8px; font-size: 12px; font-weight: 600; color: #a54800; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.agent-menu .menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; color: var(--text); text-decoration: none; }
+.agent-menu a.menu-item { flex-direction: row; flex-wrap: wrap; column-gap: 4px; align-items: center; }
+.agent-menu a.menu-item .small { flex-basis: 100%; }
+.agent-menu .menu-item .small { overflow-wrap: anywhere; }
+.agent-menu .menu-item:focus-visible { outline: none; background: #fff3eb; box-shadow: inset 2px 0 0 #a54800; }
+.agent-menu-foot { border-top: 1px solid var(--border); margin-top: 4px; font-size: 13px; color: var(--blue) !important; }
+.agent-preview .modal-head h2 { color: var(--text); }
+.agent-preview .modal-head h2 .icon { color: #a54800; }
+.agent-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, .6fr); gap: 12px 16px; margin-bottom: 12px; }
+.agent-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.agent-field .field-label { font-size: 12px; font-weight: 600; color: var(--text-subtle); }
+.agent-scopes { border: 0; padding: 0; margin: 0; min-width: 0; }
+.agent-scopes legend { padding: 0; margin-bottom: 4px; }
+.agent-scope { display: flex; gap: 8px; align-items: flex-start; padding: 4px 6px; border-radius: var(--radius); cursor: pointer; }
+.agent-scope.on { background: #fff3eb; }
+.agent-scope input { margin-top: 3px; accent-color: #a54800; }
+.agent-scope span { min-width: 0; overflow-wrap: anywhere; }
+.agent-text textarea { font-size: 12px; line-height: 17px; min-height: 260px; white-space: pre; overflow: auto; }
+.agent-noacct { background: var(--bg-sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 12px; }
+.agent-noacct p { margin: 0 0 8px; }
+.agent-done ul { padding-left: 18px; }
+.agent-preview .modal-foot { flex-wrap: wrap; }
+.agent-preview .modal-foot a { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 800px) { .agent-settings { grid-template-columns: minmax(0, 1fr); } .agent-text textarea { min-height: 200px; } }
+.via-agent { color: #a54800; font-weight: 500; }
+.site-footer { padding: 16px 32px 24px; border-top: 1px solid var(--border); margin-top: 24px; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
+@media (max-width: 800px) { .site-footer { padding: 12px 16px 20px; } }
+.about-agents { align-items: flex-start; background: #fff3eb; border: 1px solid #f5c9a6; border-radius: var(--radius-lg); padding: 4px 8px 4px 16px; margin-bottom: 16px; max-width: 900px; }
+.about-agents p { margin: 8px 0; }
+.tokens-page { max-width: 1000px; }
+.token-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--border); }
+.token-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 4px; border-bottom: 1px solid var(--border); }
+.token-row.token-revoked, .token-row.token-expired { opacity: .7; }
+.token-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.token-scope { overflow-wrap: anywhere; }
+.token-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 2px 0 0; }
+.token-facts div { display: flex; gap: 6px; }
+.token-facts dt { color: var(--text-subtlest); }
+.token-facts dd { margin: 0; }
+.token-secret { background: var(--bg-sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; overflow-wrap: anywhere; }
+.token-secret code { background: none; word-break: break-all; }
+@media (max-width: 600px) { .agent-create.form-grid { grid-template-columns: minmax(0, 1fr); } }

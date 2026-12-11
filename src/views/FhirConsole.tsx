@@ -4,6 +4,7 @@ import { taskToIssue } from "../model";
 import { Link, useLocation, setQuery } from "../router";
 import { Icon } from "../ui";
 import { JsonView, OutcomeView } from "./JsonView";
+import { AgentMenu, consoleTarget } from "../agent/AgentMenu";
 
 const EXAMPLES = [
   ["Spaces and their members", "Group?identifier=https://jirafhir.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
@@ -73,7 +74,7 @@ export function FhirConsole() {
   const task = body?.resourceType === "Task" ? taskToIssue(body) : undefined;
   return (
     <div className="page console-page">
-      <div className="page-head"><h1>FHIR console</h1><p className="muted">The app has no database of its own. Try the same reads it makes; the proxy is read-only for anything except Task, Communication and Basic.</p></div>
+      <div className="page-head"><div className="row"><h1>FHIR console</h1><div className="grow" /><AgentMenu target={consoleTarget({ path: clean(q), resourceType: body?.resourceType, total: body?.total })} /></div><p className="muted">The app has no database of its own. Try the same reads it makes; the proxy is read-only for anything except Task, Communication and Basic.</p></div>
       <form className="console-form" onSubmit={(e) => { e.preventDefault(); open(path); }}>
         <span className="mono muted">GET /fhir/</span>
         <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false} aria-label="FHIR request path" />

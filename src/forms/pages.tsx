@@ -24,6 +24,7 @@ import { authorOf, canonicalOf, formTitle, isPublic, issueOf, ownerOf, requestOf
 import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
+import { AgentMenu, formTarget, responseTarget } from "../agent/AgentMenu";
 
 export const spaceFormsUrl = (key: string) => `/s/${key}/forms`;
 /** While a form or response page is open, the sidebar shows its space. */
@@ -323,7 +324,8 @@ export function FormPage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} />
+      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined}
+        agent={formTarget({ form: q, space: spaceKey ? { key: spaceKey, name: spaces.find((s) => s.key === spaceKey)?.name ?? spaceKey } : undefined })} />
       {asking && <RequestDialog q={q} onClose={() => setAsking(false)} onDone={() => setTick((t) => t + 1)} />}
     </div>
   );
@@ -437,7 +439,10 @@ export function FormFillPage({ id }: { id: string }) {
   return (
     <div className="page fill-page">
       <header className="ff-head fill-head">
-        <div className="crumbs small">{space ? <>{space.name} · </> : null}<Link to={`/forms/${q.id}`}>Form page</Link>{q.version && Number(q.version) > 1 ? ` · version ${q.version}` : ""}</div>
+        <div className="row gap-sm">
+          <div className="crumbs small grow">{space ? <>{space.name} · </> : null}<Link to={`/forms/${q.id}`}>Form page</Link>{q.version && Number(q.version) > 1 ? ` · version ${q.version}` : ""}</div>
+          <AgentMenu target={formTarget({ form: q, request: request ? { ref: `Task/${request}`, key: ask?.key } : undefined, space: space ? { key: space.key, name: space.name } : undefined })} />
+        </div>
         <h1 className="ff-title">{formTitle(q)}</h1>
         {q.description && <Markdown className="ff-desc" text={q.description} />}
         {ask && <p className="fill-request small"><TypeIcon type="fill-form" /> <UserName id={ask.reporter} /> asked <UserName id={ask.assignee} /> to fill this in ({ask.key}{ask.due ? `, due ${fmtDate(ask.due)}` : ""}).{ask.column === "done" ? " That request is already done." : ""}</p>}
@@ -506,7 +511,7 @@ export function ResponsePage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} />
+      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })} />
     </div>
   );
 }

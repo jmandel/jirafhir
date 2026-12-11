@@ -17,6 +17,9 @@ import { DetailLayout, Field } from "./kit/Detail";
 import { LinkedItems } from "./kit/Links";
 import { spaceHome, spaceUrl } from "./common";
 import { RequestPanel } from "../forms/pages";
+import { ViaAgent, issueTargetFor } from "../agent/AgentMenu";
+import { viaOf } from "../agent/model";
+import { requestedForm } from "../forms/requests";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -174,7 +177,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
-            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /></>}</div>
+            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
             {i.resolved && i.column === "done" && <div>Resolved {fmtDate(i.resolved)}</div>}
             <div className="mono">Task/{i.id} · version {i.versionId}</div>
             {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : "Source"}</a>}
@@ -182,7 +185,8 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   </>;
 
   return (
-    <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}>
+    <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
+      agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
           <div className="modal-head"><h2>Delete {i.key}?</h2></div>

@@ -8,6 +8,8 @@ import { Link } from "../../router";
 import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore } from "../../store";
 import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
 import { MarkdownEditor } from "../MarkdownEditor";
+import { ViaAgent } from "../../agent/AgentMenu";
+import { viaOf } from "../../agent/model";
 
 /** The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x"). */
 export function Activity<T>({ kind, target, version, space, writable }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean }) {
@@ -92,7 +94,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
         <div key={c.id} className="comment">
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
-            <div className="comment-head"><b><UserName id={c.author} /></b> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
+            <div className="comment-head"><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
               {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir-console?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
             </div>
             {edit?.id === c.id ? (
@@ -118,7 +120,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
 }
 
 // ---------- history ----------
-export interface HistItem { versionId: string; at: string; who?: string; changes?: Change[] } // no changes: the creating version
+export interface HistItem { versionId: string; at: string; who?: string; changes?: Change[]; via?: { device: string; label: string } } // no changes: the creating version
 
 /** The resource's versions from `_history`, diffed pairwise by its kind: newest first, the creation last. */
 export function useHistory<T>(kind: Kind<T>, target: string, version?: string, enabled = true) {
@@ -130,18 +132,20 @@ export function useHistory<T>(kind: Kind<T>, target: string, version?: string, e
   if (!versions) return null;
   const parsed = versions.map((r) => kind.parse(r));
   const items: HistItem[] = parsed.slice(1).map((v, k) => ({
-    versionId: versions[k + 1].meta?.versionId, at: versions[k + 1].meta?.lastUpdated, who: kind.activity.who(v, false),
+    versionId: versions[k + 1].meta?.versionId, at: versions[k + 1].meta?.lastUpdated, who: kind.activity.who(v, false), via: viaOf(versions[k + 1]),
     changes: kind.activity.diff ? kind.activity.diff(parsed[k], v) : [],
   })).reverse();
-  if (parsed[0]) items.push({ versionId: versions[0].meta?.versionId, at: kind.activity.created(parsed[0]) ?? versions[0].meta?.lastUpdated, who: kind.activity.who(parsed[0], true) });
+  if (parsed[0]) items.push({ versionId: versions[0].meta?.versionId, at: kind.activity.created(parsed[0]) ?? versions[0].meta?.lastUpdated, who: kind.activity.who(parsed[0], true), via: viaOf(versions[0]) });
   return { versions, items };
 }
 
+type Prov = { id: string; via?: { device: string; label: string } };
 const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir-console?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
 
-export function HistEntry({ kind, item: { versionId, at, who, changes }, prov }: { kind: Kind; item: HistItem; prov?: string }) {
-  // Versions written by the import scripts carry no editor.
-  const name = who ? <UserName id={who} /> : "System (import)";
+export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p }: { kind: Kind; item: HistItem; prov?: Prov }) {
+  // Versions written by the import scripts carry no editor. An agent token's writes say so ("via agent").
+  const name = who ? <><UserName id={who} /><ViaAgent via={via ?? p?.via} /></> : "System (import)";
+  const prov = p?.id;
   return (
     <div className="hist-entry">
       <Avatar id={who} size={28} />
@@ -167,7 +171,7 @@ export function HistEntry({ kind, item: { versionId, at, who, changes }, prov }:
 
 export function History<T>({ kind, target, version }: { kind: Kind<T>; target: string; version?: string }) {
   const h = useHistory(kind, target, version);
-  const [prov, setProv] = useState(new Map<string, string>());
+  const [prov, setProv] = useState(new Map<string, Prov>());
   useEffect(() => { loadProvenance(target).then(setProv).catch(() => {}); }, [target, version]);
   if (!h) return <Spinner />;
   return (

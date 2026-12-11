@@ -8,6 +8,7 @@ import { Link } from "../../router";
 import { toast } from "../../store";
 import { Icon, Spinner } from "../../ui";
 import { JsonView, OutcomeView } from "../JsonView";
+import { AgentMenu, type AgentTarget } from "../../agent/AgentMenu";
 
 /** App view or FHIR view, remembered across pages; `f` toggles it. */
 export function useFhirMode() {
@@ -24,9 +25,11 @@ export function useFhirMode() {
   return [fhirMode, set] as const;
 }
 
-export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDelete, children }: {
+export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDelete, agent, children }: {
   kind: Kind<T>; item: T; crumbs: React.ReactNode; main: React.ReactNode; side: React.ReactNode;
-  onClose?: () => void; onDelete?: () => void; children?: React.ReactNode;
+  onClose?: () => void; onDelete?: () => void;
+  /** The agent menu's object (src/agent/targets.ts); shown next to the FHIR toggle. */
+  agent?: AgentTarget; children?: React.ReactNode;
 }) {
   const [fhirMode, setFhirMode] = useFhirMode();
   const raw = (item as any).raw ?? item;
@@ -41,6 +44,7 @@ export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDel
           <button className={!fhirMode ? "on" : ""} onClick={() => setFhirMode(false)} aria-pressed={!fhirMode}>{kind.name}</button>
           <button className={fhirMode ? "on" : ""} onClick={() => setFhirMode(true)} aria-pressed={fhirMode} title={`Show how this ${kind.name.toLowerCase()} is stored in FHIR (f)`}><Icon name="fhir" size={14} /> FHIR</button>
         </div>
+        {agent && <AgentMenu target={agent} />}
         <Link to={`/fhir-console?q=${encodeURIComponent(ref)}`} className="icon-btn" title="Open in FHIR console" onClick={onClose}><Icon name="external" /></Link>
         <button className="icon-btn" title="Copy link" onClick={copyLink}><Icon name="link" /></button>
         {onDelete && <button className="icon-btn" title={`Delete ${kind.name.toLowerCase()}`} onClick={onDelete}><Icon name="trash" /></button>}
