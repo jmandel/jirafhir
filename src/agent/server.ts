@@ -95,6 +95,7 @@ export function agentAuth(d: Deps) {
       case "Group": return r.id === groupId;
       case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
       case "Questionnaire": return spaceOf(r) === groupId;
+      case "Composition": return r.subject?.reference === `Group/${groupId}`;
       case "QuestionnaireResponse": { const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId); }
       case "Communication": {
         const about = r.partOf?.[0]?.reference as string | undefined;
@@ -116,7 +117,8 @@ export function agentAuth(d: Deps) {
   async function checkScope(w: AgentWrite, all: AgentWrite[], a: Agent) {
     const what = `${w.method} ${w.type}${w.id ? `/${w.id}` : ""}`;
     const refuse = (why: string) => d.deny(403, `The agent token “${a.label}” has scope ${formatScope(a.scope)}: ${why} (${what})`);
-    if (w.method === "PUT" && !w.ifMatch) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
+    // A PUT that changes a resource must name the version read; one that creates it (a page's first draft) has none to name.
+    if (w.method === "PUT" && !w.ifMatch && w.current) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
     const s = a.scope;
     if (s.kind === "account") return;
     if (s.kind === "form") {

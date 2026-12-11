@@ -64,3 +64,24 @@ export function ExtLink({ href, children }: { href?: string; children: React.Rea
   if (!href || !/^https?:\/\//.test(href)) return <>{children}</>;
   return <a href={href} target="_blank" rel="noreferrer">{children} <Icon name="external" size={12} /></a>;
 }
+
+/**
+ * One line of page text with its Markdown links ([label](url "title")) as links, the rest as plain
+ * text: the links row, a key date, the lede.
+ */
+export function InlineLinks({ text }: { text: string }) {
+  const out: React.ReactNode[] = [];
+  const re = /\[((?:\\.|[^\]])+)\]\((\S+?)(?:\s+"([^"]*)")?\)/g;
+  let at = 0, m: RegExpExecArray | null;
+  const plain = (s: string) => s.replace(/\\([\[\]])/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1");
+  while ((m = re.exec(text))) {
+    if (m.index > at) out.push(plain(text.slice(at, m.index)));
+    const label = plain(m[1]), href = m[2];
+    out.push(href.startsWith("/") ? <Link key={m.index} to={href}>{label}</Link>
+      : m[3] ? <span key={m.index} title={m[3]}><ExtLink href={href}>{label}</ExtLink></span> : <ExtLink key={m.index} href={href}>{label}</ExtLink>);
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push(plain(text.slice(at)));
+  return <>{out}</>;
+}
+

@@ -105,9 +105,9 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
   - The CRDT state itself is never stored: each session seeds from the saved text, and later joiners get saved text + buffered updates since that base.
 - **Checkpoints write the record:**
   - **Issue descriptions:** coalesced autosave (on pause, at most one version per ~60 s, and when the last editor leaves). The Provenance on that version lists every contributor in the session, including agents.
-  - **Shared form pages** (track page, report-out, event page):
-    - The draft is the stored `in-progress` QuestionnaireResponse, autosaved.
-    - **Publish** sets `completed` / `amended`. Dashboards, readiness checks and FMM 2 read only published versions, with "unpublished changes by …" shown.
+  - **Wiki pages** (including Connectathon track and event pages, since Dec 11):
+    - The draft is the page's shared draft Composition (`<page id>-draft`), autosaved (src/wiki/draft.ts).
+    - **Publish** (`POST Composition/<id>/$publish`) makes it the page's next version. Readers see published versions, with "unpublished changes by …" shown.
 - **External writes during a session** (an agent's PATCH, an API client):
   - The session receives the change event.
   - The text is merged 3-way into the live doc (base → external).
@@ -116,7 +116,7 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
 - **Crash safety:** a last-leave checkpoint, a local copy in each browser (IndexedDB) offered back on return, and durable drafts for forms. At worst, a few seconds of typing are lost if everyone leaves at once and the server restarts.
 - **Editor (decided):** a Markdown source editor (CodeMirror-style) with live preview, bound to the CRDT, storing Markdown. The future wiki uses the same editor.
 
-## 6. Path to Confluence-like wiki pages (future, designed for now)
+## 6. Confluence-like wiki pages (built Dec 11, stream W; co-editing is E4)
 
 - **A page is a `Composition`:**
   - `subject` = the space Group, `title`, `author`(s), `date`, `status` (`preliminary` | `final` | `amended`).
@@ -135,6 +135,10 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
   - full-text search (`_text` / custom SearchParameters)
   - restore a version; diff two versions by section
 - **Attachments, later:** `DocumentReference` + `Binary`, same proxy rules.
+- **Built (stream W, Dec 11):**
+  - Model and Markdown ↔ sections: `src/wiki/model.ts`. The editor edits the whole page as one Markdown text (CodeMirror 6, live preview). Text before the first `##` is the summary section (code `summary`); each `## Heading` is a section, coded by its heading text (Links, Description, Roles, Scenarios, Key dates, Details / Track details / Event details; case-insensitive); under Roles and Scenarios each `### Name` is a sub-section (code `role` / `scenario`, title = the name). Elsewhere `###` is plain Markdown in the section. Headings inside code fences are text. `<!-- … -->` are hints: kept in the source, never rendered.
+  - Page tree: `parent-page` + `page-order`. Templates are pages of type `wiki-template` in a space; "New page" copies one (`from-template` = Composition/<id>/_history/<n> as a uri). Home pages (category `home`) are the Connectathon event and track landing pages.
+  - Draft and publish: one module, `src/wiki/draft.ts` (getDraft, saveDraft with If-Match, publishDraft, discardDraft, useDraft); the proxy's `$publish` writes the page from the draft and deletes the draft in one transaction, with a Provenance naming the publisher and every contributor (the draft's `author[]`). Drafts are separate Compositions at a fixed id, so co-editing (E4) can work on the draft (PATCH works on it) without touching the published page.
 - **The kind registry gains `page`.** Comments, history, links, the FHIR view and agent pivots then work for pages unchanged.
 
 ## 7. Security additions

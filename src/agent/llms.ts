@@ -12,6 +12,7 @@ import { compileJql } from "../jql";
 import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
 import { CS_SPACE_KIND } from "../connectathon/model";
+import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
@@ -119,7 +120,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
-- Issue = Task (identifier = key like SIG-23, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Audit = Provenance.
+- Issue = Task (identifier = key like SIG-23, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Audit = Provenance.
 - Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIG-23
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
@@ -143,7 +144,7 @@ export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string>
   const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonSpaces(ctx)]);
   const sections: Record<LlmsSection, string> = {
     overview: `JiraFHIR is a Jira-style workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, JQL search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
-- The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, spaces ${o}/s/<KEY>)
+- The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
 - The FHIR console: ${o}/fhir-console?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
 
@@ -206,6 +207,24 @@ Filling a form as an agent:
 6. Amend later: PUT ${f}/QuestionnaireResponse/<id> with \`status\` amended and If-Match. Only the author may.
 Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an issue from each submitted response; the response then has ${EXT_FORM.responseIssue} → the Task.`,
 
+    pages: `A wiki page is a Composition (src/wiki/model.ts):
+- \`subject\` = the space Group, \`type\` ${CS_WIKI}|wiki-page (a template: |wiki-template), \`status\` final (amended once republished), \`title\`, \`author\` (everyone who wrote it), \`attester\` (mode official: who published this version), \`date\`.
+- \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, details; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title).
+- As one Markdown text: the summary, then "## <section title>" + its Markdown; under "## Roles" and "## Scenarios" each "### <name>" is a sub-section. "<!-- … -->" is a hint: kept, never shown.
+- The page tree: extension ${EXT_PAGE.parent} (valueReference Composition/<parent>) and ${EXT_PAGE.order} (valueDecimal). A page made from a template has ${EXT_PAGE.fromTemplate} (valueUri Composition/<template>/_history/<version>).
+- Read: GET ${f}/Composition/<id>; a space's pages: GET ${f}/Composition?subject=Group/<id>&status=final,amended; versions: GET ${f}/Composition/<id>/_history; who published each: GET ${f}/Provenance?target=Composition/<id>
+Editing is draft, then publish:
+1. The shared draft is Composition/<page id>-draft (status preliminary, extension ${EXT_PAGE.draftOf} → Composition/<page id>, same subject, type and category as the page). GET ${f}/Composition?_id=<page id>-draft (empty: no draft yet).
+2. Write it: PUT ${f}/Composition/<page id>-draft with the whole draft: a copy of the page (or the current draft) with status preliminary, the draft-of extension, your new title and sections. Send If-Match: W/"<draft versionId>" when the draft exists (409: someone else saved it since you read it; re-read, merge, retry); none when you create it. The proxy adds you to the draft's author list (its contributors), sets date and regenerates every section's \`text\` from the Markdown, so send the Markdown extension and leave \`text\` as it is.
+3. Show the person the change, and publish only after they confirm: POST ${f}/Composition/<page id>/$publish with If-Match: W/"<draft versionId>" and no body. The page gets the draft's title, sections and place in the tree as a new version (status amended), the draft is deleted, and one Provenance names the publisher and every contributor. A direct PUT or PATCH of a published page is refused (403).
+4. Discard a draft: DELETE ${f}/Composition/<page id>-draft.
+New page: POST ${f}/Composition with subject, type, status final, title and sections (from a template: copy its sections and add from-template). Delete: a transaction deleting the draft, the page's comments and the page; a page with child pages can't be deleted.
+Comments on a page are Communications with partOf Composition/<id>, as for issues.
+curl:
+curl -s -H 'Accept: application/fhir+json' '${f}/Composition/<id>'
+curl -s -X PUT '${f}/Composition/<id>-draft' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d @draft.json
+curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft versionId>"' -H 'Authorization: Bearer <TOKEN>'`,
+
     spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners and extensions for description, lead, colour and the issue counter.
 - All spaces: GET ${f}/Group?identifier=${SYS_SPACE_KEY}|
 - Its issues: GET ${f}/Task?group-identifier=<KEY>; open ones: &status:not=completed,cancelled
@@ -226,20 +245,20 @@ ${conf}`,
 
     connectathon: `HL7 Connectathons run in the workspace as spaces:
 - An event is a Group (a space) with \`code\` ${CS_SPACE_KIND}|event; each track is a Group with \`code\` ${CS_SPACE_KIND}|track and the part-of-event extension pointing at its event. Find them: GET ${f}/Group?code=${CS_SPACE_KIND}|track
-- Landing pages are form responses: the event's and each track's page is a QuestionnaireResponse (subject = the Group) to the event page or track page form. GET ${f}/QuestionnaireResponse?subject=Group/<track id>
+- Landing pages are wiki pages (section pages): the event's and each track's page is a Composition with subject = the Group and category ${CS_WIKI}|home. GET ${f}/Composition?subject=Group/<track id>&category=${CS_WIKI}|home&status=final,amended. A track page's "## Roles" and "## Scenarios" sections hold one "###" sub-section per role or scenario; those names are the sign-up form's choices, and publishing the page updates the form.
 - Leads are Group.member entries with the member-role extension = lead.
 - Sign-ups are QuestionnaireResponses to the track's participation form, with subject = the track Group: one response per system. The track's participants list is made from them.
 - Open questions are decision issues: Tasks with \`code\` ${CS_ISSUE_TYPE}|decision in the track space.
-- An agent helps a track by: signing a system up (fill the participation form), amending the track page, and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
+- An agent helps a track by: signing a system up (fill the participation form), editing the track page (its draft, then publish once the person confirms; section pages), and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
 ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
 Scopes, enforced on every write:
 - form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
 - issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
-- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its sprints, its forms and their responses, the counter bump that creates an issue).
+- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its sprints, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).
 - account: everything the account may write.
-Every agent PUT must carry If-Match (a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
+Every agent PUT that changes an existing resource must carry If-Match (a PUT that creates one, such as a page's first draft, needs none; a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
 
     subscriptions: `Instead of polling, subscribe. JiraFHIR implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).

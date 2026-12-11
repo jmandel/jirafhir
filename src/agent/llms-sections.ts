@@ -11,6 +11,7 @@ export const LLMS_SECTIONS = {
   comments: "Comments",
   links: "Links",
   forms: "Forms: filling, validation, requests, form → issue",
+  pages: "Wiki pages: reading, drafts, publishing",
   spaces: "Spaces",
   "search-params": "Custom SearchParameters",
   jql: "JQL → FHIR search",

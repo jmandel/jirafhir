@@ -5,12 +5,14 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "fs";
 import { dirname, join } from "path";
-import { buildItems, responseFrom, stateFromResponse } from "../forms/model";
+import { responseFrom } from "../forms/model";
 import { checkForm } from "../forms/tree";
+import { compositionToPage, entryNames, markdownToSections, pageComposition, sectionOf, sectionsToMarkdown, stripHints, type Page, type Section } from "../wiki/model";
 import { exampleParticipation } from "./examples";
-import { emptyTrack, eventFromResponse, eventResponse, participantFromResponse, realRoles, splitFirstSentence, trackFromResponse, trackResponse, type Track } from "./model";
-import { eventPageQuestionnaire, participationQuestionnaire, PP, trackPageQuestionnaire } from "./questionnaires";
-import { eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource } from "./source";
+import { participantFromResponse, splitFirstSentence, type Track } from "./model";
+import { participationQuestionnaire, PP } from "./questionnaires";
+import { eventSections, keyDatesOf, kickoffOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
+import { eventFromSource, smartImagingTrack, trackFromSource } from "./source";
 
 // ---------- data ----------
 function findData(): string | undefined {
@@ -27,83 +29,111 @@ const smart = hasData ? load("smart-imaging.json") : {};
 const BASE = process.env.CONNECTATHON_FHIR ?? "http://localhost:8090/fhir";
 const up = await fetch(`${BASE}/metadata?_summary=true`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok).catch(() => false);
 
-// ---------- forms ----------
-describe("questionnaires", () => {
-  const t: Track = { ...emptyTrack("Example track"), roles: [{ name: "Client" }, { name: "Server" }, { name: "Client" }], scenarios: [{ name: "Read a patient", roles: [], steps: [] }, { name: "Search", roles: [], steps: [] }] };
+// ---------- the sign-up form ----------
+describe("participation form", () => {
+  const q = participationQuestionnaire("trk", "Example track", ["Client", "Server", "Client"], ["Read a patient", "Search"]);
 
-  test("every generated form passes the builder's checks", () => {
-    for (const q of [eventPageQuestionnaire(["e"]), trackPageQuestionnaire(templates.trackTemplate, ["e"]), participationQuestionnaire("trk", t)]) {
-      expect({ id: q.id, problems: checkForm(q) }).toEqual({ id: q.id, problems: [] });
-      expect(q.url).toBe(`https://jirafhir.exe.xyz/fhir/Questionnaire/${q.id}`);
-    }
+  test("passes the builder's checks", () => {
+    expect(checkForm(q)).toEqual([]);
+    expect(q.url).toBe(`https://jirafhir.exe.xyz/fhir/Questionnaire/${q.id}`);
   });
 
-  test("participation choices are the track's roles and scenarios, with unique stable codes", () => {
-    const q = participationQuestionnaire("trk", t);
+  test("choices are the track's roles and scenarios, with unique stable codes", () => {
     const roles = q.item!.find((i) => i.linkId === PP.roles)!;
     expect(roles.type).toBe("choice");
     expect(roles.answerOption!.map((o) => o.valueCoding!.code)).toEqual(["client", "server", "client-2"]);
     expect(q.useContext![0].valueReference.reference).toBe("Group/trk");
     // no roles yet -> free text
-    const q2 = participationQuestionnaire("trk", emptyTrack("Empty"));
+    const q2 = participationQuestionnaire("trk", "Empty", [], []);
     expect(q2.item!.find((i) => i.linkId === PP.roles)!.type).toBe("string");
   });
 
-  test.skipIf(!hasData)("track page has every template field", () => {
-    const q = trackPageQuestionnaire(templates.trackTemplate);
-    const ids = new Set<string>();
-    const walk = (is: any[] = []) => is.forEach((i) => { ids.add(i.linkId); walk(i.item); });
-    walk(q.item);
-    const templateIds = templates.trackTemplate.fields.map((f: any) => f.linkId === "kickoff" ? "kickoff" : f.linkId);
-    for (const id of templateIds) expect(ids.has(id)).toBe(true);
-    for (const id of ["kickoff.date", "kickoff.link", "kickoff.recording", "leads.name", "leads.email", "leads.org", "scenarios.steps.successCriteria", "roles.status"]) expect(ids.has(id)).toBe(true);
+  test("from a page: the ### entries under Roles and Scenarios; free text without those headings", () => {
+    const md = "Intro\n\n## Roles\n\n### Client\nReads.\n\n### Server\n\n## Scenarios\n\n### Read a patient\n";
+    const p = participationFromPage("trk", { title: "T", sections: markdownToSections(md) });
+    expect(p.item!.find((i) => i.linkId === PP.roles)!.answerOption!.map((o) => o.valueCoding!.display)).toEqual(["Client", "Server"]);
+    expect(p.item!.find((i) => i.linkId === PP.scenarios)!.answerOption!.map((o) => o.valueCoding!.display)).toEqual(["Read a patient"]);
+    const none = participationFromPage("trk", { title: "T", sections: markdownToSections("Just text\n\n## Notes\n\nNothing") });
+    expect(none.item!.find((i) => i.linkId === PP.roles)!.type).toBe("string");
   });
 
-  test.skipIf(!up || !hasData)("HAPI $validate accepts every generated form", async () => {
-    const forms = [eventPageQuestionnaire(), trackPageQuestionnaire(templates.trackTemplate), participationQuestionnaire("trk", t)];
-    for (const q of forms) {
-      const { useContext: _u, ...body } = q; // the test Group may not exist on the server
-      const oo: any = await (await fetch(`${BASE}/Questionnaire/$validate`, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) })).json();
-      const errors = (oo.issue || []).filter((i: any) => i.severity === "error" || i.severity === "fatal");
-      expect({ id: q.id, errors: errors.map((i: any) => i.diagnostics) }).toEqual({ id: q.id, errors: [] });
-    }
+  test.skipIf(!up)("HAPI $validate accepts it", async () => {
+    const { useContext: _u, ...body } = q; // the test Group may not exist on the server
+    const oo: any = await (await fetch(`${BASE}/Questionnaire/$validate`, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) })).json();
+    expect((oo.issue || []).filter((i: any) => i.severity === "error" || i.severity === "fatal").map((i: any) => i.diagnostics)).toEqual([]);
   }, 30000);
 });
 
-// ---------- mapping ----------
-describe.skipIf(!hasData)("mapping round trips", () => {
-  const qTrack = trackPageQuestionnaire(templates.trackTemplate);
-  const qEvent = eventPageQuestionnaire();
+// ---------- pages ----------
+describe.skipIf(!hasData)("track and event pages", () => {
+  const tracks: { id: string; t: Track; url: string }[] = tracksJson.tracks.map((x: any) => ({ id: x.confluencePageId as string, t: trackFromSource(x, templates), url: x.url as string }));
+  const asPage = (sections: Section[]): Page => compositionToPage(pageComposition({ id: "p", title: "T", space: "g", sections }));
 
-  test("every Connectathon 44 track page: Track -> response -> Track, and through the fill engine", () => {
-    for (const x of tracksJson.tracks) {
-      const t = trackFromSource(x, templates);
-      const qr = trackResponse(qTrack, t, "g");
-      expect(trackFromResponse(qr)).toEqual(t);
-      // The form UI reads a response into its fill state and writes it back unchanged.
-      expect(buildItems(qTrack, stateFromResponse(qTrack, qr))).toEqual(qr.item!);
+  test("26 tracks; every page survives Composition and Markdown round trips", () => {
+    expect(tracks.length).toBe(26);
+    for (const { t, url } of tracks) {
+      const sections = trackSections(t, { confluenceUrl: url });
+      const p = asPage(sections);
+      const md = sectionsToMarkdown(p.sections);
+      expect(sectionsToMarkdown(markdownToSections(md))).toBe(md);
+      // The sign-up choices are the role and scenario names.
+      expect(entryNames(sectionOf(p, "roles"))).toEqual(t.roles.filter((r) => r.name && !/^Role \d+ Name:?$/.test(r.name)).map((r) => r.name.trim()));
     }
   });
 
-  test("SMART Imaging track and both event pages round-trip", () => {
-    const t = smartImagingTrack(smart);
-    expect(trackFromResponse(trackResponse(qTrack, t, "g"))).toEqual(t);
-    expect(t.roles.length).toBe(8);
-    expect(t.roles.every((r) => r.status === "proposed")).toBe(true);
-    for (const e of [eventFromSource(eventJson), smartImagingEvent(smart)]) expect(eventFromResponse(eventResponse(qEvent, e, "g"))).toEqual(e);
+  test("an unfilled template row is a hint, not a role", () => {
+    const ohia = tracks.find((x: any) => x.id === "498539107")!;
+    const p = asPage(trackSections(ohia.t));
+    expect(entryNames(sectionOf(p, "roles"))).toEqual([]);
+    expect(sectionOf(p, "roles")!.markdown).toContain("<!--");
+    expect(trackPageView(p).roles).toEqual([]);
   });
-});
 
-// ---------- the track page's template rows ----------
-describe.skipIf(!hasData)("Connectathon 44 track pages", () => {
-  const qTrack = trackPageQuestionnaire(templates.trackTemplate);
-  const tracks = tracksJson.tracks.map((x: any) => ({ id: x.confluencePageId as string, t: trackFromResponse(trackResponse(qTrack, trackFromSource(x, templates), "g")) }));
-  test("26 tracks", () => expect(tracks.length).toBe(26));
-  test("placeholder roles do not count as roles", () => {
-    const ohia = tracks.find((x: any) => x.id === "498539107")!.t;
-    expect(ohia.roles.length).toBe(1);
-    expect(realRoles(ohia).length).toBe(0);
+  test("the view reads summary, links (kickoff date), roles and scenarios", () => {
+    const pct = tracks.find((x: any) => x.id === "498545176")!;
+    const p = asPage(trackSections(pct.t, { confluenceUrl: pct.url }));
+    const v = trackPageView(p);
+    expect(v.summary).toBe(pct.t.shortDescription);
+    expect(v.links[0]).toMatch(/^\[Spec\]\(/);
+    expect(v.links.at(-1)).toBe(`[Confluence page](${pct.url})`);
+    expect(kickoffOf(p)).toBe(pct.t.kickoff.date);
+    expect(v.roles.map((r) => r.title)).toEqual(pct.t.roles.map((r) => r.name));
+    expect(v.scenarios.length).toBe(pct.t.scenarios.length);
+    expect(v.details?.markdown).toContain("### Kickoff call");
   });
+
+  test("SMART Imaging: 8 proposed roles", () => {
+    const p = asPage(trackSections(smartImagingTrack(smart)));
+    expect(entryNames(sectionOf(p, "roles")).length).toBe(8);
+    expect(sectionOf(p, "roles")!.sections!.every((r) => r.markdown.includes("<!-- Status: proposed"))).toBe(true);
+  });
+
+  test("event key dates: dated items in order, with their Join links", () => {
+    const e = eventFromSource(eventJson);
+    const ds = keyDatesOf(asPage(eventSections(e)));
+    expect(ds.length).toBe(e.keyDates.length);
+    expect(ds.filter((d) => d.start).map((d) => d.start)).toEqual(e.keyDates.filter((d) => d.start).map((d) => d.start!.slice(0, 10)).sort());
+    expect(ds.filter((d) => /\[Join\]/.test(d.text)).length).toBe(e.keyDates.filter((d) => d.link).length);
+  });
+
+  test("the track template has the page's headings and only hints as text", () => {
+    const tpl = trackTemplateSections(templates.trackTemplate);
+    expect(tpl.filter((s) => s.title).map((s) => s.title)).toEqual(trackSections(tracks[0].t, { confluenceUrl: "https://x" }).filter((s) => s.title).map((s) => s.title));
+    expect(stripHints(tpl[0].markdown)).toBe("");
+  });
+
+  test.skipIf(!up)("HAPI $validate accepts the pages (no errors)", async () => {
+    const pages = [
+      ...tracks.slice(0, 5).map(({ t, url }: any) => pageComposition({ title: "T", space: "g", sections: trackSections(t, { confluenceUrl: url }), author: "u-you" })),
+      pageComposition({ title: "E", space: "g", sections: eventSections(eventFromSource(eventJson)), author: "u-you" }),
+      pageComposition({ title: "Track page", space: "g", type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate), author: "u-you" }),
+    ];
+    for (const c of pages) {
+      const { subject: _s, author: _a, attester: _t, ...body } = c; // the test Group and person may not exist
+      const oo: any = await (await fetch(`${BASE}/Composition/$validate`, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify({ ...body, author: [{ display: "Someone" }] }) })).json();
+      expect((oo.issue || []).filter((i: any) => i.severity === "error" || i.severity === "fatal").map((i: any) => i.diagnostics)).toEqual([]);
+    }
+  }, 60000);
 });
 
 // ---------- first sentences ----------
@@ -121,8 +151,7 @@ describe("splitFirstSentence", () => {
 
 // ---------- the SMART Imaging example sign-ups ----------
 describe.skipIf(!hasData)("SMART Imaging example sign-ups", () => {
-  const t = smartImagingTrack(smart);
-  const qP = participationQuestionnaire("sia", t);
+  const qP = participationFromPage("sia", { title: "SMART Imaging Access", sections: trackSections(smartImagingTrack(smart)) });
   const parts = exampleParticipation().map((e) => participantFromResponse({ ...responseFrom(qP, e.values), id: e.id, authored: e.authored, author: { reference: `Practitioner/${e.author}` } }));
   test("4 example systems whose roles resolve to the form's options", () => {
     expect(parts.length).toBe(4);

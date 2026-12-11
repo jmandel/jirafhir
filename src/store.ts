@@ -105,7 +105,7 @@ export async function createAccount(name: string, githubLogin?: string): Promise
 
 export async function loadBase() {
   const [practs, groups] = await Promise.all([
-    searchAll("Practitioner?_count=1000&_elements=name,photo,extension"),
+    searchAll("Practitioner?_count=1000&_elements=name,photo,extension,telecom"),
     searchAll(spacesQuery),
   ]);
   set({

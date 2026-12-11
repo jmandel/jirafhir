@@ -12,6 +12,7 @@ import type { Compiled } from "../jql";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
+import { EXT_PAGE, draftIdOf } from "../wiki/model";
 
 /** Where the site is and what the agent may do. `token` absent = read-only prompt. */
 export interface PromptContext {
@@ -374,6 +375,42 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
       "Summaries should cite issue keys so I can open them.",
     ],
     verify: ["Re-run the searches above after a change.", `On the site, ${c.origin}/s/${x.key} reflects it.`],
+  });
+}
+
+// ---------- wiki pages ----------
+export interface PagePromptInput { page: { id: string; title: string; space?: string; versionId?: string; raw: any }; draft?: { versionId?: string; authors: string[] }; space?: { key: string; name: string } }
+export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
+  const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
+  const draftBody = {
+    ...Object.fromEntries(Object.entries(p.raw).filter(([k]) => !["meta", "text", "attester"].includes(k))),
+    id: draftId, status: "preliminary",
+    extension: [...(p.raw.extension || []), { url: EXT_PAGE.draftOf, valueReference: { reference: `Composition/${p.id}` } }],
+    section: "<the sections: title, code, extension section-markdown with the Markdown; copy the page's and change what you edit>",
+  };
+  return assemble(c, {
+    section: "pages", writes: true,
+    subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
+    goal: `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
+    pointers: [
+      `The page: ${f}/Composition/${p.id} (version ${p.versionId ?? "?"})`,
+      `On the site: ${c.origin}/pages/${p.id} (editor: ${c.origin}/pages/${p.id}/edit)`,
+      x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "It has no draft yet: your first PUT creates it.",
+    ],
+    requests: [
+      request(c, "GET", `${f}/Composition/${p.id}`, { note: "Read the page (sections: title, code, Markdown in the section-markdown extension):" }),
+      request(c, "GET", `${f}/Composition?_id=${draftId}`, { note: "Read its draft (an empty Bundle: none yet):" }),
+      request(c, "PUT", `${f}/Composition/${draftId}`, { body: draftBody, auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId}"` : undefined, note: `Save your edit as the draft (the whole Composition; ${x.draft ? "If-Match: the draft version you read" : "no If-Match when creating it"}):` }),
+      request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" }),
+      request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
+    ],
+    rules: [
+      "A published page changes only by publishing its draft; a PUT or PATCH of the page itself is refused.",
+      "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
+      "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
+      "Show me a summary of your change (or the diff) before publishing.",
+    ],
+    verify: [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and ${f}/Composition?_id=${draftId} is empty.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
   });
 }
 

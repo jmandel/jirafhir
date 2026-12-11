@@ -3,15 +3,19 @@
 // docs/connectathon-design.md, "Features and FHIR model".
 import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
-import { Link } from "../router";
-import { attempt, loadSpace, requireAccount, toast, useStore } from "../store";
+import { Link, navigate } from "../router";
+import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
 import { Icon, Markdown, Modal, Spinner } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import { realRoles, realScenarios, splitFirstSentence, type Scenario } from "./model";
-import { ExtLink, TrackHead, fmtDay, trackUrl } from "./ui";
+import { splitFirstSentence } from "./model";
+import { trackPageView } from "./pages";
+import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
+import { stripHints, type Section } from "../wiki/model";
+import { editHref, pageHref } from "../wiki/api";
+import { spaceHome } from "../views/common";
 
 /** Loading and error states shared by the track pages. */
 export function WithTrack({ space, children }: { space: Space; children: (t: TrackBundle, reload: () => void) => React.ReactNode }) {
@@ -45,16 +49,8 @@ export function TrackOverview({ space }: { space: Space }) {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** "12:00 PM ET" out of a kickoff time as written ("Wednesday, 12/9, at 12:00 PM ET (part of …)"). */
-function kickoffTime(time?: string) {
-  if (!time) return "";
-  const m = time.match(/\b\d{1,2}(?::\d{2})?\s*(?:[AaPp]\.?[Mm]\.?)(?:\s*(?:[A-Z]{2,4}T?|ET|CT|PT|UTC|GMT))?/);
-  return m ? m[0] : time.length <= 24 ? time : "";
-}
-/** Link label: the page's own label when it is short, otherwise a generic one. */
-const label = (l: { label?: string }, fallback: string) => (l.label && l.label.length <= 32 ? l.label : fallback);
 
-/** Imported text as its first sentence, with an inline "More" that shows the whole text. */
+/** Text as its first sentence, with an inline "More" that shows the whole text. */
 function Brief({ text, space }: { text?: string; space: string }) {
   const [open, setOpen] = useState(false);
   const [first, rest] = splitFirstSentence(text);
@@ -68,97 +64,93 @@ function Brief({ text, space }: { text?: string; space: string }) {
   );
 }
 
-function ScenarioItem({ s, space }: { s: Scenario; space: string }) {
-  const [first, rest] = splitFirstSentence(s.description);
-  const steps = s.steps.filter((st) => st.action || st.precondition || st.successCriteria || st.bonus || st.testScripts);
-  const field = (name: string, v?: string) => v ? <div className="cat-field"><div className="cat-field-name">{name}</div><Markdown text={v} space={space} /></div> : null;
+/** A scenario: its first sentence, and the rest (roles, steps) behind Details. */
+function ScenarioItem({ s, space }: { s: Section; space: string }) {
+  const body = stripHints(s.markdown);
+  // A body that starts with a field ("Roles: …", "**Action:** …") has no description to show first.
+  const [first, rest] = /^(?:\*\*[^*\n]+:\*\*|Roles:)/.test(body) ? ["", body] : splitFirstSentence(body);
   return (
     <li>
-      <div className="cat-item-name">{s.name || "Unnamed scenario"}</div>
+      <div className="cat-item-name">{s.title || "Unnamed scenario"}</div>
       {first && <Markdown text={first} space={space} />}
-      {(rest || steps.length > 0 || s.roles.length > 0) && (
+      {rest && (
         <details className="cat-disclosure">
           <summary>Details</summary>
-          {rest && <Markdown text={rest} space={space} />}
-          {s.roles.length > 0 && <p>Roles: {s.roles.join(", ")}</p>}
-          {steps.length === 1 ? <div className="cat-step">{field("Action", steps[0].action)}{field("Precondition", steps[0].precondition)}{field("Success criteria", steps[0].successCriteria)}{field("Bonus", steps[0].bonus)}{field("Test scripts", steps[0].testScripts)}</div>
-            : steps.length > 1 && <ol className="cat-steps">{steps.map((st, i) => <li key={i} className="cat-step">{field("Action", st.action)}{field("Precondition", st.precondition)}{field("Success criteria", st.successCriteria)}{field("Bonus", st.bonus)}{field("Test scripts", st.testScripts)}</li>)}</ol>}
+          <Markdown text={rest} space={space} />
         </details>
       )}
     </li>
   );
 }
 
-function Overview({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
-  const me = useStore((s) => s.me);
+const names = (ids: string[]) => {
+  const users = getState().users;
+  const ns = ids.map((id) => users.get(id)?.name ?? id);
+  return ns.length <= 1 ? ns.join("") : `${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}`;
+};
+
+function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const issues = useStore((s) => s.data[space.key]?.issues);
-  const [editing, setEditing] = useState(false);
   const [signup, setSignup] = useState(false);
-  const tr = t.track, k = tr.kickoff;
+  const page = t.page;
+  const v = page ? trackPageView(page) : undefined;
   const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
   const signedUp = t.participants.length;
-  const edit = async () => { if (await requireAccount()) setEditing(true); };
+  const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
-  const roles = realRoles(tr), scenarios = realScenarios(tr);
-  const links: React.ReactNode[] = [
-    ...tr.specifications.filter((x) => x.url).map((x, i) => <ExtLink key={`s${i}`} href={x.url}>{label(x, i ? `Spec ${i + 1}` : "Spec")}</ExtLink>),
-    ...tr.zulip.filter((x) => x.url).map((x, i) => <ExtLink key={`z${i}`} href={x.url}>{i ? `Zulip ${i + 1}` : "Zulip"}</ExtLink>),
-    ...(k.date ? [<span key="k">Kickoff {fmtDay(k.date)}{kickoffTime(k.time) ? `, ${kickoffTime(k.time)}` : ""}{k.link && <> (<ExtLink href={k.link}>Join</ExtLink>)</>}</span>] : []),
-    ...(t.source?.url ? [<ExtLink key="c" href={t.source.url}>Confluence page</ExtLink>] : []),
-  ];
-  const leads = tr.leads.filter((l) => l.name || l.email);
+  const leads = t.leads;
+  const links = v?.links ?? [];
   return (
     <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" title={space.name}
-        actions={t.forms.page && !editing ? <button className="link-btn cat-quiet-link" onClick={edit}>Edit track page</button> : undefined}>
-        {tr.shortDescription && <p className="cat-lede">{tr.shortDescription}</p>}
+        actions={page ? <button className="link-btn cat-quiet-link" onClick={edit}>Edit track page</button> : undefined}>
+        {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
         {leads.length > 0 && (
           <p className="cat-meta">Led by {leads.map((l, i) => (
-            <React.Fragment key={i}>{i > 0 && (i === leads.length - 1 ? " and " : ", ")}{l.email ? <a href={`mailto:${l.email}`}>{l.name || l.email}</a> : l.name}</React.Fragment>
+            <React.Fragment key={l.id}>{i > 0 && (i === leads.length - 1 ? " and " : ", ")}{l.email ? <a href={`mailto:${l.email}`}>{l.name}</a> : l.name}</React.Fragment>
           ))}</p>
         )}
-        {links.length > 0 && <p className="cat-meta cat-links-row">{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}{x}</React.Fragment>)}</p>}
+        {links.length > 0 && <p className="cat-meta cat-links-row">{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</p>}
+        {t.draft && <p className="cat-meta cat-draft-note">Unpublished changes by {names(t.draft.authors)} · <Link to={editHref(page!, spaceHome(space.key))}>Open the draft</Link></p>}
       </TrackHead>
 
-      {editing && t.forms.page ? (
-        <section className="cat-edit" aria-label="Edit track page">
-          <h2 className="cat-h2">Edit track page</h2>
-          <p className="muted">The track page is shared: anyone with an account can amend it. Every edit is recorded with who made it.</p>
-          <FormFill questionnaire={t.forms.page} response={t.page} author={me} subject={`Group/${t.group.id}`} hideHeader allowDraft={!t.page}
-            onSaved={(qr) => { if (qr.status !== "in-progress") { toast("Track page saved", "success"); setEditing(false); reload(); } }} onCancel={() => setEditing(false)} />
-        </section>
-      ) : (
-        <div className="cat-prose">
-          <div className="cat-signup">
-            <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-            <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "system")} signed up` : "No systems signed up yet"}</Link>
-          </div>
-          {openDecisions > 0 && <p><Link to={`/issues?jql=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
-
-          {!t.page && <p className="muted">This track has no track page yet.{t.forms.page && <> <button className="link-btn" onClick={edit}>Write the track page</button></>}</p>}
-          {tr.longDescription && <Markdown text={tr.longDescription} space={space.key} className="cat-body" />}
-
-          {roles.length > 0 && <>
-            <h2 className="cat-h2">Roles</h2>
-            <ul className="cat-items">{roles.map((r, i) => <li key={i}><div className="cat-item-name">{r.name}</div><Brief text={r.description} space={space.key} /></li>)}</ul>
-          </>}
-
-          {scenarios.length > 0 && <>
-            <h2 className="cat-h2">Scenarios</h2>
-            <ul className="cat-items">{scenarios.map((s, i) => <ScenarioItem key={i} s={s} space={space.key} />)}</ul>
-          </>}
-
-          {tr.prerequisites && <><h2 className="cat-h2">Prerequisites</h2><Markdown text={tr.prerequisites} space={space.key} /></>}
-          {tr.callForParticipants && <><h2 className="cat-h2">Call for participants</h2><Markdown text={tr.callForParticipants} space={space.key} /></>}
-
-          {t.source && (
-            <p className="cat-footnote">
-              {t.source.url ? <ExtLink href={t.source.url}>Imported from Confluence</ExtLink> : "Imported from Confluence"}{t.source.imported ? ` on ${fmtDay(t.source.imported)}` : ""}.
-            </p>
-          )}
+      <div className="cat-prose">
+        <div className="cat-signup">
+          <button className="btn btn-primary" onClick={signUp}>Sign up</button>
+          <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "system")} signed up` : "No systems signed up yet"}</Link>
         </div>
-      )}
-      {signup && <SignUpDialog t={t} onClose={() => setSignup(false)} onDone={() => { setSignup(false); reload(); }} />}
+        {openDecisions > 0 && <p><Link to={`/issues?jql=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
+
+        {!page && <p className="muted">This track has no track page yet.</p>}
+        {v?.description && <Markdown text={v.description} space={space.key} className="cat-body" />}
+
+        {v && v.roles.length > 0 && <>
+          <h2 className="cat-h2">Roles</h2>
+          <ul className="cat-items">{v.roles.map((r, i) => <li key={i}><div className="cat-item-name">{r.title}</div><Brief text={stripHints(r.markdown)} space={space.key} /></li>)}</ul>
+        </>}
+
+        {v && v.scenarios.length > 0 && <>
+          <h2 className="cat-h2">Scenarios</h2>
+          <ul className="cat-items">{v.scenarios.map((s, i) => <ScenarioItem key={i} s={s} space={space.key} />)}</ul>
+        </>}
+
+        {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><Markdown text={stripHints(s.markdown)} space={space.key} /></React.Fragment>)}
+
+        {v?.details && (
+          <details className="cat-disclosure cat-details">
+            <summary>{v.details.title || "Track details"}</summary>
+            <Markdown text={stripHints(v.details.markdown)} space={space.key} />
+          </details>
+        )}
+
+        {page && (
+          <p className="cat-footnote">
+            {t.source && <>{t.source.url ? <ExtLink href={t.source.url}>Imported from Confluence</ExtLink> : "Imported from Confluence"}{t.source.imported ? ` on ${fmtDay(t.source.imported)}` : ""}. </>}
+            <Link to={pageHref(page)}>Page history</Link>
+          </p>
+        )}
+      </div>
+      {signup && <SignUpDialog t={t} onClose={() => setSignup(false)} onDone={() => { setSignup(false); _reload(); }} />}
     </div>
   );
 }

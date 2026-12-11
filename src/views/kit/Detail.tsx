@@ -28,7 +28,9 @@ export function useFhirMode() {
 }
 
 export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDelete, agent, space, section, children }: {
-  kind: Kind<T>; item: T; crumbs: React.ReactNode; main: React.ReactNode; side: React.ReactNode;
+  kind: Kind<T>; item: T; crumbs: React.ReactNode; main: React.ReactNode;
+  /** The Details panel; without one the main column is a single readable column. */
+  side?: React.ReactNode;
   onClose?: () => void; onDelete?: () => void;
   /** The space key the object is in: presence (who else is here) is shared within it. */
   space?: string;
@@ -58,9 +60,9 @@ export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDel
         {onDelete && <button className="icon-btn" title={`Delete ${kind.name.toLowerCase()}`} onClick={onDelete}><Icon name="trash" /></button>}
         {onClose && <button className="icon-btn" title="Close (Esc)" onClick={onClose}><Icon name="close" /></button>}
       </div>
-      <div className="issue-cols">
+      <div className={`issue-cols ${side ? "" : "single"}`}>
         <div className="issue-main">{fhirMode ? <FhirView kind={kind} item={item} onClose={onClose} /> : main}</div>
-        <aside className="issue-side">{side}</aside>
+        {side && <aside className="issue-side">{side}</aside>}
       </div>
       {children}
     </div>
