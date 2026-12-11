@@ -476,7 +476,7 @@ export function ResponsePage({ id }: { id: string }) {
   const space = form ? spaces.find((s) => s.id === spaceOf(form)) : undefined;
   const author = authorOf(qr);
   const mine = Boolean(me && author === me);
-  // A connectathon shared page (event page, track page, report-out) may be amended by any account.
+  // A connectathon shared page (event page, track page) may be amended by any account.
   const shared = Boolean(me && form && SHARED_FORM_ROLES.includes(formRoleOf(form)!));
   const canDelete = mine || Boolean(me && form && ownerOf(form) === me);
   const issue = issueOf(qr) ? links.get(issueOf(qr)!) : undefined;

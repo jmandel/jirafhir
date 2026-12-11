@@ -23,8 +23,7 @@ import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFor
 import { formTitle } from "./forms/model";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
-import { TrackDecisions, TrackParticipants } from "./connectathon/TrackViews";
-import { TrackReportOut, TrackResults } from "./connectathon/ResultsViews";
+import { TrackParticipants } from "./connectathon/TrackViews";
 
 // ---------- shell ----------
 function App() {
@@ -87,7 +86,7 @@ function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [spaceKey]);
 
-  // A track space's own pages: /s/<KEY>/participants, /results, /report-out, /decisions.
+  // A track space's own page: /s/<KEY>/participants.
   const appMatch = match("/s/:key/:app", path);
   const trackApp = appMatch && isTrackApp(appMatch.app) ? appMatch : null;
   const trackSpace = useStore((s) => (trackApp ? s.spaces.find((x) => x.key === trackApp.key && kindOfSpace(x) === "track") : undefined));
@@ -108,8 +107,7 @@ function App() {
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
-  else if (trackApp && trackSpace) page = trackApp.app === "participants" ? <TrackParticipants space={trackSpace} /> : trackApp.app === "results" ? <TrackResults space={trackSpace} />
-    : trackApp.app === "report-out" ? <TrackReportOut space={trackSpace} /> : <TrackDecisions space={trackSpace} />;
+  else if (trackApp && trackSpace) page = <TrackParticipants space={trackSpace} />;
   else if (proj && view && SPACE_VIEWS.some((v) => v.id === view)) {
     page = view === "backlog" ? <Backlog spaceKey={proj.key} /> : view === "reports" ? <Reports spaceKey={proj.key} /> : view === "list" ? <SearchView spaceKey={proj.key} /> : <Board spaceKey={proj.key} />;
   } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;

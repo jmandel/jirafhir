@@ -1,6 +1,5 @@
 // An event space's landing page (/s/<EVENT KEY>): what the event is, the next key date, and the
-// event's tracks as a plain searchable list. Readiness, results and FMM 2 come back later
-// (readiness.ts, fmm.ts and ResultsViews.tsx are kept, just not shown here).
+// event's tracks as a plain searchable list.
 import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
 import React, { useMemo, useState } from "react";
 import type { Space } from "../model";
@@ -9,8 +8,8 @@ import { localDay, useStore } from "../store";
 import { Spinner } from "../ui";
 import { fillUrl } from "../forms/pages";
 import { useEvent } from "./data";
-import type { KeyDate } from "./model";
-import { ExtLink, firstSentence, fmtDay, shortDay, trackUrl } from "./ui";
+import { firstSentence, type KeyDate } from "./model";
+import { ExtLink, fmtDay, shortDay, trackUrl } from "./ui";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -83,7 +82,7 @@ export function EventOverview({ space }: { space: Space }) {
             <ul className="cat-tracklist">
               {shown.map(({ space: s, data: d }) => {
                 const leads = d.track.leads.map((l) => l.name).filter(Boolean).join(", ");
-                const n = d.roster.participants.length;
+                const n = d.participants.length;
                 // Short facts don't break inside ("Kickoff Dec 9"); the lead list may wrap.
                 const facts = [leads, ...[d.track.kickoff.date ? `Kickoff ${shortDay(d.track.kickoff.date, today)}` : "No kickoff yet", n > 0 ? `${plural(n, "system")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
                 return (

@@ -258,7 +258,7 @@ export interface SpacePromptInput {
   kindLabel?: string;
   /** Replaces the default goal (summarize or triage). */
   goal?: string;
-  /** The space's forms (for a track: participation, result, report-out). */
+  /** The space's forms (for a track: participation). */
   forms?: { title: string; id: string; url?: string; version?: string; purpose?: string }[];
   /** Extra requests the caller knows about (e.g. a track's page response). */
   extraRequests?: { note: string; method: "GET" | "POST" | "PUT"; url: string; body?: any }[];

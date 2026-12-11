@@ -1,19 +1,17 @@
 // A track space's pages: Overview (the track page as one readable page, with sign-up) and
-// Participants (who signed up). Decisions, Results and Report-out keep their routes but are not
-// linked for now (Results and Report-out are in ResultsViews.tsx).
+// Participants (who signed up).
 // docs/connectathon-design.md, "Features and FHIR model".
 import React, { useEffect, useState } from "react";
-import type { Issue, Space } from "../model";
-import { Link, setQuery } from "../router";
-import { attempt, createIssue, loadSpace, localDay, requireAccount, toast, useStore } from "../store";
-import { Icon, Markdown, Modal, Spinner, StatusLozenge, TypeIcon, UserName } from "../ui";
+import type { Space } from "../model";
+import { Link } from "../router";
+import { attempt, loadSpace, requireAccount, toast, useStore } from "../store";
+import { Icon, Markdown, Modal, Spinner } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import type { Scenario } from "./model";
-import { realRoles, realScenarios } from "./readiness";
-import { ExtLink, TrackHead, fmtDay, splitFirstSentence, trackUrl } from "./ui";
+import { realRoles, realScenarios, splitFirstSentence, type Scenario } from "./model";
+import { ExtLink, TrackHead, fmtDay, trackUrl } from "./ui";
 
 /** Loading and error states shared by the track pages. */
 export function WithTrack({ space, children }: { space: Space; children: (t: TrackBundle, reload: () => void) => React.ReactNode }) {
@@ -32,7 +30,7 @@ export function SignUpDialog({ t, onClose, onDone, response }: { t: TrackBundle;
     <Modal onClose={onClose} label={`Sign up for ${t.group.name}`} width={760}>
       <div className="modal-head"><h2>{response ? "Edit sign-up" : `Sign up for ${t.group.name}`}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
       <div className="modal-body">
-        <p className="muted small">One response per system. The roster, the independence count and the FMM 2 check are computed from these; everyone in the space can see them, so leave credentials out.</p>
+        <p className="muted small">One response per system. Everyone in the space can see it, so leave credentials out.</p>
         {!q ? <p className="ff-notice error">This track has no participation form yet.</p> : (
           <FormFill questionnaire={q} response={response} author={me} subject={`Group/${t.group.id}`} hideHeader allowDraft={false}
             onSaved={(qr) => { if (qr.status !== "in-progress") { toast(response ? "Sign-up updated" : "Signed up", "success"); onDone(); } }} onCancel={onClose} />
@@ -98,7 +96,7 @@ function Overview({ space, t, reload }: { space: Space; t: TrackBundle; reload: 
   const [signup, setSignup] = useState(false);
   const tr = t.track, k = tr.kickoff;
   const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
-  const signedUp = t.roster.participants.length;
+  const signedUp = t.participants.length;
   const edit = async () => { if (await requireAccount()) setEditing(true); };
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const roles = realRoles(tr), scenarios = realScenarios(tr);
@@ -173,7 +171,7 @@ export function TrackParticipants({ space }: { space: Space }) {
 function Participants({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const me = useStore((s) => s.me);
   const [dialog, setDialog] = useState<{ response?: QuestionnaireResponse } | null>(null);
-  const list = t.roster.participants;
+  const list = t.participants;
   const withdraw = async (id: string) => {
     if (!confirm("Withdraw this sign-up?")) return;
     const qr = t.participationQrs.find((x) => x.id === id);
@@ -210,68 +208,6 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
         )}
       </div>
       {dialog && <SignUpDialog t={t} response={dialog.response} onClose={() => setDialog(null)} onDone={() => { setDialog(null); reload(); }} />}
-    </div>
-  );
-}
-
-// ---------- decisions ----------
-const DECISION_TEMPLATE = (options: string, context: string) => [
-  `**Options:**\n\n${options.trim() || "(to be listed)"}`, `**Context and evidence:**\n\n${context.trim() || "(none yet)"}`, "**Decision:** (open)", "**Rationale:** (open)",
-].join("\n\n");
-
-export function TrackDecisions({ space }: { space: Space }) {
-  return <WithTrack space={space}>{(t) => <Decisions space={space} t={t} />}</WithTrack>;
-}
-
-function Decisions({ space, t }: { space: Space; t: TrackBundle }) {
-  const issues = useStore((s) => s.data[space.key]?.issues);
-  const loaded = useStore((s) => s.data[space.key]?.loaded);
-  const [adding, setAdding] = useState(false);
-  const [q, setQ] = useState(""), [opts, setOpts] = useState(""), [ctx, setCtx] = useState("");
-  const [busy, setBusy] = useState(false);
-  const list = [...(issues?.values() ?? [])].filter((i) => i.type === "decision")
-    .sort((a, b) => (a.column === "done" ? 1 : 0) - (b.column === "done" ? 1 : 0) || a.rank - b.rank);
-  const open = list.filter((i) => i.column !== "done").length;
-  const add = async () => {
-    if (!q.trim()) return;
-    setBusy(true);
-    const i = await createIssue(space.key, { type: "decision", summary: q.trim(), description: DECISION_TEMPLATE(opts, ctx), labels: ["decision"] });
-    setBusy(false);
-    if (i) { toast(`Created ${i.key}`, "success", { label: "Open", run: () => setQuery("selectedIssue", i.key, false) }); setQ(""); setOpts(""); setCtx(""); setAdding(false); }
-  };
-  const jql = `project = ${space.key} AND type = Decision ORDER BY rank`;
-  return (
-    <div className="page cat-track">
-      <TrackHead space={space} event={t.event} current="decisions" actions={<button className="btn btn-primary" onClick={async () => { if (await requireAccount()) setAdding(true); }}><Icon name="plus" /> New decision</button>}>
-        <p className="muted">Open questions to settle, as issues of type Decision: the question is the summary; options, decision, rationale and evidence go in the description. Done means decided. {open} open of {list.length}. <Link to={`/issues?jql=${encodeURIComponent(jql)}`}>Search: <code>type = Decision</code></Link></p>
-      </TrackHead>
-      {adding && (
-        <form className="cat-panel cat-newdecision" onSubmit={(e) => { e.preventDefault(); add(); }}>
-          <label className="field-label" htmlFor="dq">Question</label>
-          <input id="dq" className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="e.g. Which test servers will the event use?" />
-          <label className="field-label" htmlFor="do">Options</label>
-          <textarea id="do" className="input" rows={3} value={opts} onChange={(e) => setOpts(e.target.value)} placeholder="One per line" />
-          <label className="field-label" htmlFor="dc">Context and evidence</label>
-          <textarea id="dc" className="input" rows={3} value={ctx} onChange={(e) => setCtx(e.target.value)} />
-          <div className="row gap-sm"><button className="btn btn-primary" disabled={busy || !q.trim()}>{busy ? "Creating…" : "Create decision"}</button><button type="button" className="btn" onClick={() => setAdding(false)}>Cancel</button></div>
-        </form>
-      )}
-      {!loaded ? <Spinner /> : list.length === 0 ? <div className="empty-state small"><p>No decisions in this track yet.</p></div> : (
-        <div className="table-scroll"><table className="issue-table cat-decision-table">
-          <thead><tr><th>Key</th><th>Question</th><th>Status</th><th>Basis</th><th>Assignee</th></tr></thead>
-          <tbody>
-            {list.map((d: Issue) => (
-              <tr key={d.id} tabIndex={0} onClick={() => setQuery("selectedIssue", d.key, false)} onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", d.key, false)}>
-                <td className="nowrap"><TypeIcon type="decision" /> {d.key}</td>
-                <td>{d.summary}</td>
-                <td className="nowrap"><StatusLozenge column={d.column} resolution={d.resolution} /></td>
-                <td className="small">{d.labels.filter((l) => l !== "decision").join(", ") || "—"}</td>
-                <td className="small">{d.assignee ? <UserName id={d.assignee} /> : <span className="muted">Unassigned</span>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
-      )}
     </div>
   );
 }

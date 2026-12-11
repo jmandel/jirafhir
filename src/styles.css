@@ -974,87 +974,8 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .token-secret { background: var(--bg-sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; overflow-wrap: anywhere; }
 .token-secret code { background: none; word-break: break-all; }
 @media (max-width: 600px) { .agent-create.form-grid { grid-template-columns: minmax(0, 1fr); } }
-/* connectathon (src/connectathon/*): outcomes differ by shape, word and lightness, not hue alone */
-.oc { display: inline-flex; align-items: baseline; gap: 2px; font-weight: 600; font-size: 13px; white-space: nowrap; }
-.oc-mark { display: inline-block; min-width: 1em; text-align: center; font-weight: 700; }
-.oc-pass { color: #164b35; }
-.oc-partial { color: #7f5f01; }
-.oc-fail { color: #ae2e24; }
-.oc-not-tested { color: var(--text-subtlest); font-weight: 500; }
-.oc-count { font-weight: 500; font-size: 12px; }
-.cat-cell-btn .oc { padding: 1px 6px; border-radius: 10px; margin: 1px; }
-.cat-cell-btn .oc-pass { background: #216e4e; color: #fff; }
-.cat-cell-btn .oc-partial { background: #f8e6a0; color: #533f04; }
-.cat-cell-btn .oc-fail { background: #fff; color: #ae2e24; box-shadow: inset 0 0 0 1.5px #ae2e24; }
-.cat-cell-btn .oc-not-tested { background: var(--bg-neutral); }
-.cat-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
-
-.cat-panel { margin-top: 8px; }
-.cat-panel .section-h { flex-wrap: wrap; }
-
-
-.meter { height: 6px; background: var(--bg-neutral); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
-.meter > span { display: block; height: 100%; background: var(--text-subtle); }
-.ck-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-.ck { display: flex; gap: 8px; align-items: flex-start; }
-.ck-mark { flex: none; width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; margin-top: 1px; }
-.ck-ok .ck-mark { background: #216e4e; color: #fff; }
-.ck-fail .ck-mark { background: #fff; color: #ae2e24; box-shadow: inset 0 0 0 1.5px #ae2e24; }
-.ck-info .ck-mark { background: var(--bg-neutral); color: var(--text-subtle); font-style: italic; }
-.ck-body { min-width: 0; overflow-wrap: anywhere; }
-.ck-detail { margin-top: 1px; }
-.ck-passing { margin-top: 10px; }
-.ck-passing summary { cursor: pointer; }
-.ck-passing .ck-list { margin-top: 8px; }
-.fmm2-missing h4 { margin: 14px 0 4px; font-size: 13px; }
-.fmm2-list { margin: 4px 0 0; padding-left: 18px; }
-
-
-/* roster and results */
+/* connectathon event and track pages (src/connectathon/*): plain prose and lists */
 .cat-example { margin-left: 6px; vertical-align: 1px; }
-.cat-results-cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; align-items: start; }
-.cat-matrix th, .cat-matrix td { vertical-align: top; }
-.cat-matrix tbody tr { cursor: default; }
-.cat-scen-h { min-width: 200px; }
-.issue-table th.cat-scen { font-weight: 400; font-size: 14px; color: var(--text); text-align: left; min-width: 220px; max-width: 320px; white-space: normal; position: static; }
-.cat-scen-name { font-weight: 600; margin-bottom: 2px; }
-.issue-table th.cat-sys-h { white-space: normal; min-width: 110px; max-width: 160px; }
-.cat-sys-h > span:not(.lozenge) { display: block; }
-.cat-sys-name { color: var(--text); }
-.cat-cell { padding: 4px !important; }
-.cat-cell.unsigned { background: var(--bg-sunken); }
-.cat-cell-btn { width: 100%; min-height: 40px; border: 1px solid transparent; border-radius: var(--radius); background: none; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px; font: inherit; padding: 4px; }
-.cat-cell-btn:hover, .cat-cell-btn:focus-visible { border-color: var(--blue); background: var(--blue-subtle); }
-.cat-recent { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
-.cat-record .cat-partners { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 6px; }
-.cat-check { display: flex; gap: 8px; align-items: baseline; }
-.cat-outcomes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 8px; }
-.cat-oc-btn { height: auto; min-height: 40px; justify-content: center; font-weight: 600; }
-.cat-oc-btn.oc-pass { background: #216e4e; color: #fff; }
-.cat-oc-btn.oc-partial { background: #f8e6a0; color: #533f04; }
-.cat-oc-btn.oc-fail { background: #fff; color: #ae2e24; box-shadow: inset 0 0 0 1.5px #ae2e24; }
-.cat-newdecision { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin-bottom: 16px; }
-.cat-decision-table tbody tr { cursor: pointer; }
-
-@media (max-width: 1100px) {
-}
-@media (max-width: 800px) {
-  .cat-outcomes { grid-template-columns: 1fr 1fr; }
-  .page-head .row.wrap .btn { max-width: 100%; }
-}
-.cat-matrix-cards { display: none; }
-.cat-mcard { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
-.cat-mcard h3 { font-size: 15px; margin: 0 0 2px; }
-.cat-mcard ul { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 4px; }
-.cat-mcard li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 8px; align-items: center; border-top: 1px solid var(--border); padding-top: 4px; }
-.cat-mcard li.unsigned .cat-mcard-sys { color: var(--text-subtlest); }
-.cat-mcard .cat-cell-btn { justify-content: flex-end; min-height: 36px; }
-@media (max-width: 800px) {
-  .cat-matrix-wrap > .table-scroll { display: none; }
-  .cat-matrix-cards { display: block; }
-}
-
-/* connectathon event and track pages: plain prose and lists */
 .cat-page-simple .page-head { margin-bottom: 20px; }
 .cat-page-simple .view-tabs { overflow-x: auto; scrollbar-width: none; margin-top: 14px; }
 .cat-page-simple .view-tab { white-space: nowrap; }
@@ -1115,4 +1036,5 @@ thead .fr-sticky { background: var(--bg-sunken); }
   .cat-search { max-width: none; }
   .cat-head-row h1 { flex-basis: 100%; }
   .cat-head-row > .grow { display: none; }
+  .page-head .row.wrap .btn { max-width: 100%; }
 }
