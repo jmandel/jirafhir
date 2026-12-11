@@ -96,6 +96,18 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
   - `Device`
   - `Basic` records with code `agent-token`
 
+## 5b. Subscriptions and streams
+
+Rules in `src/live/server/subscriptions.ts`; checks in `scripts/test-proxy.ts` ("Subscriptions").
+- **One at a time.** `POST Subscription`, `PUT` / `DELETE Subscription/<id>`. Not in transactions; no conditional or bulk URLs.
+- **Owner.** The proxy stamps `subscription-owner` (the principal, or "Anonymous"). A body naming another owner, or carrying the server's token or client stamps, is refused (403). Only the owner may change, delete or stream a Subscription, or ask its `$status` / `$events`.
+- **Token scope.** A token's Subscriptions stay inside its scope (issue: that Task's object-activity or comments; form: that form's responses; space: topics filtered to the space). The token is recorded on the Subscription; streams with a revoked token get 401, and a rest-hook stops (status off) at its next delivery.
+- **Caps.** 25 live Subscriptions per account. Without an account: sse only, no write-only topics (doc-update), 6 per client address (a keyed hash of the address is stored), and `end` at most 15 minutes ahead.
+- **rest-hook.** HTTPS only (plain http only to loopback outside production; private and loopback addresses refused in production). A handshake must be answered with 2xx on create or re-activation, or nothing is stored. After 6 failed deliveries in a row the Subscription is suspended (status error). Endpoints are checked by name, not by resolved address (see open gaps).
+- **Streams.** `GET /fhir/$stream` follows read visibility (reads are open) but only streams the caller's own Subscriptions, at most 5 per connection. EventSource clients use a single-use binding token that expires after 60 s. A token in the URL is refused like everywhere else.
+- **No Provenance.** Subscriptions are listener state, not workspace data, and their changes are not events.
+- **HAPI's own subscription delivery must stay off** (`hapi.fhir.subscription.resthook_enabled` unset, the default). The stored Subscriptions are `active`, so HAPI would otherwise deliver rest-hooks itself, bypassing these rules.
+
 ## 6. Reads
 
 - Reads are open, as they always were, including `$validate`.

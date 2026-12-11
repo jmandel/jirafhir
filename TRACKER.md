@@ -57,7 +57,7 @@ Design: docs/realtime-design.md (decided: stored Subscriptions everywhere; Markd
 
 | Stream | Scope | Depends on | Status |
 |---|---|---|---|
-| E1 | event bus, topics, stored Subscriptions (tabs + agents), SSE channel, rest-hook, $status/$events, sweeper, backstop reader, browser client replacing polling, agent prompts/llms.txt that subscribe | - | planned |
+| E1 | event bus, topics, stored Subscriptions (tabs + agents), SSE channel, rest-hook, $status/$events, sweeper, backstop reader, browser client replacing polling, agent prompts/llms.txt that subscribe | - | built on branch ws-events (not merged); open: rest-hook endpoints checked by name not resolved address, readiness recomputed only on writes (not at day rollover), event-page edits don't recompute their tracks, forms/track pages other than boards and comment threads still load once (no live refetch) |
 | E2 | PATCH via proxy (JSON Patch with test, FHIRPath Patch), field intents in the app, per-field blame, version diff and restore | - | planned |
 | E3 | presence: $process-message, replay buffer, avatars per page/section, advisory editing | E1 | after E1 |
 | E4 | co-editing: CRDT docs over doc-update messages, shared Connectathon form pages (draft + Publish), then issue descriptions | E3 | after E3 |
