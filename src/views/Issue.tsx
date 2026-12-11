@@ -21,6 +21,8 @@ import { RequestPanel } from "../forms/pages";
 import { ViaAgent, issueTargetFor } from "../agent/AgentMenu";
 import { viaOf } from "../agent/model";
 import { requestedForm } from "../forms/requests";
+import { othersEditing, useEditing } from "../live/presenceClient";
+import { EditingMarker, personName } from "./kit/Presence";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -94,7 +96,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           )}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
-          <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /></h3>
+          <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={i.space} section="description" /></h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
           {(children.length > 0 || i.type === "epic") && (
@@ -195,6 +197,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
 
   return (
     <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
+      space={i.space} section={(s) => (s === "description" ? "the description" : s)}
       agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
@@ -237,7 +240,11 @@ function DueDate({ value, onSave }: { value?: string; onSave: (v: string | undef
 function Description({ issue, writable, onSave }: { issue: Issue; writable: boolean; onSave: (v: string) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(issue.description);
+  // Others see "… is editing" (advisory); saving while someone else edits it asks once.
+  const [warn, setWarn] = useState<string | null>(null);
+  useEditing(`Task/${issue.id}`, "description", editing);
   useEffect(() => { if (!editing) setV(issue.description); }, [issue.description, editing]);
+  useEffect(() => { if (!editing) setWarn(null); }, [editing]);
   if (!editing) {
     return (
       <div className={`description ${writable ? "editable" : ""}`} onClick={(e) => { if (writable && !(e.target as HTMLElement).closest("a")) setEditing(true); }}>
@@ -246,15 +253,20 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
     );
   }
   // Keep the editor open if the save fails, so the text isn't lost.
-  const submit = async () => { if (v === issue.description || (await onSave(v))) setEditing(false); };
+  const submit = async () => {
+    const others = v === issue.description ? [] : othersEditing(`Task/${issue.id}`, "description");
+    if (others.length && !warn) { setWarn(others.map(personName).join(" and ")); return; }
+    if (v === issue.description || (await onSave(v))) setEditing(false);
+  };
   return (
     <div className="desc-editor">
       <MarkdownEditor autoFocus value={v} onChange={setV} space={issue.space} minRows={6}
         onSubmit={submit} onCancel={() => setEditing(false)} />
       <div className="row gap-sm">
-        <button className="btn btn-primary btn-sm" onClick={submit}>Save</button>
+        <button className="btn btn-primary btn-sm" onClick={submit}>{warn ? "Save anyway" : "Save"}</button>
         <button className="btn btn-sm" onClick={() => setEditing(false)}>Cancel</button>
-        <span className="muted small">⌘↵ to save · Esc to cancel</span>
+        {warn ? <span className="editing-warn small" role="alert">{warn} {warn.includes(" and ") ? "are" : "is"} also editing the description. Save anyway?</span>
+          : <span className="muted small">⌘↵ to save · Esc to cancel</span>}
       </div>
     </div>
   );

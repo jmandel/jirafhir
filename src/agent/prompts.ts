@@ -26,6 +26,8 @@ export interface PromptContext {
   expires?: string;
   /** Add a "subscribe to changes" block: read them as a server-sent event stream, or have them POSTed to an HTTPS endpoint. */
   subscribe?: "sse" | "rest-hook";
+  /** Add a short "announce presence" rule, so people on the page see the agent there (needs a token). */
+  presence?: boolean;
 }
 
 const fhirBase = (c: PromptContext) => `${c.origin}/fhir`;
@@ -34,7 +36,7 @@ const H_JSON = "Accept: application/fhir+json";
 const H_BODY = "Content-Type: application/fhir+json";
 const hAuth = (c: PromptContext) => `Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}`;
 
-interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean; subscribe?: SubscribeTo }
+interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean; subscribe?: SubscribeTo; here?: string }
 /** What "subscribe to changes" means for an object: a topic and its filters. */
 interface SubscribeTo { topic: string; filters: string[]; what: string }
 
@@ -54,6 +56,9 @@ function assemble(c: PromptContext, p: Parts): string {
   if (c.subscribe && p.subscribe) {
     const sub = subscribeParts(c, p.subscribe);
     p = { ...p, requests: [...p.requests, ...sub.requests], rules: [...p.rules, ...sub.rules] };
+  }
+  if (c.presence && c.token && p.here) {
+    p = { ...p, rules: [...p.rules, `Optional, so people on the page see you there: while you work, POST a presence message about ${p.here} (state viewing, or editing with a section) to ${fhirBase(c)}/$process-message about every 20 s, and state left when done. Message shape and a curl example: ${sectionUrl(c.origin, "presence")}`] };
   }
   return [
     `# Goal\n${p.goal}`,
@@ -178,6 +183,7 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
   return assemble(c, {
     section: "forms", writes: true,
     subscribe: { topic: "form-response-submitted", filters: [`QuestionnaireResponse?form=${q.url}`], what: `a response to “${title}” is submitted` },
+    here: `Questionnaire/${q.id}`,
     goal: `Fill in the form “${title}” (version ${q.version ?? "1"}) using the context I give you. Draft the answers, validate them, then show me every answer and submit only after I confirm.${x.request ? ` This answers the form request ${x.request.key ?? x.request.ref}.` : ""}`,
     pointers: [
       `The form: ${f}/Questionnaire/${q.id} (url ${q.url}, version ${q.version ?? "1"}, status ${q.status})`,
@@ -269,6 +275,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   return assemble(c, {
     section: "issues", writes: true,
     subscribe: { topic: "object-activity", filters: [`focus=Task/${t.id}`], what: `the issue ${x.key} or its comments` },
+    here: `Task/${t.id}`,
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, column ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
@@ -342,6 +349,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   return assemble(c, {
     section: cat ? "connectathon" : "spaces", writes: true,
     subscribe: { topic: "space-activity", filters: [`space=${x.key}`], what: `anything in the ${kind} ${x.key}` },
+    here: `Group/${g.id}`,
     goal: x.goal ?? `Summarize or triage the ${kind} “${x.name}” (${x.key}) as I ask: what is open, what is stuck, what needs a decision. Read with the searches below; change things only when I ask.`,
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,

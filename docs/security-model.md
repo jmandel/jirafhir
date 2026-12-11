@@ -104,11 +104,20 @@ Rules in `src/live/server/subscriptions.ts`; checks in `scripts/test-proxy.ts` (
 - **One at a time.** `POST Subscription`, `PUT` / `DELETE Subscription/<id>`. Not in transactions; no conditional or bulk URLs.
 - **Owner.** The proxy stamps `subscription-owner` (the principal, or "Anonymous"). A body naming another owner, or carrying the server's token or client stamps, is refused (403). Only the owner may change, delete or stream a Subscription, or ask its `$status` / `$events`.
 - **Token scope.** A token's Subscriptions stay inside its scope (issue: that Task's object-activity or comments; form: that form's responses; space: topics filtered to the space). The token is recorded on the Subscription; streams with a revoked token get 401, and a rest-hook stops (status off) at its next delivery.
-- **Caps.** 25 live Subscriptions per account. Without an account: sse only, no write-only topics (doc-update), 6 per client address (a keyed hash of the address is stored), and `end` at most 15 minutes ahead.
+- **Caps.** 40 live Subscriptions per account (a browser tab uses three: space, object, presence). Without an account: sse only, no write-only topics (doc-update), 9 per client address (a keyed hash of the address is stored), and `end` at most 15 minutes ahead.
 - **rest-hook.** `channel.header` values are stored encrypted (AES-256-GCM keyed from SESSION_SECRET), since Subscriptions are readable by anyone; `channel.endpoint` is public, so secrets belong in a header. HTTPS only (plain http only to loopback outside production; private and loopback addresses refused in production). A handshake must be answered with 2xx on create or re-activation, or nothing is stored. After 6 failed deliveries in a row the Subscription is suspended (status error). Endpoints are checked by name, not by resolved address (see open gaps).
 - **Streams.** `GET /fhir/$stream` follows read visibility (reads are open) but only streams the caller's own Subscriptions, at most 5 per connection. EventSource clients use a single-use binding token that expires after 60 s. A token in the URL is refused like everywhere else.
 - **No Provenance.** Subscriptions are listener state, not workspace data, and their changes are not events.
 - **HAPI's own subscription delivery must stay off** (`hapi.fhir.subscription.resthook_enabled` unset, the default). The stored Subscriptions are `active`, so HAPI would otherwise deliver rest-hooks itself, bypassing these rules.
+
+## 5c. Presence
+
+Rules in `src/live/server/presence.ts`; checks in `scripts/test-proxy.ts` ("Presence").
+- **`POST /fhir/$process-message`** takes presence messages only (a message Bundle whose MessageHeader event is from `CodeSystem/presence`); nothing is forwarded to HAPI or stored. The message is published on the presence topic and kept in an in-memory replay buffer.
+- **Who.** An account (picked or GitHub) or an agent token may send; anonymous requests get 401 (they may still subscribe to presence and see it). The proxy stamps `who`, `via` (the token's Device), `space`, `MessageHeader.sender` and the timestamp; values sent for them are replaced, so presence cannot be forged.
+- **Subject.** Must be an existing Task, Group, Questionnaire, QuestionnaireResponse, Composition or Basic. A token's scope must cover it: `issue:<id>` that Task; `space:<Group id>` the Group and anything in its space; `form:<url>` that form and its responses; `account` anything (else 403).
+- **Shape and size.** Exactly a MessageHeader and a Parameters entry (urn:uuid fullUrl, the header's focus); only the known parameters; session 8–64 safe characters; ttl 5–300 s; section ≤ 200 and cursor ≤ 1000 characters; at most 16 kB (413).
+- **Rate and memory.** 30 messages at once per account or token, then one every 2 s (429). At most 50 buffered entries per person and 20,000 in all (oldest dropped). A `left` only removes the sender's own (who, session) entry.
 
 ## 6. Reads
 

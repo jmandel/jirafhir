@@ -29,8 +29,10 @@ import { notificationBundle, statusParameters, type NotifiedEvent } from "../not
 import type { Bus, BusEvent } from "./bus";
 import type { factsBuilder } from "./facts";
 
-export const MAX_PER_OWNER = 25;
-export const MAX_ANON = 6;
+// Three per browser tab (space, object, presence): twelve tabs per account, plus agents.
+export const MAX_PER_OWNER = 40;
+// Three per tab (space, object, presence), so three anonymous tabs per address.
+export const MAX_ANON = 9;
 export const END_TAB = 15 * 60_000;
 export const MAX_FILTERS = 6;
 export const MAX_VALUES = 20;
@@ -355,6 +357,7 @@ export function subscriptions(d: Deps) {
     if (!r.ok) return { status: r.status, body: r.json };
     const s = parse(r.json);
     if (s) keep(s, cur);
+    if (s && cur) for (const fn of updaters) fn(s.id);
     return { status: cur ? 200 : 201, body: r.json, etag: `W/"${r.json.meta?.versionId}"`, location: `${base}/Subscription/${r.json.id}/_history/${r.json.meta?.versionId}` };
   }
   async function fetchSub(id: string) {
@@ -368,6 +371,8 @@ export function subscriptions(d: Deps) {
     if (s) for (const fn of closers) fn(id);
   }
   const closers = new Set<(id: string) => void>();
+  /** Told when a client changes a Subscription (PUT), e.g. new filters: presence replays for it. */
+  const updaters = new Set<(id: string) => void>();
 
   /** Server-side status change (renewal, suspension, sweep). */
   async function setStored(s: Sub, patch: Record<string, any>) {
@@ -518,7 +523,8 @@ export function subscriptions(d: Deps) {
 
   return {
     load, write, prepare, parse, owns, matching, accepts, bundleFor, attached, sweep, start, stop, statusOf, events, bindingToken, redeem,
-    get: (id: string) => subs.get(id), fetch: fetchSub, all: () => [...subs.values()], onClose: (fn: (id: string) => void) => { closers.add(fn); return () => { closers.delete(fn); }; }, clientHash,
+    get: (id: string) => subs.get(id), fetch: fetchSub, all: () => [...subs.values()], onClose: (fn: (id: string) => void) => { closers.add(fn); return () => { closers.delete(fn); }; },
+    onUpdate: (fn: (id: string) => void) => { updaters.add(fn); return () => { updaters.delete(fn); }; }, clientHash,
   };
 }
 export type Subscriptions = ReturnType<typeof subscriptions>;

@@ -51,8 +51,8 @@ function useOwner() {
   return { me, name, signedIn: Boolean(me) && can };
 }
 
-function context(owner: string, scope: string, label: string, days: number, token?: string, subscribe?: PromptContext["subscribe"]): PromptContext {
-  return { ...baseContext(owner, scope, label, days, token), ...(subscribe ? { subscribe } : {}) };
+function context(owner: string, scope: string, label: string, days: number, token?: string, subscribe?: PromptContext["subscribe"], presence?: boolean): PromptContext {
+  return { ...baseContext(owner, scope, label, days, token), ...(subscribe ? { subscribe } : {}), ...(presence ? { presence } : {}) };
 }
 function baseContext(owner: string, scope: string, label: string, days: number, token?: string): PromptContext {
   const origin = location.origin;
@@ -153,8 +153,9 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
   const [scope, setScope] = useState(() => (owner.signedIn ? target.scopes[0] ?? NO_TOKEN : NO_TOKEN));
   const [days, setDays] = useState(DEFAULT_LIFETIME_DAYS);
   const [subscribe, setSubscribe] = useState<"" | "sse" | "rest-hook">("");
+  const [presence, setPresence] = useState(false);
   useEffect(() => { if (scope === NO_TOKEN && subscribe === "rest-hook") setSubscribe("sse"); }, [scope]);
-  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || DEFAULT_LABEL, days, undefined, subscribe || undefined)), [target, owner.name, scope, label, days, subscribe]);
+  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || DEFAULT_LABEL, days, undefined, subscribe || undefined, presence)), [target, owner.name, scope, label, days, subscribe, presence]);
   const [text, setText] = useState(built);
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -230,6 +231,9 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
                   <option value="rest-hook" disabled={scope === NO_TOKEN}>Yes, POSTed to its HTTPS endpoint (rest-hook)</option>
                 </select>
               </label>
+            )}
+            {target.subscribe && scope !== NO_TOKEN && (
+              <label className="agent-check"><input type="checkbox" checked={presence} onChange={(e) => setPresence(e.target.checked)} /> Show the agent on the page while it works</label>
             )}
           </div>
           <label className="agent-field agent-text"><span className="field-label">Prompt <span className="muted small">(editable{scope !== NO_TOKEN ? `; ${TOKEN_PLACEHOLDER} becomes the new token when you copy` : ""})</span></span>

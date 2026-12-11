@@ -10,6 +10,11 @@
 //                              wrapped as {topic, subscriptions, attrs, actor, data}
 //   event: subscription-ended  data: {"subscription": id}: it was deleted or swept
 //
+// Presence (topic presence): when a stream connects, and when one of its presence Subscriptions
+// gets new filters (PUT), the latest unexpired presence message of every matching (who, session)
+// is replayed from the presence buffer (src/live/server/presence.ts) as `event: presence` frames
+// without an `id:` (they are current state, not part of the numbered history).
+//
 // `id:` is the bus event number. A reconnect with Last-Event-ID (header, or ?lastEventId= for a
 // first EventSource connection) replays the matching events after it from the replay buffer, or
 // sends `gap`. Auth: the Authorization / X-JiraFHIR-Acting-As headers (browsers read the stream
@@ -25,7 +30,10 @@ const KEEPALIVE_MS = 15_000;
 
 type Refuse = (status: number, code: string, text: string) => Response;
 
-export function streams(bus: Bus, subs: Subscriptions, base: string) {
+/** Current-state replay for message topics (presence): what a Subscription should see on attach. */
+export type Replay = (s: Sub) => { event: string; topic: string; attrs: any; actor?: any; data: any }[];
+
+export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay) {
   const open = new Set<{ ids: string[]; close: () => void }>();
 
   function handle(req: Request, p: LivePrincipal, refuse: Refuse, onOpen?: () => void): Response {
@@ -58,6 +66,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string) {
     const timers: ReturnType<typeof setInterval>[] = [];
     let unlisten = () => {};
     let unclose = () => {};
+    let unupdate = () => {};
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
       try { ctl.enqueue(enc.encode(`${id != null ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { close(); }
@@ -76,6 +85,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string) {
       timers.forEach(clearInterval);
       unlisten();
       unclose();
+      unupdate();
       for (const s of current()) subs.attached(s, false);
       open.delete(handleRef);
       try { ctl.close(); } catch {}
@@ -105,6 +115,10 @@ export function streams(bus: Bus, subs: Subscriptions, base: string) {
         }
         unlisten = bus.listen(deliver);
         unclose = subs.onClose(onEnded);
+        // Presence and other current-state topics: what is true now, then live messages.
+        const sendReplay = (s: Sub) => { for (const r of replay?.(s) ?? []) send(r.event, { topic: r.topic, subscriptions: [s.id], attrs: r.attrs, actor: r.actor, data: r.data, replay: true }); };
+        mine.forEach(sendReplay);
+        unupdate = subs.onUpdate((id) => { if (!ids.includes(id)) return; const s = subs.get(id); if (s) sendReplay(s); });
         const hb = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
         timers.push(setInterval(() => { for (const s of current()) send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count })); }, hb));
         timers.push(setInterval(() => { if (!closed) try { ctl.enqueue(enc.encode(": keepalive\n\n")); } catch { close(); } }, KEEPALIVE_MS));

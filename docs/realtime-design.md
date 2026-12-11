@@ -79,6 +79,7 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
 - FHIR message Bundle (`MessageHeader` + `Parameters` payload), sent to `POST /fhir/$process-message`, stamped with the true principal, fanned out, never stored.
 - Replay buffer for late joiners. Visible to anyone viewing; broadcast by anyone with an account or token.
 - `section` and `cursor` parameters feed the co-editing UI (who is in which form section or text range).
+- **As built (stream E3):** see `docs/live-events-design.md`, "As built". For E4: send presence with `state` editing, `section` = the doc's path (e.g. `description`, a form linkId, later a Composition section id) and `cursor` = a short string (≤ 1000 chars, e.g. `anchor:head` offsets or a Yjs relative-position encoding); the proxy passes `cursor` through unchanged and receivers read it with `readPresence`. Send cursor updates through the same `$process-message` (they count against the per-principal rate limit of 30 at once then one per 2 s, so throttle cursor moves to about one per second or batch them).
 
 ## 4. Writes: field-level, conflict-light
 

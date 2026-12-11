@@ -1,6 +1,7 @@
 // An event space's landing page (/s/<EVENT KEY>): what the event is, the next key date, and the
 // event's tracks as a plain searchable list.
 import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
+import { PresenceAvatars } from "../views/kit/Presence";
 import React, { useMemo, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
@@ -43,6 +44,7 @@ export function EventOverview({ space }: { space: Space }) {
         <div className="row wrap cat-head-row">
           <h1>{ev?.name || space.name}</h1>
           <div className="grow" />
+          <PresenceAvatars space={space.key} />
           {data.eventPageForm && data.eventPageQr && writable && <Link className="cat-quiet-link" to={fillUrl(data.eventPageForm, { response: data.eventPageQr.id })}>Edit event page</Link>}
           <AgentMenu target={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, kindLabel: "Connectathon event", goal: "Summarize this Connectathon event's tracks and propose follow-ups" })} />
         </div>

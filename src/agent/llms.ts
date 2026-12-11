@@ -15,6 +15,7 @@ import { CS_SPACE_KIND } from "../connectathon/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
+import { CS_PRESENCE, PRESENCE_STATES, PRESENCE_TTL, TTL_MAX, TTL_MIN } from "../live/presence";
 export { LLMS_SECTIONS, sectionUrl, type LlmsSection } from "./llms-sections";
 
 export interface LlmsContext {
@@ -128,6 +129,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 
 ## Changes as they happen
 - Subscribe instead of polling: POST ${o}/fhir/Subscription naming a topic (${TOPICS.filter((t) => t.source !== "message").map((t) => t.code).join(", ")}) with filters, then either read GET ${o}/fhir/$stream?subscription=<id> (server-sent events) or have notifications POSTed to your HTTPS endpoint (rest-hook). Details: ${o}/llms-full.txt?section=subscriptions
+- Optional: tell people what you are looking at or editing (they see "<owner> via agent (<label>)" on the page): POST ${o}/fhir/$process-message. Details: ${o}/llms-full.txt?section=presence
 
 ## More
 - Full guide: ${o}/llms-full.txt (one section: ${o}/llms-full.txt?section=<id>, ids: ${Object.keys(LLMS_SECTIONS).join(", ")})
@@ -254,7 +256,7 @@ Rules (the proxy's, for Subscriptions):
 - Created, changed and deleted only one at a time: POST ${f}/Subscription, PUT or DELETE ${f}/Subscription/<id>. Not in transactions, no conditional URLs.
 - The server stamps the owner (${EXT_SUB.owner}); a body naming someone else is refused. Only the owner may change, delete or stream it, or ask $status / $events.
 - With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>); account → anything. It stops when the token is revoked or expires.
-- At most 25 live Subscriptions per account. Without an account: sse only, at most 6 per client address, and they end after 15 minutes unless a stream keeps them alive.
+- At most 40 live Subscriptions per account. Without an account: sse only, at most 9 per client address, and they end after 15 minutes unless a stream keeps them alive.
 - end (optional) is when it stops; the server deletes ended Subscriptions.
 - Who listens to what is public: GET ${f}/Subscription?status=active
 
@@ -267,6 +269,19 @@ curl -sN '${f}/$stream?subscription=<id from the response>' -H 'Authorization: B
 Example: POST every submitted response to a form to your server.
 curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"new responses","criteria":"${topicUrl("form-response-submitted")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"form=<Questionnaire url>"}]},"channel":{"type":"rest-hook","endpoint":"https://<your server>/fhir-notify","header":["X-Secret: <a secret you check>"],"payload":"application/fhir+json"}}'
 Stop: curl -s -X DELETE '${f}/Subscription/<id>' -H 'Authorization: Bearer <TOKEN>'`,
+
+    presence: `Optional. People on a page see who else is there, including agents ("<owner> via agent (<label>)"). To show up, send a presence message while you work on something; nothing is stored, it is only passed on to whoever is watching.
+Send: POST ${f}/$process-message with a FHIR message Bundle (type message): a MessageHeader whose eventCoding is ${CS_PRESENCE}|<state> (${PRESENCE_STATES.join(" | ")}) and whose focus points at a Parameters entry (fullUrl urn:uuid:…) with:
+- subject (valueReference): what you are on, e.g. Task/<id> (also Group, Questionnaire, QuestionnaireResponse)
+- session (valueString, 8-64 letters/digits/-/_): one random id per agent run; keep it for the whole run
+- state (valueCode): the same code as the eventCoding
+- ttl (valueInteger, ${TTL_MIN}-${TTL_MAX}, default ${PRESENCE_TTL}): seconds it stays true; re-send about every 20 s while you are still there
+- section (valueString, optional): the part you are editing, e.g. "description" or a form item's linkId
+Send left when you are done (else you disappear after ttl). The server stamps who you are (who = your token's owner, via = its Device), the subject's space and the time; who/via/space you send are ignored. Your token's scope must cover the subject (issue:<id> only that Task; space:<Group id> the space and what is in it; form:<url> the form and its responses). Without an account or token you may watch but not send (401). At most 30 messages at once, then one every 2 s (429). The answer is a response message (MessageHeader.response.code ok) with the stamped payload.
+Watch: a Subscription on topic ${topicUrl("presence")} with filter subject=<ref> or space=<key> (section subscriptions); presence arrives on the stream as \`event: presence\` frames whose data.data is the message Bundle. A new stream first gets everyone currently present.
+Example (viewing an issue, then leaving):
+curl -s -X POST '${f}/$process-message' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Bundle","type":"message","entry":[{"fullUrl":"urn:uuid:0b6f9a52-1c1e-4c0a-9d33-5a8c2f7e4d10","resource":{"resourceType":"MessageHeader","eventCoding":{"system":"${CS_PRESENCE}","code":"viewing"},"source":{"name":"my agent","endpoint":"urn:my-agent"},"focus":[{"reference":"urn:uuid:7d2e4b1a-3f5c-4e8b-a1d2-9c0b8e7f6a54"}]}},{"fullUrl":"urn:uuid:7d2e4b1a-3f5c-4e8b-a1d2-9c0b8e7f6a54","resource":{"resourceType":"Parameters","parameter":[{"name":"subject","valueReference":{"reference":"Task/<id>"}},{"name":"session","valueString":"<random id for this run>"},{"name":"state","valueCode":"viewing"},{"name":"ttl","valueInteger":60}]}}]}'
+Leave: the same with "code":"left" and "valueCode":"left".`,
 
     curl: `Replace <TOKEN> with your token; every value in <> comes from a read.
 # Read an issue and its comments

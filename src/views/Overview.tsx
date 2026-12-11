@@ -8,6 +8,7 @@ import { Link } from "../router";
 import { Avatar, Icon, Markdown, UserName } from "../ui";
 import { SPACE_VIEWS, spaceUrl, useSpaceData } from "./common";
 import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
+import { PresenceAvatars } from "./kit/Presence";
 import { kindOfSpace } from "../connectathon/data";
 import { EventOverview } from "../connectathon/EventView";
 import { TrackOverview } from "../connectathon/TrackViews";
@@ -38,6 +39,7 @@ function PlainOverview({ spaceKey }: { spaceKey: string }) {
         <div className="row gap-sm overview-title">
           <span className="proj-avatar lg" style={{ background: space.color }}>{space.key.slice(0, 2)}</span>
           <h1 className="grow">{space.name}</h1>
+          <PresenceAvatars space={space.key} />
           <AgentMenu target={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })} />
         </div>
         <p className="muted">Space {space.key} · <Link to={`/fhir-console?q=${encodeURIComponent(`Group/${space.id}`)}`}>Group/{space.id}</Link>

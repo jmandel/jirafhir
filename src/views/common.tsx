@@ -2,6 +2,7 @@ import React from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
 import { useStore } from "../store";
+import { PresenceAvatars } from "./kit/Presence";
 
 export function useSpaceData(key: string) {
   const space = useStore((s) => s.spaces.find((p) => p.key === key));
@@ -41,6 +42,7 @@ export function SpaceHeader({ space, view, title, actions, children }: { space: 
       <div className="row">
         <h1>{title}</h1>
         <div className="grow" />
+        <PresenceAvatars space={space.key} />
         {actions}
       </div>
       {children}

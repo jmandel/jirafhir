@@ -9,6 +9,8 @@ import { toast } from "../../store";
 import { Icon, Spinner } from "../../ui";
 import { JsonView, OutcomeView } from "../JsonView";
 import { AgentMenu, type AgentTarget } from "../../agent/AgentMenu";
+import { useHere } from "../../live/presenceClient";
+import { PresenceAvatars } from "./Presence";
 
 /** App view or FHIR view, remembered across pages; `f` toggles it. */
 export function useFhirMode() {
@@ -25,15 +27,20 @@ export function useFhirMode() {
   return [fhirMode, set] as const;
 }
 
-export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDelete, agent, children }: {
+export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDelete, agent, space, section, children }: {
   kind: Kind<T>; item: T; crumbs: React.ReactNode; main: React.ReactNode; side: React.ReactNode;
   onClose?: () => void; onDelete?: () => void;
+  /** The space key the object is in: presence (who else is here) is shared within it. */
+  space?: string;
+  /** Presence tooltips: a section id (e.g. a form linkId) as words ("the description"). */
+  section?: (s: string) => string;
   /** The agent menu's object (src/agent/targets.ts); shown next to the FHIR toggle. */
   agent?: AgentTarget; children?: React.ReactNode;
 }) {
   const [fhirMode, setFhirMode] = useFhirMode();
   const raw = (item as any).raw ?? item;
   const ref = `${kind.resourceType}/${raw.id}`;
+  useHere(ref, space);
   const copyLink = () => { navigator.clipboard.writeText(`${location.origin}${kind.href(item)}`); toast("Link copied", "success"); };
   return (
     <div className="issue-detail">
@@ -44,6 +51,7 @@ export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDel
           <button className={!fhirMode ? "on" : ""} onClick={() => setFhirMode(false)} aria-pressed={!fhirMode}>{kind.name}</button>
           <button className={fhirMode ? "on" : ""} onClick={() => setFhirMode(true)} aria-pressed={fhirMode} title={`Show how this ${kind.name.toLowerCase()} is stored in FHIR (f)`}><Icon name="fhir" size={14} /> FHIR</button>
         </div>
+        <PresenceAvatars subject={ref} space={space} section={section} />
         {agent && <AgentMenu target={agent} />}
         <Link to={`/fhir-console?q=${encodeURIComponent(ref)}`} className="icon-btn" title="Open in FHIR console" onClick={onClose}><Icon name="external" /></Link>
         <button className="icon-btn" title="Copy link" onClick={copyLink}><Icon name="link" /></button>

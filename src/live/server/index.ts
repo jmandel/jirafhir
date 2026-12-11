@@ -12,6 +12,8 @@
 //     sends `event: presence` to every SSE connection whose Subscriptions are on that topic and
 //     whose filters accept the attrs (subject=…, space=…, doc=…). It is kept for Last-Event-ID
 //     replay unless replay: false. Returns the numbered event.
+//   live.presence (presence.ts): POST /fhir/$process-message is answered in `route`; its buffer
+//     replays to presence Subscriptions when a stream attaches or their filters change.
 //   live.bus.listen(fn) sees every event (changes, computed, messages) once it is numbered.
 //   live.computed.register(def) adds a computed event (see computed.ts).
 //   live.subs.matching(e) / live.subs.get(id) / live.subs.owns(sub, principal) for custom fan-out.
@@ -21,6 +23,7 @@ import { subscriptions, outcome, type LivePrincipal } from "./subscriptions";
 import { streams } from "./stream";
 import { backstop, SILENT_TYPES, type Found } from "./backstop";
 import { computedEvents } from "./computed";
+import { presenceService, PresenceError, MAX_BYTES as PRESENCE_MAX_BYTES } from "./presence";
 import { TOPICS, topicBasic, topicCode } from "../topics";
 
 export interface LiveDeps {
@@ -39,8 +42,10 @@ export function liveEvents(d: LiveDeps) {
   const facts = factsBuilder(d.read);
   const subs = subscriptions({ upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper, facts, deny: d.deny, tokenActive: d.tokenActive, bus });
   const base = `${d.publicUrl}/fhir`;
-  const sse = streams(bus, subs, base);
   const computed = computedEvents(bus);
+  // Presence: $process-message in, `event: presence` out, with a replay buffer for late joiners.
+  const presence = presenceService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts });
+  const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []));
 
   const upstreamRead = async (path: string) => {
     const r = await fetch(`${d.upstream}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
@@ -111,6 +116,18 @@ export function liveEvents(d: LiveDeps) {
       }
       return json({ resourceType: "Bundle", type: "searchset", total: TOPICS.length, entry: TOPICS.map((t) => ({ fullUrl: `${base}/Basic/topic-${t.code}`, resource: topicBasic(t, { version: "1.0.0", date: "2026-12-11" }) })) });
     }
+    // $process-message: presence messages (docs/live-events-design.md); never forwarded to HAPI.
+    if (pathname === "$process-message") {
+      if (req.method !== "POST") return refuse(405, "not-supported", "$process-message is POST (a FHIR message Bundle)");
+      if (Number(req.headers.get("content-length") ?? 0) > PRESENCE_MAX_BYTES) return refuse(413, "too-costly", `A presence message is at most ${PRESENCE_MAX_BYTES} bytes`);
+      try {
+        return json(await presence.process(await req.text(), p));
+      } catch (e: any) {
+        if (e instanceof PresenceError) return refuse(e.status, e.code, e.message);
+        console.error("live: $process-message failed:", e?.message);
+        return refuse(500, "exception", "The message could not be checked, so it was not sent");
+      }
+    }
     if (!/^Subscription(\/|$|\?)/.test(path)) return;
     try {
       // Operations.
@@ -166,6 +183,6 @@ export function liveEvents(d: LiveDeps) {
     console.log(`live: ${n} stored Subscription(s); topics ${TOPICS.map((t) => t.code).join(", ")}`);
   }
 
-  return { bus, subs, computed, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
+  return { bus, subs, computed, presence, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
 }
 export type Live = ReturnType<typeof liveEvents>;
