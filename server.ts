@@ -13,7 +13,8 @@ import { llmsFull, llmsShort } from "./src/agent/llms";
 import { formRoleOf, participationId, type FormRole } from "./src/connectathon/questionnaires";
 import { CAT_EXT_GROUP, spaceKindOf } from "./src/connectathon/model";
 import { participationFromPage } from "./src/connectathon/pages";
-import { EXT_PAGE, compositionToPage, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
+import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
+import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -182,6 +183,10 @@ interface Write {
   restoreFrom?: string;
   /** Set only by the proxy's $publish: this PUT writes a page from its draft (Practitioner ids of the draft's contributors). */
   publishing?: { contributors: string[]; draft: string };
+  /** A PUT of a page's draft from a co-editing session (X-Stoke-Doc-Lineage): stamped on the draft. */
+  lineage?: string;
+  /** Set by the rules: others who wrote this version with the principal (co-editors), for the Provenance. */
+  coauthors?: string[];
 }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */
 interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" }
@@ -399,7 +404,7 @@ const RULES: Record<string, Rule> = {
     const name = `Composition/${w.id ?? "(new)"}`;
     if (cur && !isPageResource(cur)) throw new Denied(403, `${name} is not a wiki page; only pages, templates and their drafts can be written`);
     if (w.method === "DELETE") {
-      if (isDraft(cur)) return;
+      if (!cur || isDraft(cur)) return; // nothing there (HAPI answers as for any delete), or a draft
       // A page with child pages can't go (unless they go in the same transaction).
       const siblings = ((await read(`Composition?subject=${encodeURIComponent(cur.subject?.reference ?? "")}&_elements=id,extension&_count=1000`))?.entry || []).map((e: any) => e.resource);
       const kids = siblings.filter((c: any) => !isDraft(c) && c.extension?.some((e: any) => e.url === EXT_PAGE.parent && e.valueReference?.reference === `Composition/${w.id}`)
@@ -461,10 +466,16 @@ const RULES: Record<string, Rule> = {
     const now = new Date().toISOString();
     if (!w.publishing) {
       const prior = draft ? (cur?.author || []) : [];
-      r.author = [...new Set([...prior.map((a: any) => a.reference), `Practitioner/${who}`])].map((reference) => ({ reference }));
+      // A draft's co-editors (everyone who typed in its co-editing session) are its contributors too.
+      w.coauthors = draft ? live.docs.contributorsOf(`Composition/${w.id}`).filter((c) => c !== who) : [];
+      r.author = [...new Set([...prior.map((a: any) => a.reference), `Practitioner/${who}`, ...w.coauthors.map((c) => `Practitioner/${c}`)])].map((reference) => ({ reference }));
       r.date = now;
       if (draft) delete r.attester; else r.attester = [{ mode: "official", time: now, party: { reference: `Practitioner/${who}` } }];
     }
+    // Which co-editing session saved this draft version: only from the header, never from the body.
+    r.extension = (r.extension || []).filter((e: any) => e.url !== EXT_PAGE.lineage);
+    if (draft && w.lineage) r.extension.push({ url: EXT_PAGE.lineage, valueString: w.lineage });
+    if (!r.extension.length) delete r.extension;
     Object.assign(r, withNarrative(r));
     // Publishing a track's home page: its sign-up form follows the page's roles and scenarios.
     if (w.publishing && category(r).includes('|home"') && spaceKindOf(g) === "track") {
@@ -604,7 +615,7 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
     agent: [
       ...agents.provenanceAgents(p.practitioner, p.method, p.agent),
       // Publishing a page: everyone who contributed to the draft is an author of this version too.
-      ...(w?.publishing?.contributors ?? []).filter((c) => c !== p.practitioner).map((c) => ({
+      ...[...(w?.publishing?.contributors ?? []), ...(w?.coauthors ?? [])].filter((c) => c !== p.practitioner).map((c) => ({
         type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: `Practitioner/${c}` },
       })),
     ],
@@ -698,12 +709,14 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
   } else {
     if (!["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) throw new Denied(405, `${req.method} is not supported`);
     const ifMatch = req.headers.get("if-match") ?? undefined;
+    const lineage = req.headers.get("x-stoke-doc-lineage") ?? undefined;
+    if (lineage && (req.method !== "PUT" || !LINEAGE_RE.test(lineage))) throw new Denied(400, "X-Stoke-Doc-Lineage: <lineage> goes with PUT Composition/<page id>-draft (8-64 letters, digits, - or _)", "invalid");
     if (req.method === "PATCH") writes = [{ method: "PUT", ...parseUrl("PATCH", path), patch: patchOf(json, req.headers.get("content-type") ?? undefined), ifMatch }];
     else {
       const method = req.method as Write["method"];
       const restoreFrom = req.headers.get("x-stoke-restore-from") ?? undefined;
       if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-Stoke-Restore-From: <versionId> goes with PUT Type/id", "invalid");
-      writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom }];
+      writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
   }
   return send(writes, p, single, req.headers.get("prefer") ?? undefined);
@@ -784,7 +797,7 @@ async function proxy(req: Request): Promise<Response> {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-stoke-acting-as, x-stoke-restore-from, authorization, last-event-id",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-stoke-acting-as, x-stoke-restore-from, x-stoke-doc-lineage, authorization, last-event-id",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
@@ -919,7 +932,30 @@ const live = liveEvents({
   upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET, read,
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
+  mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given
 });
+
+/**
+ * Co-editing (src/live/server/docs.ts): may `p` write this doc (a page's draft)? The same checks as
+ * a PUT of the draft as it is now (or, before there is one, a new draft of the page): the write
+ * rules and the token scope, without writing anything. Returns why not, or undefined.
+ */
+async function mayWriteDoc(p: Principal, doc: string): Promise<string | undefined> {
+  const id = doc.replace(/^Composition\//, "");
+  const draft = await read(`Composition/${id}`);
+  let resource: any;
+  if (draft) { const { meta: _m, ...rest } = draft; resource = rest; }
+  else {
+    const page = await read(`Composition/${id.replace(/-draft$/, "")}`);
+    if (!page || !isPageResource(page) || isDraft(page) || draftIdOf(page.id) !== id) return `${doc} is not the draft of a wiki page`;
+    resource = draftComposition(page, contentOf(compositionToPage(page)));
+  }
+  const w: Write = { method: "PUT", type: "Composition", id, resource, current: draft, ifMatch: draft ? `W/"${draft.meta?.versionId}"` : undefined };
+  try { await check(w, p.practitioner, [w], [], p.agent); return; } catch (e) {
+    if (e instanceof Denied) return e.message;
+    throw e;
+  }
+}
 /** The client's address (for anonymous Subscription caps): the socket, or the reverse proxy's X-Forwarded-For. */
 function clientIp(req: Request) {
   const sock = server.requestIP(req)?.address;

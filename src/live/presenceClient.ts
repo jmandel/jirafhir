@@ -49,7 +49,7 @@ if (typeof window !== "undefined") setInterval(() => {
   if (any) changed();
 }, 1000);
 
-export interface Person { who: string; name: string; via?: { device: string; label: string }; state: PresenceState; section?: string; subject: string; session: string; cursor?: string }
+export interface Person { who: string; name: string; via?: { device: string; label: string }; state: PresenceState; section?: string; subject: string; session: string }
 const RANK: Record<string, number> = { editing: 3, viewing: 2, idle: 1, left: 0 };
 
 /** Who else is on `subject`, or anywhere in `space`: one per person (and per agent), most active state first. */
@@ -60,7 +60,7 @@ function people(f: { subject?: string; space?: string }): Person[] {
     if (e.who === me && !e.via) continue; // yourself, in another tab
     const k = `${e.who}|${e.via?.device ?? ""}`;
     const cur = by.get(k);
-    const p: Person = { who: e.who!, name: e.whoName ?? e.who!, via: e.via, state: e.state, section: e.section, subject: e.subject, session: e.session, cursor: e.cursor };
+    const p: Person = { who: e.who!, name: e.whoName ?? e.who!, via: e.via, state: e.state, section: e.section, subject: e.subject, session: e.session };
     if (!cur || RANK[p.state] > RANK[cur.state]) by.set(k, p);
   }
   return [...by.values()].sort((a, b) => RANK[b.state] - RANK[a.state] || a.name.localeCompare(b.name));

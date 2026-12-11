@@ -1,0 +1,95 @@
+import { describe, expect, test } from "bun:test";
+import * as Y from "yjs";
+import { IDLE_MS, MAX_MS, applyEdits, checkpointDue, leaderOf, merge3, threeWay } from "./merge";
+import { applyToText, seedDoc } from "./coedit";
+
+describe("threeWay", () => {
+  test("theirs only: ours becomes theirs", () => {
+    expect(merge3("a b c", "a b c", "a B c d")).toBe("a B c d");
+  });
+  test("changes in different paragraphs are both kept", () => {
+    const base = "Intro\n\n## Roles\nClient\n\n## Scenarios\nRead\n";
+    const ours = "Intro, edited by us\n\n## Roles\nClient\n\n## Scenarios\nRead\n";
+    const theirs = "Intro\n\n## Roles\nClient\nServer\n\n## Scenarios\nRead and write\n";
+    expect(merge3(base, ours, theirs)).toBe("Intro, edited by us\n\n## Roles\nClient\nServer\n\n## Scenarios\nRead and write\n");
+  });
+  test("both insert at the same place: ours first, nothing lost", () => {
+    expect(merge3("ab", "aXb", "aYb")).toBe("aXYb");
+  });
+  test("theirs deletes a range ours typed into: ours' typing is kept", () => {
+    expect(merge3("hello cruel world", "hello cruel new world", "hello world")).toBe("hello new world");
+  });
+  test("both delete the same text", () => {
+    expect(merge3("one two three", "one three", "one three")).toBe("one three");
+  });
+  test("theirs replaces a word ours left alone, while ours appended", () => {
+    expect(merge3("The quick fox.", "The quick fox. It ran.", "The slow fox.")).toBe("The slow fox. It ran.");
+  });
+  test("several of theirs' inserts where ours deleted between them keep their order", () => {
+    expect(merge3("a123b", "ab", "aX123Yb")).toBe("aXYb");
+  });
+  test("no change from theirs: no edits", () => {
+    expect(threeWay("x", "xy", "x")).toEqual([]);
+  });
+  test("random edits: theirs' inserted text always arrives and ours' insertions are kept", () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+    const words = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split(" ");
+    for (let round = 0; round < 300; round++) {
+      const base = Array.from({ length: 12 }, () => words[rnd(words.length)]).join(" ");
+      const ins = (s: string, tag: string) => { const p = rnd(s.length + 1); return s.slice(0, p) + tag + s.slice(p); };
+      const ours = ins(base, "[O]"), theirs = ins(base, "[T]");
+      const m = merge3(base, ours, theirs);
+      expect(m.includes("[O]") && m.includes("[T]")).toBe(true);
+      expect(m.length).toBe(base.length + 6);
+    }
+  });
+  test("applyEdits applies from the end", () => {
+    expect(applyEdits("abcdef", [{ from: 4, to: 5, insert: "E" }, { from: 1, to: 1, insert: "-" }])).toBe("a-bcdEf");
+  });
+});
+
+describe("leader and checkpoints", () => {
+  test("the lowest session id leads, whoever computes it", () => {
+    expect(leaderOf(["tab-c", "tab-a", "tab-b"])).toBe("tab-a");
+    expect(leaderOf(["tab-b", "tab-c"])).toBe("tab-b"); // tab-a left: handover
+    expect(leaderOf([])).toBeUndefined();
+  });
+  test("save on a pause, or every MAX_MS while typing, never while saving", () => {
+    const t0 = 1_000_000;
+    expect(checkpointDue({ dirty: false, saving: false, lastChange: t0, dirtySince: t0 }, t0 + 60_000)).toBe(false);
+    expect(checkpointDue({ dirty: true, saving: false, lastChange: t0, dirtySince: t0 }, t0 + IDLE_MS - 1)).toBe(false);
+    expect(checkpointDue({ dirty: true, saving: false, lastChange: t0, dirtySince: t0 }, t0 + IDLE_MS)).toBe(true);
+    // Typing every 300 ms: no pause, so the save comes at MAX_MS.
+    expect(checkpointDue({ dirty: true, saving: false, lastChange: t0 + MAX_MS - 300, dirtySince: t0 }, t0 + MAX_MS - 1)).toBe(false);
+    expect(checkpointDue({ dirty: true, saving: false, lastChange: t0 + MAX_MS - 300, dirtySince: t0 }, t0 + MAX_MS)).toBe(true);
+    expect(checkpointDue({ dirty: true, saving: true, lastChange: t0, dirtySince: t0 }, t0 + MAX_MS)).toBe(false);
+  });
+});
+
+describe("seeding and merging into Yjs", () => {
+  test("two copies seeded from the same saved text converge without doubling it", () => {
+    const a = new Y.Doc(), b = new Y.Doc();
+    Y.applyUpdate(a, seedDoc("Title", "Hello world", "lin-1"));
+    Y.applyUpdate(b, seedDoc("Title", "Hello world", "lin-1"));
+    a.getText("markdown").insert(5, ",");
+    b.getText("markdown").insert(11, "!");
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    expect(a.getText("markdown").toString()).toBe("Hello, world!");
+    expect(b.getText("markdown").toString()).toBe("Hello, world!");
+    expect(a.getMap("meta").get("title")).toBe("Title");
+  });
+  test("an outside change merged by one editor reaches the others without losing their typing", () => {
+    const a = new Y.Doc(), b = new Y.Doc();
+    Y.applyUpdate(a, seedDoc("T", "line one\nline two\n", "lin-2"));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    b.getText("markdown").insert(8, " (b typing)");
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    // An agent saved "line one\nline 2\n" over the base; a (the leader) merges it.
+    applyToText(a.getText("markdown"), threeWay("line one\nline two\n", a.getText("markdown").toString(), "line one\nline 2\nline three\n"));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    expect(b.getText("markdown").toString()).toBe("line one (b typing)\nline 2\nline three\n");
+    expect(a.getText("markdown").toString()).toBe(b.getText("markdown").toString());
+  });
+});

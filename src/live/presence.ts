@@ -14,7 +14,6 @@
 //     state    valueCode                    viewing | editing | idle | left (= the event code)
 //     ttl      valueInteger                 seconds the message stays true (default 60, 5-300)
 //     section  valueString                  optional: what part, e.g. "description" or a form linkId
-//     cursor   valueString                  optional, reserved for co-editing (E4): e.g. "12:18"
 // Bundle.timestamp is stamped by the proxy. A replayed message (late joiner) carries the ttl
 // that remains, so a receiver always expires an entry `ttl` seconds after it arrives.
 import { NS } from "../model";
@@ -38,11 +37,11 @@ export const PRESENCE_TYPES = ["Task", "Group", "Questionnaire", "QuestionnaireR
 export const SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const SUBJECT_RE = new RegExp(`^(${PRESENCE_TYPES.join("|")})/[A-Za-z0-9.-]{1,64}$`);
 /** Parameters a client may send (who, via and space are accepted but replaced by the proxy's stamp). */
-export const PRESENCE_PARAMS = ["who", "via", "subject", "space", "session", "state", "ttl", "section", "cursor"];
+export const PRESENCE_PARAMS = ["who", "via", "subject", "space", "session", "state", "ttl", "section"];
 
 export interface PresenceInput {
   subject: string; session: string; state: PresenceState;
-  ttl?: number; section?: string; cursor?: string;
+  ttl?: number; section?: string;
   /** The tab or agent instance, for MessageHeader.source.name. */
   source?: string;
 }
@@ -75,7 +74,6 @@ export function presenceBundle(m: PresenceInput): any {
           { name: "state", valueCode: m.state },
           { name: "ttl", valueInteger: m.ttl ?? PRESENCE_TTL },
           ...(m.section ? [{ name: "section", valueString: m.section }] : []),
-          ...(m.cursor ? [{ name: "cursor", valueString: m.cursor }] : []),
         ],
       } },
     ],
@@ -98,7 +96,7 @@ export function readPresence(b: any): PresenceInfo | undefined {
   return {
     subject: get("subject")?.valueReference?.reference, session: get("session")?.valueString, state,
     ttl: Number(get("ttl")?.valueInteger ?? PRESENCE_TTL),
-    section: get("section")?.valueString, cursor: get("cursor")?.valueString,
+    section: get("section")?.valueString,
     who: who?.reference?.replace(/^Practitioner\//, ""), whoName: who?.display,
     via: via?.reference ? { device: via.reference.replace(/^Device\//, ""), label: via.display ?? "agent" } : undefined,
     space: get("space")?.valueString, timestamp: b.timestamp, source: h.source?.name,

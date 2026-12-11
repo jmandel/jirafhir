@@ -16,6 +16,7 @@ import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
 import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics";
 import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../src/live/presence";
+import { CS_DOC, DOC_CONCEPTS } from "../src/live/doc";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -161,6 +162,7 @@ const defs: ExtDef[] = [
   { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
   { url: EXT_PAGE.draftOf, title: "Draft of", description: "On a page's shared draft (status preliminary, id <page id>-draft): the page it is a draft of. Publishing copies the draft into the page and deletes the draft.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
+  { url: EXT_PAGE.lineage, title: "Co-editing lineage", description: "On a page's draft: the co-editing session (its CRDT lineage) that saved this version. Stamped by the Stoke proxy from the X-Stoke-Doc-Lineage header of a PUT and removed from any other write, so open editors can tell their session's own saves from outside changes they must merge.", context: "Composition", max: "1", type: "string" },
   { url: EXT_PAGE.fromTemplate, title: "From template", description: "The template version a page was copied from, as Composition/<id>/_history/<version> (a uri, because HAPI drops the version from stored references). Later template edits do not change the page.", context: "Composition", max: "1", type: "uri" },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
@@ -381,9 +383,12 @@ const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0"
     { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) }] },
   ]);
   // Presence messages ($process-message; never stored): MessageHeader.eventCoding.
-  const presence = codeSystem(CS_PRESENCE, "Presence", "Presence events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (who, via, subject, space, session, state, ttl, section, cursor); the Stoke proxy stamps who, via and space, fans the message out on the presence topic and never stores it.", PRESENCE_CONCEPTS);
+  const presence = codeSystem(CS_PRESENCE, "Presence", "Presence events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (who, via, subject, space, session, state, ttl, section); the Stoke proxy stamps who, via and space, fans the message out on the presence topic and never stores it.", PRESENCE_CONCEPTS);
+  // Co-editing messages ($process-message; never stored): MessageHeader.eventCoding.
+  const doc = codeSystem(CS_DOC, "Co-editing", "Co-editing events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (doc, session, lineage, base, update, state, hash); the Stoke proxy checks that the sender may write the doc, stamps who and via, fans the message out on the doc-update topic and never stores it.", DOC_CONCEPTS);
   resources.push(
     presence, valueSet(presence),
+    doc, valueSet(doc),
     channel, valueSet(channel),
     ref(EXT_SUB.owner, "Subscription owner", "Who owns this Subscription: the Practitioner who created it, or display \"Anonymous\". Stamped by the Stoke proxy; only the owner may change, delete or stream it.", ["Practitioner"]),
     ref(EXT_SUB.token, "Subscription agent token", "The agent token (a Basic with code agent-token) this Subscription was created with. Stamped by the proxy; the Subscription stays inside the token's scope and stops when the token is revoked or expires.", ["Basic"]),

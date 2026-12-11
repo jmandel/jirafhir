@@ -1,12 +1,13 @@
 // The browser side of live events (docs/realtime-design.md, "Clients"). One stream per tab.
 //
 // What the page shows is registered with watchSpace(key) / watchObject("Task/x") /
-// watchPresence("space:KEY" | "subject:Task/x"); the client keeps at most three stored
-// Subscriptions for the tab (sse channel, end ~15 min, renewed by the proxy while the stream is
-// connected):
+// watchPresence("space:KEY" | "subject:Task/x") / watchDoc("Composition/<page id>-draft"); the
+// client keeps at most four stored Subscriptions for the tab (sse channel, end ~15 min, renewed by
+// the proxy while the stream is connected):
 //   - space-activity with space=<the spaces watched>
 //   - object-activity with focus=<the objects watched>
 //   - presence with space=<the spaces whose presence is shown> (or subject=<…> when no space is)
+//   - doc-update with doc=<the docs being co-edited> (src/wiki/coedit.ts)
 // and changes their filters with PUT on navigation. It reads GET /fhir/$stream?subscription=…
 // with fetch() (the acting-as header goes along), resumes with Last-Event-ID, and deletes the
 // Subscriptions when the tab goes away (pagehide, best effort; the sweeper removes the rest).
@@ -44,10 +45,13 @@ const spaces = new Map<string, number>();
 const objects = new Map<string, number>();
 const presenceWatch = new Map<string, number>();
 const presenceListeners = new Set<(frame: any) => void>();
-type SlotName = "space" | "object" | "presence";
-const SLOTS: SlotName[] = ["space", "object", "presence"];
+const docWatch = new Map<string, number>();
+const docListeners = new Set<(frame: any) => void>();
+const docReady = new Set<() => void>();
+type SlotName = "space" | "object" | "presence" | "doc";
+const SLOTS: SlotName[] = ["space", "object", "presence", "doc"];
 interface Slot { id?: string; resource?: any; want?: string; busy?: Promise<void> }
-const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {} };
+const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {}, doc: {} };
 let lastEventId: string | undefined;
 let conn: AbortController | undefined;
 let connIds = "";
@@ -94,13 +98,21 @@ export function onNotice(fn: (n: Notice) => void) { listeners.add(fn); return ()
 export function watchPresence(key: string) { bump(presenceWatch, key, 1); return () => bump(presenceWatch, key, -1); }
 /** `event: presence` frames ({topic, attrs, actor, data: the message Bundle, replay?}). */
 export function onPresenceFrame(fn: (frame: any) => void) { presenceListeners.add(fn); return () => { presenceListeners.delete(fn); }; }
+/** A doc being co-edited on this page (its `event: doc-update` frames come to onDocFrame). */
+export function watchDoc(doc: string) { bump(docWatch, doc, 1); return () => bump(docWatch, doc, -1); }
+/** `event: doc-update` frames ({topic, attrs, actor, data: the doc message Bundle}). */
+export function onDocFrame(fn: (frame: any) => void) { docListeners.add(fn); return () => { docListeners.delete(fn); }; }
+/** Called whenever the stream (re)attaches the doc Subscription: from then on no doc frame is missed. */
+export function onDocReady(fn: () => void) { docReady.add(fn); return () => { docReady.delete(fn); }; }
+/** Whether the doc Subscription is on the live stream now. */
+export const docLive = () => status === "live" && Boolean(slots.doc.id) && connIds.split(",").includes(slots.doc.id!);
 
 function schedule() {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
 }
 
-const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence" };
+const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence", doc: "doc-update" };
 function subscriptionBody(slot: SlotName, filter: string, id?: string) {
   return {
     resourceType: "Subscription", ...(id ? { id } : {}), status: "requested",
@@ -125,6 +137,7 @@ async function sync() {
     space: spaces.size ? `space=${[...spaces.keys()].slice(0, 20).join(",")}` : undefined,
     object: objects.size ? `focus=${[...objects.keys()].slice(0, 20).join(",")}` : undefined,
     presence: presenceFilter(),
+    doc: docWatch.size ? `doc=${[...docWatch.keys()].slice(0, 20).join(",")}` : undefined,
   };
   await Promise.all(SLOTS.map((k) => syncSlot(k, want[k])));
   const ids = SLOTS.map((k) => slots[k].id).filter(Boolean).join(",");
@@ -230,7 +243,11 @@ function handle(event: string, data: string) {
   try { d = data ? JSON.parse(data) : undefined; } catch { return; }
   if (event === "fhir-notification") {
     const n = readNotification(d);
-    if (n.type === "handshake") { failures = 0; setStatus("live"); return; }
+    if (n.type === "handshake") {
+      failures = 0; setStatus("live");
+      if (n.subscription && n.subscription === slots.doc.id) for (const fn of docReady) { try { fn(); } catch (e) { console.error(e); } }
+      return;
+    }
     if (n.type !== "event-notification") return;
     const slot = n.subscription === slots.object.id ? "object" : "space";
     const params = d.entry?.[0]?.resource?.parameter || [];
@@ -248,6 +265,8 @@ function handle(event: string, data: string) {
     emit({ slot, refs, focus, own });
   } else if (event === "presence") {
     for (const fn of presenceListeners) { try { fn(d); } catch (e) { console.error(e); } }
+  } else if (event === "doc-update") {
+    for (const fn of docListeners) { try { fn(d); } catch (e) { console.error(e); } }
   } else if (event === "gap") {
     emit({ slot: "gap", refs: [], focus: [], own: false });
   } else if (event === "subscription-ended") {
@@ -278,7 +297,7 @@ if (typeof window !== "undefined") {
 }
 
 /** Test hook: the tab's Subscription ids. */
-export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, lastEventId });
+export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, doc: slots.doc.id, lastEventId });
 
 /**
  * A page's live data: watch `space` and/or `object`, call `onChange` for notices about them (not

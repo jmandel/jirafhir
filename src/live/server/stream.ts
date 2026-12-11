@@ -6,7 +6,7 @@
 //   event: heartbeat           data: a heartbeat notification Bundle, every heartbeatPeriod
 //   event: gap                 data: {"lastEventId": …, "oldest": …}: events after Last-Event-ID
 //                              can't be replayed (too old, or from before a restart); refetch
-//   event: presence | doc-update | …   (streams E3/E4) data: whatever `publishMessage` was given,
+//   event: presence | doc-update       data: whatever `publishMessage` was given,
 //                              wrapped as {topic, subscriptions, attrs, actor, data}
 //   event: subscription-ended  data: {"subscription": id}: it was deleted or swept
 //

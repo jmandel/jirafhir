@@ -1,6 +1,6 @@
 # Live events and presence: design
 
-Status: presence decided Dec 2026 and built (stream E3, see "As built" below). Shared editing beyond advisory awareness: co-editing round (E4).
+Status: presence decided Dec 2026 and built (stream E3, see "As built" below). Shared editing beyond advisory awareness: built for wiki pages in stream E4 (docs/realtime-design.md, section 5 "As built"); cursors there travel as co-editing awareness, not presence.
 
 ## Change events (explored, not decided)
 
@@ -41,7 +41,7 @@ Status: presence decided Dec 2026 and built (stream E3, see "As built" below). S
 ### As built (stream E3)
 
 - **Code:** `src/live/presence.ts` (message shape, shared), `src/live/server/presence.ts` (checks, stamping, limits, replay buffer), `src/live/presenceClient.ts` (the browser), `src/views/kit/Presence.tsx` (avatars, editing marker). `$process-message` is answered inside `live.route` (src/live/server/index.ts), so server.ts is unchanged.
-- **Message:** `MessageHeader.eventCoding` = `CodeSystem/presence` (`viewing | editing | idle | left`); the payload `Parameters` has `who` (Practitioner, stamped), `via` (the agent token's Device, stamped), `subject`, `space` (stamped from the subject), `session`, `state`, `ttl` (5–300 s, default 60), optional `section` and `cursor` (reserved for E4). Unknown parameters are refused. The proxy also stamps `MessageHeader.sender` and `Bundle.timestamp`, and answers with a response message (`response.code ok`) carrying the stamped payload.
+- **Message:** `MessageHeader.eventCoding` = `CodeSystem/presence` (`viewing | editing | idle | left`); the payload `Parameters` has `who` (Practitioner, stamped), `via` (the agent token's Device, stamped), `subject`, `space` (stamped from the subject), `session`, `state`, `ttl` (5–300 s, default 60), optional `section`. Unknown parameters are refused. The proxy also stamps `MessageHeader.sender` and `Bundle.timestamp`, and answers with a response message (`response.code ok`) carrying the stamped payload.
 - **Subjects:** Task, Group, Questionnaire, QuestionnaireResponse, Composition, Basic; the subject must exist. Its space comes from the same facts as change events (a Composition's `subject` Group counts).
 - **Replay buffer:** per subject, the latest message per (who, session); `left` removes it, entries expire `ttl` after arrival. Replayed when a stream attaches and when a presence Subscription's filters change (PUT), as `event: presence` frames without `id:` and with `replay: true`; the replayed `ttl` is what remains. Live presence messages are not in the Last-Event-ID buffer (`replay: false`): a reconnect gets the presence replay instead.
 - **Browser:** each tab adds a third Subscription (topic presence, filter `space=<the space shown>`, or `subject=` when there is no space) and filters by subject locally. Pages call `useHere(subject, space)` (space pages at level 0, objects at level 1, so an issue opened over the board wins); editors call `useEditing(subject, section, open)`. The tab sends on change (coalesced over 60 ms), every 20 s (ttl 60), `idle` while hidden, `left` for the old subject on navigation and on pagehide (keepalive). Nothing is sent without an account or while live updates are paused. A person's own other tabs are not shown; their agents are.
