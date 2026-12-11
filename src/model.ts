@@ -17,6 +17,7 @@ export const CS_LINK_TYPE = `${NS}/CodeSystem/link-type`;
 export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
 /** Profile every issue Task conforms to (published by scripts/conformance.ts). */
 export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
+export const CS_RESOLUTION = `${NS}/CodeSystem/resolution`;
 export const SYS_ISSUE_KEY = `${NS}/sid/issue-key`;
 export const SYS_PROJECT_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
@@ -48,6 +49,16 @@ export const COLUMNS: { id: ColumnId; name: string; taskStatus: string; category
   { id: "review", name: "In Review", taskStatus: "in-progress", category: "indeterminate" },
   { id: "done", name: "Done", taskStatus: "completed", category: "done" },
 ];
+// How a Done issue ended. Done maps to Task.status = completed; the rest are
+// Task.status = cancelled, with the reason in Task.statusReason.
+export type Resolution = "done" | "wontdo" | "duplicate" | "cannotreproduce";
+export const RESOLUTIONS: { id: Resolution; name: string; taskStatus: "completed" | "cancelled" }[] = [
+  { id: "done", name: "Done", taskStatus: "completed" },
+  { id: "wontdo", name: "Won't do", taskStatus: "cancelled" },
+  { id: "duplicate", name: "Duplicate", taskStatus: "cancelled" },
+  { id: "cannotreproduce", name: "Cannot reproduce", taskStatus: "cancelled" },
+];
+export const resolutionName = (r?: Resolution) => RESOLUTIONS.find((x) => x.id === r)?.name;
 export const BOARD_COLUMNS: ColumnId[] = ["todo", "inprogress", "review", "done"];
 
 export type IssueType = "epic" | "story" | "task" | "bug" | "improvement" | "subtask";
@@ -80,6 +91,7 @@ export interface Issue {
   description: string;
   type: IssueType;
   column: ColumnId;
+  resolution?: Resolution; // set only when column is done
   priority: Priority;
   assignee?: string; // Practitioner id
   reporter?: string;
@@ -107,6 +119,8 @@ const ext = (r: any, url: string) => (r.extension || []).find((e: any) => e.url 
 
 export function taskToIssue(t: any): Issue {
   const col = t.businessStatus?.coding?.find((c: any) => c.system === CS_COLUMN)?.code as ColumnId | undefined;
+  const column = col ?? (t.status === "cancelled" ? "done" : COLUMNS.find((c) => c.taskStatus === t.status)?.id ?? "todo");
+  const reason = t.statusReason?.coding?.find((c: any) => c.system === CS_RESOLUTION)?.code as Resolution | undefined;
   return {
     id: t.id,
     versionId: t.meta?.versionId,
@@ -115,7 +129,8 @@ export function taskToIssue(t: any): Issue {
     summary: t.description ?? "",
     description: t.note?.[0]?.text ?? "",
     type: (t.code?.coding?.find((c: any) => c.system === CS_ISSUE_TYPE)?.code ?? "task") as IssueType,
-    column: col ?? (COLUMNS.find((c) => c.taskStatus === t.status)?.id ?? "todo"),
+    column,
+    resolution: column !== "done" ? undefined : reason ?? (t.status === "cancelled" ? "wontdo" : "done"),
     priority: (t.priority ?? "urgent") as Priority,
     assignee: t.owner?.reference?.replace("Practitioner/", ""),
     reporter: t.requester?.reference?.replace("Practitioner/", ""),
@@ -140,6 +155,7 @@ export function taskToIssue(t: any): Issue {
 
 export function issueToTask(i: Issue): any {
   const col = COLUMNS.find((c) => c.id === i.column)!;
+  const res = i.column === "done" ? RESOLUTIONS.find((r) => r.id === (i.resolution ?? "done"))! : undefined;
   const keepExt = (i.raw?.extension || []).filter((e: any) => ![EXT.sprint, EXT.points, EXT.rank, EXT.link, EXT.label, EXT.modifiedBy].includes(e.url));
   const extension = [
     ...keepExt,
@@ -158,7 +174,8 @@ export function issueToTask(i: Issue): any {
     extension,
     identifier: [{ system: SYS_ISSUE_KEY, value: i.key }, ...otherIds],
     groupIdentifier: { system: SYS_PROJECT_KEY, value: i.project },
-    status: col.taskStatus,
+    status: res?.taskStatus ?? col.taskStatus,
+    ...(res ? { statusReason: { coding: [{ system: CS_RESOLUTION, code: res.id, display: res.name }], text: res.name } } : {}),
     businessStatus: { coding: [{ system: CS_COLUMN, code: col.id, display: col.name }], text: col.name },
     intent: "order",
     priority: i.priority,

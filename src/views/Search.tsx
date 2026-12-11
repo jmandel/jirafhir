@@ -6,7 +6,7 @@ import { BulkBar, SelectBox, commonIssueKeys, moveFocus, useListEntryKeys, useSe
 import { ProjectTabs } from "./common";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
-import { canWrite, getState, loadProject, toast, useStore } from "../store";
+import { attempt, canWrite, getState, loadProject, toast, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 
 function jqlContext() {
@@ -77,18 +77,19 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
   const run = (q: string) => setQuery("jql", q.trim(), false);
   const more = async () => {
     if (!next) return;
-    const b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""));
+    const b = await fhir("GET", next.replace(/^.*?\/fhir\/?/, ""));
     setResults([...(results ?? []), ...(b.entry || []).map((e: any) => taskToIssue(e.resource))]);
     setNext(b.link?.find((l: any) => l.relation === "next")?.url ?? null);
   };
   const [naming, setNaming] = useState(false);
   const saveFilter = async (name: string) => {
     setNaming(false);
-    const r = await fhir("POST", "Basic", {
+    const r = await attempt("Could not save the filter", () => fhir("POST", "Basic", {
       resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: name },
       author: { reference: `Practitioner/${me}` },
       extension: [{ url: EXT.jql, valueString: jql }],
-    });
+    }));
+    if (!r) return;
     setSaved([...saved, toSaved(r)]);
     toast(`Saved filter “${name}”`, "success");
   };
@@ -116,7 +117,7 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
                 <div key={f.id} className={`filter-item saved-filter ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>
                   <div className="row gap-sm">
                     <span className="grow ellipsis">{f.name}</span>
-                    {f.owner === me && <button className="icon-btn tiny" title="Delete filter" onClick={async (e) => { e.stopPropagation(); await fhir("DELETE", `Basic/${f.id}`); setSaved(saved.filter((x) => x.id !== f.id)); }}><Icon name="trash" size={12} /></button>}
+                    {f.owner === me && <button className="icon-btn tiny" title="Delete filter" onClick={async (e) => { e.stopPropagation(); if (!(await attempt("Could not delete the filter", () => fhir("DELETE", `Basic/${f.id}`).then(() => true)))) return; setSaved(saved.filter((x) => x.id !== f.id)); }}><Icon name="trash" size={12} /></button>}
                   </div>
                   {f.owner !== me && <div className="row gap-sm muted small"><Avatar id={f.owner} size={14} title={false} /> <UserName id={f.owner} /></div>}
                 </div>
@@ -170,7 +171,7 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
                     <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span></td>
                     <td className="nowrap muted"><UserName id={i.reporter} /></td>
                     <td><PriorityIcon p={i.priority} /></td>
-                    <td><StatusLozenge column={i.column} /></td>
+                    <td><StatusLozenge column={i.column} resolution={i.resolution} /></td>
                     <td><span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span></td>
                     <td className="nowrap muted small">{fmtDate(i.created)}</td>
                     <td className="nowrap muted small" title={i.updated}>{timeAgo(i.raw?.meta?.lastUpdated ?? i.updated)}</td>

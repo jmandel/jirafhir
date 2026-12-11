@@ -12,7 +12,7 @@
 // expression, which HAPI evaluates server-side. A few clause kinds (chained sprint
 // state, `_has` commenter, IS EMPTY, key, updated, resolved) have no `_filter` form on
 // HAPI, so they must sit at the top level of the query, ANDed with the rest.
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL } from "./model";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION } from "./model";
 
 export interface JqlContext { me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined }
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string }
@@ -166,6 +166,21 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
       return leafFor("group-identifier", c.values.map((v) => v.toUpperCase()));
     case "status":
       return leafFor("business-status", c.values.map(look(COLUMNS, "status")), `${CS_COLUMN}|`);
+    case "resolution": {
+      // Done is Task.status = completed (older Tasks have no statusReason); the others are
+      // cancelled Tasks told apart by statusReason (the custom `resolution` parameter).
+      if (missing === "true") return { params: [["status:not", "completed,cancelled"]], filter: "(status ne completed and status ne cancelled)" };
+      if (missing === "false") return { params: [["status", "completed,cancelled"]], filter: "(status eq completed or status eq cancelled)" };
+      if (!eqLike) throw new Error("resolution supports =, !=, IN, NOT IN, IS EMPTY");
+      const ids = c.values.map(look(RESOLUTIONS, "resolution"));
+      const leaf = (id: string, not: boolean): Leaf => id === "done"
+        ? { params: [[not ? "status:not" : "status", "completed"]], filter: `status ${not ? "ne" : "eq"} completed` }
+        : { params: [[not ? "resolution:not" : "resolution", `${CS_RESOLUTION}|${id}`]], filter: `resolution ${not ? "ne" : "eq"} ${id}` };
+      if (neg) { const ls = ids.map((id) => leaf(id, true)); return { params: ls.flatMap((l) => l.params), filter: and(ls.map((l) => l.filter!)) }; }
+      if (ids.length === 1) return leaf(ids[0], false);
+      if (ids.includes("done")) throw new Error(`Done and the other resolutions are different FHIR parameters; write resolution = Done OR resolution in (…)`);
+      return { params: [["resolution", ids.map((id) => `${CS_RESOLUTION}|${id}`).join(",")]], filter: or(ids.map((id) => `resolution eq ${id}`)) };
+    }
     case "type": case "issuetype":
       return leafFor("code", c.values.map(look(ISSUE_TYPES, "issue type")), `${CS_ISSUE_TYPE}|`);
     case "priority":
@@ -203,7 +218,7 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
       return c.field === "created" ? { params: [[param, pre + d]], filter: `${param} ${pre} ${d}` } : { params: [[param, pre + d]], why: c.field };
     }
     default:
-      throw new Error(`Unknown field “${c.field}”. Try project, status, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved.`);
+      throw new Error(`Unknown field “${c.field}”. Try project, status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved.`);
   }
 }
 

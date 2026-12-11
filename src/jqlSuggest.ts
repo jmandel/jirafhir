@@ -1,6 +1,6 @@
 // Context-aware JQL typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
-import { COLUMNS, ISSUE_TYPES, PRIORITIES } from "./model";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS } from "./model";
 
 export interface Vocab {
   projects: { key: string; name: string }[];
@@ -16,6 +16,7 @@ export interface SuggestResult { from: number; to: number; items: Suggestion[]; 
 export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "project", hint: "Project key", ops: ["=", "in", "!="] },
   { name: "status", hint: "Workflow column", ops: ["=", "!=", "in", "not in"] },
+  { name: "resolution", hint: "Done, Won't do… (Task.status + statusReason)", ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] },
   { name: "type", hint: "Issue type", ops: ["=", "!=", "in", "not in"] },
   { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
   { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
@@ -68,6 +69,7 @@ function values(field: string, vocab: Vocab): Suggestion[] {
   switch (field) {
     case "project": return vocab.projects.map((p) => v(p.key, p.name));
     case "status": return COLUMNS.map((c) => v(c.name, c.category === "done" ? "done category" : c.category === "new" ? "to-do category" : "in-progress category"));
+    case "resolution": return RESOLUTIONS.map((r) => v(r.name, `Task.status = ${r.taskStatus}`));
     case "type": case "issuetype": return ISSUE_TYPES.map((t) => v(t.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
     case "assignee": case "reporter": case "commenter": case "mentioned":

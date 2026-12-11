@@ -36,11 +36,16 @@ function App() {
   const projectKey = proj?.key;
   useEffect(() => setNavOpen(false), [path]);
   useEffect(() => { if (projectKey && loaded) loadProject(projectKey); }, [projectKey, loaded]);
+  // Live updates for the project on screen; on an issue page or an open issue, that issue's project.
+  const issueKey = match("/browse/:key", path)?.key ?? query.get("selectedIssue") ?? undefined;
+  const liveKey = projectKey ?? issueKey?.replace(/-\d+$/, "");
   useEffect(() => {
-    if (!projectKey) return;
-    const t = setInterval(() => { if (document.visibilityState === "visible") pollProject(projectKey).catch(() => {}); }, 7000);
+    if (!liveKey) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") pollProject(liveKey).catch(() => {}); }, 7000);
     return () => clearInterval(t);
-  }, [projectKey]);
+  }, [liveKey]);
+  const projectMissing = useStore((s) => Boolean(projectKey && s.projectsLoaded && !s.projects.some((p) => p.key === projectKey)));
+  const projectError = useStore((s) => (projectKey ? s.data[projectKey]?.error : undefined));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -67,6 +72,8 @@ function App() {
   else if (path === "/issues") page = <SearchView />;
   else if (path === "/fhir-console") page = <FhirConsole />;
   else if (path === "/about") page = <About />;
+  else if (proj && projectMissing) page = <div className="empty-state"><h2>Project {proj.key} not found</h2><p className="muted">No <code>Basic</code> project resource has that key.</p><Link to="/">See all projects</Link></div>;
+  else if (proj && projectError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{projectError}</p><button className="btn" onClick={() => loadProject(proj.key, true)}>Try again</button></div>;
   else if (proj) {
     const view = proj.view ?? "board";
     page = view === "backlog" ? <Backlog projectKey={proj.key} /> : view === "reports" ? <Reports projectKey={proj.key} /> : view === "issues" ? <SearchView projectKey={proj.key} /> : <Board projectKey={proj.key} />;
@@ -327,7 +334,8 @@ function CreateIssue({ defaultProject, onClose }: { defaultProject?: string; onC
   useEffect(() => { loadProject(project); }, [project]);
   const issues = data ? [...data.issues.values()] : [];
   const allLabels = [...new Set(issues.flatMap((i) => i.labels))].sort();
-  const epics = issues.filter((i) => i.type === "epic");
+  // Sub-tasks hang off a standard issue; everything else (but epics) off an epic.
+  const parents = issues.filter((i) => (type === "subtask" ? i.type !== "epic" && i.type !== "subtask" : i.type === "epic")).sort((a, b) => b.rank - a.rank);
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
 
   const submit = async () => {
@@ -357,7 +365,7 @@ function CreateIssue({ defaultProject, onClose }: { defaultProject?: string; onC
               {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
             </Picker>
             <label>Issue type</label>
-            <Picker options={ISSUE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={setType} search={false} className="field-btn">
+            <Picker options={ISSUE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={(t: IssueType) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
               <TypeIcon type={type} /> {ISSUE_TYPES.find((t) => t.id === type)?.name}
             </Picker>
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
@@ -383,9 +391,9 @@ function CreateIssue({ defaultProject, onClose }: { defaultProject?: string; onC
               {sprints.find((s) => s.id === sprint)?.name ?? "Backlog (no sprint)"}
             </Picker>
             {type !== "epic" && <>
-              <label>Epic / parent</label>
-              <Picker options={[{ value: undefined, label: "None" }, ...epics.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type="epic" /> }))]} value={parent} onPick={setParent} className="field-btn">
-                {epics.find((e) => e.id === parent)?.summary ?? "None"}
+              <label>{type === "subtask" ? "Parent" : "Epic"}</label>
+              <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} /> }))]} value={parent} onPick={setParent} className="field-btn">
+                {parents.find((e) => e.id === parent)?.summary ?? "None"}
               </Picker>
             </>}
             <label htmlFor="c-points">Story points</label>

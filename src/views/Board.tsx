@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from "react";
 import { BOARD_COLUMNS, COLUMNS, type ColumnId, type Issue } from "../model";
 import { setQuery } from "../router";
-import { canWrite, completeSprint, createIssue, moveIssue, saveIssue, useStore } from "../store";
-import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
+import { attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, useStore } from "../store";
+import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
 import { ProjectHeader, epicColor, useProjectData } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
 
@@ -53,7 +53,8 @@ export function Board({ projectKey }: { projectKey: string }) {
 
   if (!project || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
 
-  const daysLeft = active?.end ? Math.ceil((new Date(active.end).getTime() - Date.now()) / 864e5) : undefined;
+  // Calendar days from today to the sprint's last day, both local.
+  const daysLeft = active?.end ? Math.round((parseDate(active.end.slice(0, 10)).getTime() - new Date().setHours(0, 0, 0, 0)) / 864e5) : undefined;
   const onDrop = (col: ColumnId, lane: string, laneIssues: Issue[]) => {
     const id = drag?.id ?? dragId.current;
     if (!id) return;
@@ -127,7 +128,7 @@ export function Board({ projectKey }: { projectKey: string }) {
         {active && (
           <div className="sprint-meta">
             {active.goal && <span><b>Goal:</b> {active.goal}</span>}
-            {active.end && <span className="chip"><Icon name="clock" size={14} /> {daysLeft! >= 0 ? `${daysLeft} days remaining` : `ended ${fmtDate(active.end)}`}</span>}
+            {active.end && <span className="chip"><Icon name="clock" size={14} /> {daysLeft! > 0 ? `${daysLeft} day${daysLeft === 1 ? "" : "s"} remaining` : daysLeft === 0 ? "Ends today" : `ended ${fmtDate(active.end)}`}</span>}
           </div>
         )}
       </ProjectHeader>
@@ -189,7 +190,7 @@ export function Board({ projectKey }: { projectKey: string }) {
                       for (const i of items) {
                         const isDragged = i.id === drag?.id;
                         if (!isDragged) { if (over && drag!.over!.index === k) out.push(<div key="slot" className="drop-slot" />); k++; }
-                        out.push(<Card key={i.id} issue={i} epic={i.parent ? epics.get(i.parent) : undefined} draggable={writable} dragging={isDragged}
+                        out.push(<Card key={i.id} issue={i} epic={i.parent ? epics.get(i.parent) : undefined} parent={i.parent && !epics.has(i.parent) ? data.issues.get(i.parent) : undefined} draggable={writable} dragging={isDragged}
                           onDragStart={() => { dragId.current = i.id; setDrag({ id: i.id }); }} onDragEnd={() => { dragId.current = null; setDrag(null); }}
                           onKeyDown={(e) => onCardKey(e, i, lane.issues)} actions={writable ? () => actionsFor(i) : undefined} />);
                       }
@@ -215,10 +216,11 @@ export function Board({ projectKey }: { projectKey: string }) {
   );
 }
 
-export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragEnd, onKeyDown, actions }: {
-  issue: Issue; epic?: Issue; draggable: boolean; dragging: boolean; onDragStart: () => void; onDragEnd: () => void;
+export function Card({ issue: i, epic, parent, draggable, dragging, onDragStart, onDragEnd, onKeyDown, actions }: {
+  issue: Issue; epic?: Issue; parent?: Issue; draggable: boolean; dragging: boolean; onDragStart: () => void; onDragEnd: () => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void; actions?: () => MenuAction[];
 }) {
+  const unresolvedDone = i.column === "done" && i.resolution && i.resolution !== "done";
   return (
     <div className="card-wrap">
     <div className={`card ${dragging ? "dragging" : ""} ${i.column === "done" ? "is-done" : ""}`} draggable={draggable} tabIndex={0} role="button"
@@ -227,7 +229,7 @@ export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragE
       onDragEnd={onDragEnd}
       onClick={() => setQuery("selectedIssue", i.key, false)}
       onKeyDown={onKeyDown}>
-      <div className="card-summary">{i.summary}</div>
+      <div className="card-summary">{parent && <span className="card-parent" title={`Sub-task of ${parent.key}: ${parent.summary}`}>{parent.key} ›</span>}{i.summary}</div>
       {(epic || i.labels.length > 0) && (
         <div className="card-tags">
           {epic && <span className="epic-chip" style={epicColor(epic.id)}>{epic.summary}</span>}
@@ -238,6 +240,7 @@ export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragE
       <div className="card-foot">
         <TypeIcon type={i.type} />
         <span className={`card-key ${i.column === "done" ? "struck" : ""}`}>{i.key}</span>
+        {unresolvedDone && <StatusLozenge column={i.column} resolution={i.resolution} />}
         <div className="grow" />
         {i.points != null && <span className="points" title="Story points">{i.points}</span>}
         <PriorityIcon p={i.priority} />
@@ -252,19 +255,23 @@ export function Card({ issue: i, epic, draggable, dragging, onDragStart, onDragE
 function QuickCreate({ projectKey, sprint }: { projectKey: string; sprint?: string }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
+  const [busy, setBusy] = useState(false);
   if (!open) return <button className="quick-create" onClick={() => setOpen(true)}><Icon name="plus" /> Create issue</button>;
   const submit = async () => {
     if (!v.trim()) return setOpen(false);
-    const text = v.trim();
-    setV("");
-    await createIssue(projectKey, { summary: text, sprint, column: "todo" });
+    if (busy) return;
+    setBusy(true);
+    // Clear only once the issue exists, so a failed write keeps the text.
+    const created = await createIssue(projectKey, { summary: v.trim(), sprint, column: "todo" });
+    setBusy(false);
+    if (created) setV("");
   };
   return (
     <div className="quick-create-box">
-      <textarea autoFocus rows={2} placeholder="What needs to be done?" value={v} onChange={(e) => setV(e.target.value)}
+      <textarea autoFocus rows={2} placeholder="What needs to be done?" value={v} onChange={(e) => setV(e.target.value)} readOnly={busy}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } if (e.key === "Escape") setOpen(false); }}
         onBlur={() => { if (!v.trim()) setOpen(false); }} />
-      <div className="muted small">↵ to create · Esc to cancel</div>
+      <div className="muted small">{busy ? "Creating…" : "↵ to create · Esc to cancel"}</div>
     </div>
   );
 }
@@ -294,7 +301,7 @@ export function CompleteSprint({ projectKey, sprintId, onClose }: { projectKey: 
       </div>
       <div className="modal-foot"><div className="grow" />
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); await completeSprint(projectKey, sprint, dest || undefined); onClose(); }}>{busy ? "Completing…" : "Complete sprint"}</button>
+        <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); const ok = await attempt("Could not complete the sprint", () => completeSprint(projectKey, sprint, dest || undefined).then(() => true)); setBusy(false); if (ok) onClose(); }}>{busy ? "Completing…" : "Complete sprint"}</button>
       </div>
     </Modal>
   );

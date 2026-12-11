@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type IssueType, type Priority, type User } from "./model";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, resolutionName, type ColumnId, type IssueType, type Priority, type Resolution, type User } from "./model";
 import { useStore } from "./store";
 
 // ---------- icons ----------
@@ -109,8 +109,10 @@ export function UserName({ id }: { id?: string }) {
 }
 
 // ---------- lozenges ----------
-export function StatusLozenge({ column }: { column: ColumnId }) {
+export function StatusLozenge({ column, resolution }: { column: ColumnId; resolution?: Resolution }) {
   const c = COLUMNS.find((x) => x.id === column)!;
+  // Done but not done-done (Won't do, Duplicate…): grey, named by the resolution.
+  if (column === "done" && resolution && resolution !== "done") return <span className="lozenge lozenge-cancelled" title={`Done · resolution ${resolutionName(resolution)}`}>{resolutionName(resolution)}</span>;
   return <span className={`lozenge lozenge-${c.category}`}>{c.name}</span>;
 }
 export function Label({ name, onRemove }: { name: string; onRemove?: () => void }) {
@@ -308,6 +310,8 @@ export function timeAgo(iso?: string) {
   if (s < 86400 * 30) return `${Math.round(s / 86400)} days ago`;
   return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
-export const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
+/** A FHIR date or dateTime as a Date. Date-only values are calendar days, so they are read as local midnight, not UTC. */
+export const parseDate = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00:00` : iso);
+export const fmtDate = (iso?: string) => (iso ? parseDate(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
 
 export function Spinner() { return <div className="spinner" aria-label="Loading" />; }
