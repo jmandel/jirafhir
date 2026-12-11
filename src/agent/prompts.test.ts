@@ -1,14 +1,14 @@
 // bun test src/agent
 import { describe, expect, test } from "bun:test";
 import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
-import { igpBugReport, signatureReport } from "../forms/samples";
+import { issueReport, testReport } from "../forms/samples";
 import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
 import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
 
 const O = "https://jf.test";
-const form = (): Questionnaire => ({ ...igpBugReport(), id: "igp-bug" });
+const form = (): Questionnaire => ({ ...issueReport(), id: "sia-issue" });
 const withToken = (scope: string): PromptContext => ({ origin: O, token: TOKEN_PLACEHOLDER, scope, ownerName: "Demo User", label: "Claude in VS Code", expires: "2027-12-11T00:00:00Z" });
 const SECTIONS = ["# About Stoke", "# This page", "# Goal", "# Access", "# Requests", "# Rules", "# Get told about changes", "# Verify"];
 /** Every ```http block's JSON body. */
@@ -67,7 +67,7 @@ describe("form prompt", () => {
   });
 
   test("a form request keeps its extension and the request closes", () => {
-    const r = formPrompt(withToken(`form:${q.url}`), { form: q, request: { ref: "Task/req1", key: "IGP-9" } });
+    const r = formPrompt(withToken(`form:${q.url}`), { form: q, request: { ref: "Task/req1", key: "SIA-9" } });
     expect(bodies(r)[0].extension[0].valueReference.reference).toBe("Task/req1");
     expect(r).toContain("moves that request to Done");
   });
@@ -77,8 +77,8 @@ describe("form prompt", () => {
     expect(r).toContain("You have no token");
   });
 
-  test("skeleton of the signature form", () => {
-    const s = signatureReport();
+  test("skeleton of the test report form", () => {
+    const s = testReport();
     const sk = responseSkeleton(s);
     expect(sk.questionnaire).toBe(canonicalOf(s));
     expect(sk.status).toBe("completed");
@@ -86,8 +86,8 @@ describe("form prompt", () => {
 });
 
 describe("issue prompt", () => {
-  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
-  const p = issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "Fix the thing" });
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, priority: "asap", groupIdentifier: { value: "SIA" }, businessStatus: { coding: [{ code: "todo" }] } };
+  const p = issuePrompt(withToken("issue:t42"), { task, key: "SIA-4", summary: "Fix the thing" });
   test("field updates are JSON Patch with a test of the value read", () => {
     expect(p).toContain(`PATCH ${O}/fhir/Task/t42`);
     expect(p).toContain("Content-Type: application/json-patch+json");
@@ -104,14 +104,14 @@ describe("issue prompt", () => {
     expect(c.partOf[0].reference).toBe("Task/t42");
   });
   test("status mapping comes from the columns", () => expect(p).toContain("inprogress (In Progress) → status in-progress"));
-  test("site and FHIR pointers", () => { expect(p).toContain(`${O}/browse/SIG-4`); expect(p).toContain(`${O}/fhir/Task/t42`); });
+  test("site and FHIR pointers", () => { expect(p).toContain(`${O}/browse/SIA-4`); expect(p).toContain(`${O}/fhir/Task/t42`); });
 });
 
 describe("other prompts", () => {
   test("space", () => {
-    const p = spacePrompt(withToken("space:g1"), { group: { id: "g1" }, key: "SIG", name: "Signatures" });
-    expect(p).toContain("Task?group-identifier=SIG");
-    expect(p).toContain(`${O}/s/SIG`);
+    const p = spacePrompt(withToken("space:g1"), { group: { id: "g1" }, key: "SIA", name: "SMART Imaging Access" });
+    expect(p).toContain("Task?group-identifier=SIA");
+    expect(p).toContain(`${O}/s/SIA`);
   });
   test("search: one query, and OR branches", () => {
     const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k };
@@ -162,11 +162,11 @@ describe("token model", () => {
 });
 
 describe("announce presence", () => {
-  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIG" } };
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIA" } };
   test("only when asked for, and only with a token", () => {
-    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "x" })).not.toContain("$process-message");
-    expect(issuePrompt({ origin: O, presence: true }, { task, key: "SIG-4", summary: "x" })).not.toContain("$process-message");
-    const p = issuePrompt({ ...withToken("issue:t42"), presence: true }, { task, key: "SIG-4", summary: "x" });
+    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIA-4", summary: "x" })).not.toContain("$process-message");
+    expect(issuePrompt({ origin: O, presence: true }, { task, key: "SIA-4", summary: "x" })).not.toContain("$process-message");
+    const p = issuePrompt({ ...withToken("issue:t42"), presence: true }, { task, key: "SIA-4", summary: "x" });
     expect(p).toContain(`presence message about Task/t42`);
     expect(p).toContain(`${O}/fhir/$process-message`);
     expect(p).toContain(`${O}/llms-full.txt?section=presence`);
@@ -174,13 +174,13 @@ describe("announce presence", () => {
 });
 
 describe("subscribe to changes", () => {
-  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIG" } };
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIA" } };
   const subOf = (p: string) => bodies(p).find((b) => b.resourceType === "Subscription");
   test("absent unless asked for", () => {
-    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "x" })).not.toContain("/Subscription");
+    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIA-4", summary: "x" })).not.toContain("/Subscription");
   });
   test("issue: object-activity on the Task, read as a stream with the token", () => {
-    const p = issuePrompt({ ...withToken("issue:t42"), subscribe: "sse" }, { task, key: "SIG-4", summary: "x" });
+    const p = issuePrompt({ ...withToken("issue:t42"), subscribe: "sse" }, { task, key: "SIA-4", summary: "x" });
     const s = subOf(p);
     expect(s.criteria).toBe("https://stoke.exe.xyz/fhir/SubscriptionTopic/object-activity");
     expect(s._criteria.extension[0].valueString).toBe("focus=Task/t42");
@@ -197,8 +197,8 @@ describe("subscribe to changes", () => {
     expect(p).toContain("/$status");
   });
   test("space: space-activity for its key; without a token only sse, for 15 minutes", () => {
-    const p = spacePrompt({ origin: O, subscribe: "sse" }, { group: { id: "g1" }, key: "SIG", name: "Signatures" });
-    expect(subOf(p)._criteria.extension[0].valueString).toBe("space=SIG");
+    const p = spacePrompt({ origin: O, subscribe: "sse" }, { group: { id: "g1" }, key: "SIA", name: "SMART Imaging Access" });
+    expect(subOf(p)._criteria.extension[0].valueString).toBe("space=SIA");
     expect(p).toContain("only the sse channel");
   });
 });
@@ -223,13 +223,13 @@ describe("page prompt", () => {
 });
 
 describe("onboarding prompt", () => {
-  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, status: "ready", priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
-  const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIG-4", summary: "Fix it" });
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, status: "ready", priority: "asap", groupIdentifier: { value: "SIA" }, businessStatus: { coding: [{ code: "todo" }] } };
+  const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIA-4", summary: "Fix it" });
   test("says what Stoke is, links the guide and the section, and describes the page and its state", () => {
     expect(p).toContain("Stoke is a workspace");
     expect(p).toContain(`${O}/llms.txt`);
     expect(p).toContain(`${O}/llms-full.txt?section=issues`);
-    expect(p).toContain("The issue SIG-4, “Fix it” in the space SIG");
+    expect(p).toContain("The issue SIA-4, “Fix it” in the space SIA");
     expect(p).toContain("Column todo (Task.status ready), priority High, version 7");
   });
   test("carries the token, its scope and what it can't do", () => {

@@ -2,43 +2,43 @@
 import { describe, expect, test } from "bun:test";
 import { checkMapping, extractIssue, readMapping } from "./extract";
 import { buildItems, prefillState, responseFrom, stateFromResponse, validateState, answersByLinkId, type FillState } from "./model";
-import { fshSurvey, igpBugReport, signatureReport } from "./samples";
+import { feedbackSurvey, issueReport, testReport } from "./samples";
 import { columnsFor, histogram, rowsFor, summarize, toCsv } from "./summary";
 import { checkForm, duplicateItem, moveItem, removeItem, renameLinkId } from "./tree";
 
 describe("extract", () => {
-  const q = igpBugReport();
+  const q = issueReport();
   const qr = responseFrom(q, {
-    summary: "Fragment link checker | reports false positives",
-    kind: "build-fails", area: ["rendering", "packages"], version: "1.8.5",
-    steps: "1. Build the IG\n2. Open qa.html", actual: "Broken link errors", blocking: true, deadline: "2027-01-05",
+    summary: "Token request | rejected with invalid_scope",
+    kind: "cannot-connect", area: ["auth", "dicomweb"], version: "2026-12-17",
+    steps: "1. Launch the viewer\n2. Request a study", actual: "invalid_scope", blocking: true, deadline: "2027-01-05",
   });
 
   test("mapping round-trips and checks clean", () => {
     const m = readMapping(q)!;
-    expect(m.space).toBe("IGP");
+    expect(m.space).toBe("SIA");
     expect(m.fields.map((f) => f.target)).toEqual(["summary", "description", "type", "priority", "labels"]);
     expect(checkMapping(q, m)).toEqual([]);
   });
 
   test("response -> issue fields", () => {
     const i = extractIssue(q, qr)!;
-    expect(i.space).toBe("IGP");
-    expect(i.summary).toBe("Fragment link checker | reports false positives");
+    expect(i.space).toBe("SIA");
+    expect(i.summary).toBe("Token request | rejected with invalid_scope");
     expect(i.type).toBe("bug");
     expect(i.priority).toBe("asap");
-    expect(i.labels).toEqual(["from-form", "rendering", "packages"]);
-    expect(i.description).toStartWith("Reported against IG Publisher 1.8.5.\n\n**Steps to reproduce**\n\n1. Build the IG\n2. Open qa.html");
+    expect(i.labels).toEqual(["from-form", "authorization", "dicomweb-retrieval"]);
+    expect(i.description).toStartWith("Found testing against guide version 2026-12-17.\n\n**Steps to reproduce**\n\n1. Launch the viewer\n2. Request a study");
     expect(i.description).toContain("| Question | Answer |");
-    expect(i.description).toContain("| One-line summary | Fragment link checker \\| reports false positives |");
-    expect(i.description).toContain("| Steps to reproduce | 1. Build the IG<br>2. Open qa.html |");
-    expect(i.description).toContain("| Area | Rendering, Packages |");
+    expect(i.description).toContain("| One-line summary | Token request \\| rejected with invalid_scope |");
+    expect(i.description).toContain("| Steps to reproduce | 1. Launch the viewer<br>2. Request a study |");
+    expect(i.description).toContain("| Area | Authorization, DICOMweb retrieval |");
   });
 
   test("unmapped answer falls back to default priority; no mapping -> undefined", () => {
     const i = extractIssue(q, responseFrom(q, { summary: "x", kind: "slow", version: "1", steps: "s" }))!;
     expect(i.priority).toBe("routine");
-    expect(extractIssue(fshSurvey(), responseFrom(fshSurvey(), {}))).toBeUndefined();
+    expect(extractIssue(feedbackSurvey(), responseFrom(feedbackSurvey(), {}))).toBeUndefined();
   });
 
   test("checkMapping reports a missing question", () => {
@@ -48,9 +48,9 @@ describe("extract", () => {
 });
 
 describe("fill state", () => {
-  const q = signatureReport();
+  const q = testReport();
   test("hidden answers are removed (enableWhen)", () => {
-    const s = prefillState(q, { system: { "system-name": "sigtool", role: "both" }, example: { "tried-example": true, "example-result": "no", "example-problem": "Bad kid" } });
+    const s = prefillState(q, { system: { "system-name": "viewer", role: "both" }, example: { "tried-example": true, "example-result": "no", "example-problem": "Bad kid" } });
     expect(answersByLinkId({ resourceType: "QuestionnaireResponse", status: "completed", item: buildItems(q, s) }).get("example-problem")).toEqual([{ valueString: "Bad kid" }]);
     // Turn the trigger off: the dependent answers disappear from the response.
     const off: FillState = { ...s, answers: { ...s.answers, "example#0/tried-example": [{ valueBoolean: false }] } };
@@ -60,34 +60,34 @@ describe("fill state", () => {
   });
 
   test("enableBehavior any + required only when shown", () => {
-    const base = { system: { "system-name": "x", role: "sign" } };
+    const base = { system: { "system-name": "x", role: "client" } };
     expect(validateState(q, prefillState(q, base)).map((e) => e.linkId)).toEqual([]);
     const errs = validateState(q, prefillState(q, { ...base, example: { "tried-example": true, "example-result": "unclear" } }));
     expect(errs.map((e) => e.linkId)).toEqual(["example-problem"]);
   });
 
   test("repeating groups prefill, build and read back", () => {
-    const qr = responseFrom(q, { system: { "system-name": "x", role: "verify" }, test: [{ "test-resource": "Bundle", "test-outcome": "pass" }, { "test-resource": "Provenance", "test-outcome": "Failed" }] });
+    const qr = responseFrom(q, { system: { "system-name": "x", role: "server" }, test: [{ "test-resource": "CT chest", "test-outcome": "pass" }, { "test-resource": "MR brain", "test-outcome": "Failed" }] });
     const tests = qr.item!.filter((i) => i.linkId === "test");
     expect(tests.length).toBe(2);
     expect(tests[1].item!.find((i) => i.linkId === "test-outcome")!.answer![0].valueCoding.code).toBe("fail"); // matched by label
     const back = stateFromResponse(q, qr);
     expect(back.groups["test"]).toBe(2);
-    expect(back.answers["test#1/test-resource"]).toEqual([{ valueString: "Provenance" }]);
+    expect(back.answers["test#1/test-resource"]).toEqual([{ valueString: "MR brain" }]);
     expect(buildItems(q, back)).toEqual(qr.item!);
   });
 
   test("required + type errors", () => {
-    const s = fshSurvey();
+    const s = feedbackSurvey();
     const errs = validateState(s, prefillState(s, { "years-fhir": 2.5 as any }));
-    expect(errs.map((e) => e.linkId).sort()).toEqual(["ease", "frequency", "recommend"].sort());
+    expect(errs.map((e) => e.linkId).sort()).toEqual(["again", "attended", "useful"].sort());
   });
 });
 
 describe("tree edits", () => {
-  const q = signatureReport();
+  const q = testReport();
   test("sample forms pass checkForm", () => {
-    for (const f of [signatureReport(), igpBugReport(), fshSurvey()]) expect(checkForm(f)).toEqual([]);
+    for (const f of [testReport(), issueReport(), feedbackSurvey()]) expect(checkForm(f)).toEqual([]);
   });
   test("delete drops dependent conditions", () => {
     const r = removeItem(q, "tried-example");
@@ -109,20 +109,20 @@ describe("tree edits", () => {
 });
 
 describe("summary", () => {
-  const q = fshSurvey();
+  const q = feedbackSurvey();
   const rows = rowsFor([
-    responseFrom(q, { frequency: "weekly", ease: 4, features: ["profiles", "instances"], recommend: true, editor: "Emacs", pain: "Error, \"quoted\"" }, { id: "a" }),
-    responseFrom(q, { frequency: "daily", ease: 5, features: ["profiles"], recommend: true }, { id: "b" }),
-    responseFrom(q, { frequency: "weekly", ease: 2, recommend: false, "why-not": "Slicing" }, { id: "c" }),
+    responseFrom(q, { attended: "few", useful: 4, activities: ["testing", "breakouts"], again: true, platform: "Teams", change: "Error, \"quoted\"" }, { id: "a" }),
+    responseFrom(q, { attended: "first", useful: 5, activities: ["testing"], again: true }, { id: "b" }),
+    responseFrom(q, { attended: "few", useful: 2, again: false, "why-not": "Time zones" }, { id: "c" }),
   ]);
   test("choice counts include open answers", () => {
-    const s = summarize(q.item!.find((i) => i.linkId === "editor")!, rows) as any;
-    expect(s.bars.find((b: any) => b.label === "Emacs")).toEqual({ label: "Emacs", count: 1, other: true });
-    const f = summarize(q.item!.find((i) => i.linkId === "frequency")!, rows) as any;
+    const s = summarize(q.item!.find((i) => i.linkId === "platform")!, rows) as any;
+    expect(s.bars.find((b: any) => b.label === "Teams")).toEqual({ label: "Teams", count: 1, other: true });
+    const f = summarize(q.item!.find((i) => i.linkId === "attended")!, rows) as any;
     expect(f.bars.map((b: any) => b.count)).toEqual([1, 2, 0, 0]);
   });
   test("numbers", () => {
-    const s = summarize(q.item!.find((i) => i.linkId === "ease")!, rows) as any;
+    const s = summarize(q.item!.find((i) => i.linkId === "useful")!, rows) as any;
     expect([s.min, s.max, s.median]).toEqual([2, 5, 4]);
     expect(s.bins.map((b: any) => b.count)).toEqual([1, 0, 1, 1]);
   });
@@ -130,7 +130,7 @@ describe("summary", () => {
     const csv = toCsv(columnsFor([q]), rows);
     expect(csv.split("\r\n")[0]).toStartWith("Response,Status,Author,Authored,Form version,Years working with FHIR,");
     expect(csv).toContain('"Error, ""quoted"""');
-    expect(csv).toContain("Profiles; Instances");
+    expect(csv).toContain("Testing; Breakouts");
   });
 });
 

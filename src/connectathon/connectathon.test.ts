@@ -12,7 +12,7 @@ import { exampleParticipation } from "./examples";
 import { participantFromResponse, splitFirstSentence, type Track } from "./model";
 import { participationQuestionnaire, PP } from "./questionnaires";
 import { eventSections, keyDatesOf, kickoffOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
-import { eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource } from "./source";
+import { eventFromSource, smartImagingTrack, trackFromSource } from "./source";
 import { labelLinks, linkLabel, normalizeUrl } from "./linkLabels";
 import { textToMarkdown } from "./text";
 
@@ -104,6 +104,10 @@ describe.skipIf(!hasData)("track and event pages", () => {
     expect(v.details?.markdown).toContain("### Kickoff call");
   });
 
+  test("SMART Imaging: the summary says it runs as its own virtual session (as scripts/narrow-to-connectathon.ts writes it)", () => {
+    expect(smartImagingTrack(smart, eventJson.dates).shortDescription).toStartWith("Runs as a virtual session on Jan 21, 2027, 10:00–12:00 and 13:00–14:00 ET (separate from the Jan 12–14 event days). Test ");
+  });
+
   test("SMART Imaging: 8 proposed roles", () => {
     const p = asPage(trackSections(smartImagingTrack(smart)));
     expect(entryNames(sectionOf(p, "roles")).length).toBe(8);
@@ -112,7 +116,7 @@ describe.skipIf(!hasData)("track and event pages", () => {
 
   test("no import bookkeeping (basis, source page ids) in page text", () => {
     const md = [
-      sectionsToMarkdown(trackSections(smartImagingTrack(smart))), sectionsToMarkdown(eventSections(smartImagingEvent(smart))),
+      sectionsToMarkdown(trackSections(smartImagingTrack(smart, eventJson.dates))),
       sectionsToMarkdown(eventSections(eventFromSource(eventJson))), ...tracks.map(({ t, url }) => sectionsToMarkdown(trackSections(t, { confluenceUrl: url }))),
     ].join("\n");
     expect(md).not.toMatch(/source \d{6,}|Source: \d|\b(stated|inferred|derived)\b[;)]|Derived;|Drafted by the import|smart-imaging\.json|expected implementer per/i);

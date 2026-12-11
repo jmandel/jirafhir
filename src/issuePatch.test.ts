@@ -7,7 +7,7 @@ import { PatchConflict, applyFhirPathPatch, applyJsonPatch, fhirPathPatch, prune
 const NOW = "2026-12-11T10:00:00.000Z";
 function stored(over: Partial<Issue> = {}) {
   const i: Issue = {
-    id: "t1", key: "SIG-1", space: "SIG", summary: "Fix it", description: "Base text", type: "task", column: "todo", priority: "urgent",
+    id: "t1", key: "SIA-1", space: "SIA", summary: "Fix it", description: "Base text", type: "task", column: "todo", priority: "urgent",
     labels: ["a", "b"], links: [{ type: "blocks", target: "t2" }], rank: 3, sprint: "s1", created: "2026-01-01T00:00:00Z", updated: "2026-01-01T00:00:00Z", ...over,
   };
   const t = issueToTask(i);

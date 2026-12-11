@@ -12,9 +12,9 @@ import { SYS_SPACE_KEY } from "../model";
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 const DB: Record<string, any> = {
-  "Task/t1": { resourceType: "Task", id: "t1", groupIdentifier: { value: "SIG" } },
-  "Task/t2": { resourceType: "Task", id: "t2", groupIdentifier: { value: "IGP" } },
-  "Group/g-sig": { resourceType: "Group", id: "g-sig", identifier: [{ system: SYS_SPACE_KEY, value: "SIG" }] },
+  "Task/t1": { resourceType: "Task", id: "t1", groupIdentifier: { value: "SIA" } },
+  "Task/t2": { resourceType: "Task", id: "t2", groupIdentifier: { value: "PCT" } },
+  "Group/g-sia": { resourceType: "Group", id: "g-sia", identifier: [{ system: SYS_SPACE_KEY, value: "SIA" }] },
   "Practitioner/u-a": { resourceType: "Practitioner", id: "u-a", name: [{ text: "Ada" }] },
   "Practitioner/u-b": { resourceType: "Practitioner", id: "u-b", name: [{ text: "Bob" }] },
 };
@@ -42,9 +42,9 @@ describe("$process-message", () => {
     const out = readPresence(sent[0].data)!;
     expect(out.who).toBe("u-a");
     expect(out.whoName).toBe("Ada");
-    expect(out.space).toBe("SIG");
+    expect(out.space).toBe("SIA");
     expect(sent[0].data.entry[0].resource.sender.reference).toBe("Practitioner/u-a");
-    expect(sent[0].attrs).toEqual({ subject: "Task/t1", space: "SIG" });
+    expect(sent[0].attrs).toEqual({ subject: "Task/t1", space: "SIA" });
     expect(sent[0].replay).toBe(false);
   });
   test("agents: via the token's Device", async () => {
@@ -71,9 +71,9 @@ describe("$process-message", () => {
     const tok = (scope: string) => ({ practitioner: "u-a", method: "token", scope, tokenId: "t", agent: { device: "d", label: "L" } });
     expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("issue:t1")))).toBe(403);
     expect(await status(() => p.process(msg({ subject: "Task/t1" }), tok("issue:t1")))).toBe(200);
-    expect(await status(() => p.process(msg({ subject: "Task/t1" }), tok("space:g-sig")))).toBe(200);
-    expect(await status(() => p.process(msg({ subject: "Group/g-sig" }), tok("space:g-sig")))).toBe(200);
-    expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("space:g-sig")))).toBe(403);
+    expect(await status(() => p.process(msg({ subject: "Task/t1" }), tok("space:g-sia")))).toBe(200);
+    expect(await status(() => p.process(msg({ subject: "Group/g-sia" }), tok("space:g-sia")))).toBe(200);
+    expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("space:g-sia")))).toBe(403);
     expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("account")))).toBe(200);
   });
   test("rate limit per principal, refilling over time", async () => {
@@ -96,8 +96,8 @@ describe("replay buffer", () => {
     let r = p.replay({ subject: ["Task/t1"] });
     expect(r.length).toBe(2);
     expect(r.map((x) => readPresence(x.data)!.state).sort()).toEqual(["editing", "viewing"]);
-    expect(p.replay({ space: ["SIG"] }).length).toBe(2);
-    expect(p.replay({ space: ["IGP"] }).length).toBe(1);
+    expect(p.replay({ space: ["SIA"] }).length).toBe(2);
+    expect(p.replay({ space: ["PCT"] }).length).toBe(1);
     expect(p.replay({}).length).toBe(3);
     advance(20_000);
     r = p.replay({ subject: ["Task/t1"] });

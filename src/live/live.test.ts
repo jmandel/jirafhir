@@ -50,16 +50,16 @@ describe("bus", () => {
 
 describe("topics", () => {
   test("filters parse in the backport forms", () => {
-    expect(parseFilters(["Task?space=SIG,DEMO", "status=done"])).toEqual({ space: ["SIG", "DEMO"], status: ["done"] });
-    expect(parseFilters(["Task.space=SIG"])).toEqual({ space: ["SIG"] });
+    expect(parseFilters(["Task?space=SIA,DEMO", "status=done"])).toEqual({ space: ["SIA", "DEMO"], status: ["done"] });
+    expect(parseFilters(["Task.space=SIA"])).toEqual({ space: ["SIA"] });
     expect(typeof parseFilters(["nonsense"])).toBe("string");
   });
   test("triggers and filters", () => {
-    const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIG" });
+    const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIA" });
     expect(triggers("decision-decided", done)).toBe(true);
     expect(triggers("decision-decided", { ...done, prevColumn: "done" })).toBe(false);
-    expect(triggers("issue-changed", done) && filtersAccept({ space: ["SIG"], status: ["done"] }, done)).toBe(true);
-    expect(filtersAccept({ space: ["IGP"] }, done)).toBe(false);
+    expect(triggers("issue-changed", done) && filtersAccept({ space: ["SIA"], status: ["done"] }, done)).toBe(true);
+    expect(filtersAccept({ space: ["PCT"] }, done)).toBe(false);
     const comment = facts({ type: "Communication", kind: "comment", action: "create", about: ["Task/t9"], mentioned: ["u-you"] });
     expect(triggers("comment-posted", comment) && filtersAccept({ focus: ["Task/t9"], mentioned: ["Practitioner/u-you"] }, comment)).toBe(true);
     const qr = facts({ type: "QuestionnaireResponse", kind: "response", action: "update", qrStatus: "completed", prevQrStatus: "in-progress", form: "https://x/Q/a" });
@@ -138,10 +138,10 @@ const refuse = (status: number, code: string, text: string) => Response.json({ c
 describe("SSE stream", () => {
   test("handshake, then a notification Bundle per matching event; others are filtered out", async () => {
     const { bus, subs, sse } = setup();
-    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
+    const w = await subs.write("POST", undefined, sseSub("space=SIA"), you);
     expect(w.status).toBe(201);
     const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), you, refuse);
-    setTimeout(() => { bus.publish(change({ id: "other", space: "IGP" })); bus.publish(change({ id: "mine", space: "SIG", version: "7" })); }, 50);
+    setTimeout(() => { bus.publish(change({ id: "other", space: "PCT" })); bus.publish(change({ id: "mine", space: "SIA", version: "7" })); }, 50);
     const fs = await frames(res, (f) => f.filter((x) => x.event === "fhir-notification").length >= 2);
     expect(fs[0].event).toBe("fhir-notification");
     expect(readNotification(fs[0].data).type).toBe("handshake");
@@ -155,11 +155,11 @@ describe("SSE stream", () => {
 
   test("Last-Event-ID resume replays exactly what was missed; an id from before a restart gets gap", async () => {
     const { bus, subs, sse } = setup();
-    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
-    const e1 = bus.publish(change({ id: "e1", space: "SIG" }));
-    bus.publish(change({ id: "e2", space: "SIG" }));
-    bus.publish(change({ id: "x", space: "IGP" }));
-    bus.publish(change({ id: "e3", space: "SIG" }));
+    const w = await subs.write("POST", undefined, sseSub("space=SIA"), you);
+    const e1 = bus.publish(change({ id: "e1", space: "SIA" }));
+    bus.publish(change({ id: "e2", space: "SIA" }));
+    bus.publish(change({ id: "x", space: "PCT" }));
+    bus.publish(change({ id: "e3", space: "SIA" }));
     await tick();
     const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`, { headers: { "last-event-id": String(e1.seq) } }), you, refuse);
     const fs = (await frames(res, (f) => f.filter((x) => x.event === "fhir-notification").length >= 3)).filter((x) => x.event === "fhir-notification").slice(1);
@@ -174,7 +174,7 @@ describe("SSE stream", () => {
 
   test("only the owner may stream; a binding token works once", async () => {
     const { subs, sse } = setup();
-    const w = await subs.write("POST", undefined, sseSub("space=SIG"), you);
+    const w = await subs.write("POST", undefined, sseSub("space=SIA"), you);
     expect(sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), { practitioner: "u-other" }, refuse).status).toBe(403);
     const t = subs.bindingToken([w.body.id], you);
     expect(sse.handle(new Request(`https://jf.test/fhir/$stream?binding-token=${t.token}`), {}, refuse).status).toBe(200);
@@ -188,7 +188,7 @@ describe("SSE stream", () => {
     const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), you, refuse);
     setTimeout(() => {
       bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t2" }, data: { no: 1 } });
-      bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t1", space: "SIG" }, data: { yes: 1 } });
+      bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t1", space: "SIA" }, data: { yes: 1 } });
     }, 50);
     const fs = await frames(res, (f) => f.some((x) => x.event === "presence"));
     const p = fs.filter((x) => x.event === "presence");
@@ -203,7 +203,7 @@ describe("rest-hook", () => {
     received.length = 0;
     const body = {
       resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"),
-      _criteria: { extension: [{ url: BP.filterCriteria, valueString: "Task?space=SIG" }] },
+      _criteria: { extension: [{ url: BP.filterCriteria, valueString: "Task?space=SIA" }] },
       channel: { type: "rest-hook", endpoint: `http://127.0.0.1:${hook.port}/hook`, header: ["X-Secret: s3"], _payload: { extension: [{ url: BP.payloadContent, valueCode: "full-resource" }] } },
     };
     const w = await subs.write("POST", undefined, body, you);
@@ -211,14 +211,14 @@ describe("rest-hook", () => {
     expect(w.body.status).toBe("active");
     expect(readNotification(received[0].body).type).toBe("handshake");
     expect(received[0].headers["x-secret"]).toBe("s3");
-    bus.publish({ ...change({ id: "t5", space: "SIG", version: "3" }), resource: { resourceType: "Task", id: "t5" } });
+    bus.publish({ ...change({ id: "t5", space: "SIA", version: "3" }), resource: { resourceType: "Task", id: "t5" } });
     for (let i = 0; i < 50 && received.length < 2; i++) await tick(20);
     const ev = received[1].body;
     expect(readNotification(ev).events[0].focus).toBe("Task/t5/_history/3");
     expect(ev.entry[1].resource).toEqual({ resourceType: "Task", id: "t5" });
 
     failHook = true;
-    bus.publish(change({ id: "t6", space: "SIG" }));
+    bus.publish(change({ id: "t6", space: "SIA" }));
     for (let i = 0; i < 100 && subs.get(w.body.id)?.status !== "error"; i++) await tick(20);
     expect(subs.get(w.body.id)?.status).toBe("error");
     failHook = false;
@@ -228,7 +228,7 @@ describe("rest-hook", () => {
     const back = await subs.write("PUT", w.body.id, { ...stored, status: "requested" }, you);
     expect(back.body.status).toBe("active");
     expect(subs.get(w.body.id)?.failures).toBe(0);
-    bus.publish(change({ id: "t7", space: "SIG" }));
+    bus.publish(change({ id: "t7", space: "SIA" }));
     for (let i = 0; i < 50 && !received.slice(before).some((r) => readNotification(r.body).type === "event-notification"); i++) await tick(20);
     expect(received.slice(before).map((r) => readNotification(r.body).type)).toEqual(["handshake", "event-notification"]);
     await expect(subs.write("PUT", w.body.id, { ...stored, status: "requested" }, { practitioner: "u-other" })).rejects.toThrow(/owner/);
@@ -256,14 +256,14 @@ describe("computed events", () => {
       compute: async (k) => ({ value, attrs: { space: k }, focus: `Group/${k}` }),
       same: (a, b) => a === b, describe: (a, b) => ({ from: a, to: b }),
     }, 10);
-    bus.publish(change({ space: "SIG" }));
+    bus.publish(change({ space: "SIA" }));
     await tick(40); // baseline: 1
-    bus.publish(change({ space: "SIG" }));
+    bus.publish(change({ space: "SIA" }));
     await tick(40); // still 1: nothing published
     value = 2;
-    bus.publish(change({ space: "SIG" }));
-    bus.publish(change({ space: "SIG" })); // debounced into one recomputation
+    bus.publish(change({ space: "SIA" }));
+    bus.publish(change({ space: "SIA" })); // debounced into one recomputation
     await tick(40);
-    expect(out.map((e) => [e.focus, e.data])).toEqual([["Group/SIG", { from: 1, to: 2 }]]);
+    expect(out.map((e) => [e.focus, e.data])).toEqual([["Group/SIA", { from: 1, to: 2 }]]);
   });
 });
