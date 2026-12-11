@@ -18,6 +18,13 @@ https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
   - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to Done and (2) for a form with the `form-creates-issue` mapping, the counter bump and the new issue (below).
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
+  - **Read cache** (`src/readCache.ts`): answers to `GET /fhir/…` are kept in memory and shared by everyone, since reads are open and the proxy sends no identity to HAPI on a read (identity is still checked first, so a bad token is refused even for a cached answer).
+    - Keyed by path and query, `Accept` and `Prefer` (XML and JSON, `_format` and `_summary` are separate answers).
+    - Invalidated by resource type, synchronously, on every write the proxy commits, before the writer gets its response: the next read by anyone, the writer included, sees the write. An answer to `Task?…`, `Task/x` or `Task/_history` depends on Task; answers that can draw on other types (`_include`, `_revinclude`, `_has`, chained parameters, operations, system-level search and `_history`, paging links) depend on every type. Each proxy write also writes Provenance, so Provenance searches are invalidated by every write.
+    - Writes that bypass the proxy (admin scripts, token records) are seen by the backstop poll within about 4 s; a 60 s lifetime is the safety net for anything else.
+    - Identical reads in flight share one request to HAPI (unless a write happened meanwhile). At most 64 MB (`READ_CACHE_MB`, least recently used out first; `READ_CACHE_MB=0` turns it off), no single answer above 2 MB.
+    - On a miss the proxy asks HAPI with `Cache-Control: no-cache`. A client's `no-cache` (the app sends it on every read) is honoured by the cache being current; `Cache-Control: no-store` skips the cache. Responses carry `X-Stoke-Cache: hit | miss | coalesced | bypass`; `/ops/stats` has the counts.
+    - Subscriptions and the live operations are never cached.
 - **Browser:** all reads and writes are FHIR REST calls. The FHIR page's Traffic tab shows each one the tab made.
 
 ## The FHIR page

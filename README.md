@@ -52,7 +52,7 @@ bun scripts/import-connectathon.ts http://localhost:8080/fhir   # reads data/con
 PUBLIC_URL=http://localhost:8000 bun server.ts        # http://localhost:8000
 ```
 
-Environment: `FHIR_UPSTREAM` (default `http://localhost:8080/fhir`), `PUBLIC_URL`, `PORT` (8000). Optional: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` for GitHub sign-in (OAuth callback `<PUBLIC_URL>/auth/callback`).
+Environment: `FHIR_UPSTREAM` (default `http://localhost:8080/fhir`), `PUBLIC_URL`, `PORT` (8000), `READ_CACHE_MB` (the proxy's read cache, default 64; 0 turns it off). `/ops/stats` shows read-cache hits and misses, open streams and live Subscriptions. Optional: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` for GitHub sign-in (OAuth callback `<PUBLIC_URL>/auth/callback`).
 
 ## Data
 

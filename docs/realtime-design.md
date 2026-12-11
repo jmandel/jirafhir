@@ -50,7 +50,7 @@ Status: decided Dec 2026: build phases A–D this round; co-editing of wiki page
     - The owner is the principal. A token's scope limits which topics and filters it may subscribe to, and there's a per-principal cap.
     - Channels: `rest-hook` (the proxy POSTs notification Bundles to an HTTPS endpoint, with retries) or our custom `sse` channel.
     - `$status` and `$events` are supported.
-  - **Browser tabs also use stored Subscriptions** (decided).
+  - **Browser tabs also use Subscriptions** (decided; since the Dec 2026 load tests they are held in the proxy's memory, not stored in HAPI, see "As built (load)" below).
     - Each tab creates a `Subscription` through the proxy, with channel `sse`, its topics and filters, and a short `end` (about 15 minutes from now). The proxy renews `end` while the tab's stream is connected; the tab deletes the Subscription when it leaves.
     - A sweeper deletes ended or long-disconnected Subscriptions.
     - Visitors without an account may create them too: owned by "anonymous", capped per IP, and limited to read-visible topics.
@@ -73,6 +73,14 @@ Status: decided Dec 2026: build phases A–D this round; co-editing of wiki page
 - **Event numbers** are server-wide and only go up, also across restarts (time-based). They are not consecutive per Subscription, so a lost range is always announced with `gap` rather than inferred from a hole. A Last-Event-ID from before a restart always gets `gap`.
 - **Dropped topics:** readiness-changed and connectathon-result-recorded went with the simplified Connectathon pages (readiness checks, results and FMM 2 were removed). The computed-event hook (`live.computed.register`) stays for the next computed value.
 - **Code:** `src/live/topics.ts` (topics, filters, matching), `src/live/notification.ts`, `src/live/server/*` (bus, facts, subscriptions, stream, backstop, computed), `src/live/client.ts` (the browser).
+
+### As built (load): tab Subscriptions in memory
+
+- **Why:** every tab open, navigation and close was a Subscription POST, PUT or DELETE in HAPI (plus a renewal PUT every few minutes and the sweeper's deletes), and the backstop's `_history` poll then read them all back. A Connectathon day with 150 open tabs made Subscription writes the largest share of HAPI writes.
+- **What:** an `sse` Subscription made without an agent token (a browser tab, signed in or anonymous) is held in the proxy's memory only. It has the same shape, id, version, rules (owner, caps, scope, `end` limits) and endpoints: `POST Subscription` returns it, `GET Subscription/<id>` and `_history` read it, `PUT` and `DELETE` change it, `$status`, `$events`, `$binding-token` and `$stream` work as before. Searches (`GET Subscription?…`) return HAPI's stored ones plus the in-memory ones that match `_id` and `status`; with any other search parameter only stored ones are searched.
+- **Durable ones stay in HAPI:** every rest-hook Subscription, and every Subscription made with an agent token (sse too), because agents expect them to survive a restart and to be found later. A tab's Subscription changed to rest-hook moves into HAPI under the same id.
+- **Restarts:** in-memory Subscriptions are gone; a tab's stream reconnects, gets 404 for them, makes new ones and resumes with `Last-Event-ID` (or `gap`). Tab Subscriptions that older versions stored in HAPI are deleted from it at startup.
+- **Cost:** about 2 kB of memory per Subscription (three or four per tab).
 
 ## 3. Presence (decided, see `docs/live-events-design.md`)
 

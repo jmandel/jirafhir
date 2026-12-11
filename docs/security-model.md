@@ -109,6 +109,7 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 
 Rules in `src/live/server/subscriptions.ts`; checks in `scripts/test-proxy.ts` ("Subscriptions").
 - **One at a time.** `POST Subscription`, `PUT` / `DELETE Subscription/<id>`. Not in transactions; no conditional or bulk URLs.
+- **Where they live.** Browser tabs' (sse, no agent token) are held in the proxy's memory; rest-hook ones and every agent token's are stored in HAPI (docs/realtime-design.md, "As built (load)"). Every rule below applies to both, and both are readable by anyone, as before.
 - **Owner.** The proxy stamps `subscription-owner` (the principal, or "Anonymous"). A body naming another owner, or carrying the server's token or client stamps, is refused (403). Only the owner may change, delete or stream a Subscription, or ask its `$status` / `$events`.
 - **Token scope.** A token's Subscriptions stay inside its scope (issue: that Task's object-activity or comments; form: that form's responses; space: topics filtered to the space). The token is recorded on the Subscription; streams with a revoked token get 401, and a rest-hook stops (status off) at its next delivery.
 - **Caps.** 40 live Subscriptions per account (a browser tab uses three: space, object, presence). Without an account: sse only, no write-only topics (doc-update), 9 per client address (a keyed hash of the address is stored), and `end` at most 15 minutes ahead.
