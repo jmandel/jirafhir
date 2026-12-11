@@ -3,8 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
 import { igpBugReport, signatureReport } from "../forms/samples";
 import { compileJql } from "../jql";
+import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
-import { consolePrompt, curlFor, formPrompt, issuePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
+import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
 
 const O = "https://jf.test";
 const form = (): Questionnaire => ({ ...igpBugReport(), id: "igp-bug" });
@@ -187,5 +188,24 @@ describe("subscribe to changes", () => {
     const p = spacePrompt({ origin: O, subscribe: "sse" }, { group: { id: "g1" }, key: "SIG", name: "Signatures" });
     expect(subOf(p)._criteria.extension[0].valueString).toBe("space=SIG");
     expect(p).toContain("only the sse channel");
+  });
+});
+
+describe("page prompt", () => {
+  const raw = pageComposition({ id: "page-x", title: "Track X", space: "grp", sections: markdownToSections("Intro\n\n## Roles\n\n### Client"), author: "u-you" });
+  const page = { ...compositionToPage({ ...raw, meta: { versionId: "3" } }) };
+  const p = pagePrompt(withToken("space:grp"), { page, draft: { versionId: "2", authors: ["u-you"] } });
+  test("has the six sections; draft, then publish after the person confirms", () => {
+    const at = SECTIONS.map((s) => p.indexOf(s));
+    expect(at.every((x) => x >= 0)).toBe(true);
+    expect(p).toContain("PUT https://jf.test/fhir/Composition/page-x-draft");
+    expect(p).toContain('If-Match: W/"2"');
+    expect(p).toContain("POST https://jf.test/fhir/Composition/page-x/$publish");
+    expect(p).toMatch(/publish only after I confirm/);
+  });
+  test("the draft body is the page with status preliminary and draft-of", () => {
+    const d = bodies(p).find((b) => b.id === "page-x-draft");
+    expect(d.status).toBe("preliminary");
+    expect(d.extension.some((e: any) => e.url.endsWith("/draft-of") && e.valueReference.reference === "Composition/page-x")).toBe(true);
   });
 });

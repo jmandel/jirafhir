@@ -25,7 +25,8 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - `src/model.ts`: the Jira ↔ FHIR mapping.
 - `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: detail layout with the FHIR view, comments and history on any resource, links to any resource, and a list view.
 - `src/forms/`: the forms engine (`model.ts`, `api.ts`, `Builder.tsx`, `Fill.tsx`, `Responses.tsx`, `ResponseView.tsx`, `summary.ts`, `extract.ts`), form requests (`requests.ts`) and the Forms pages (`pages.tsx`: `/s/<KEY>/forms`, `/forms/<id>`, `/forms/<id>/fill`, `/responses/<id>`).
-- `src/connectathon/`: Connectathon event and track spaces (event page, track page, sign-ups; docs/connectathon-design.md).
+- `src/connectathon/`: Connectathon event and track spaces (event and track pages as wiki pages, sign-ups; docs/connectathon-design.md).
+- `src/wiki/`: wiki pages (Composition): model and Markdown ↔ sections, drafts and publishing, the CodeMirror editor, the page screens.
 - `src/jql.ts`, `src/jqlSuggest.ts`: the JQL compiler and typeahead.
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
@@ -39,7 +40,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
   - `enrich.ts`: replies, workflow moves, links, sub-tasks and saved filters, written through the API as each actor.
   - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
   - `import-connectathon.ts`: imports Connectathon 44 and the SMART Imaging Access event from `data/connectathon/` (gitignored) straight to HAPI; re-running changes nothing.
-  - `cleanup-connectathon.ts`: one-off for an existing server: deletes the Result and Report-out forms, their responses and their Provenance, which the import no longer creates (`--dry-run` first). Re-running changes nothing.
+  - `migrate-pages.ts`: one-off for an existing server: turns the Connectathon track and event page responses (with any edits made in the app) into wiki pages, then deletes the responses, the Event page and Track page forms and their Provenance (`--dry-run` first). Re-running changes nothing.
   - `seed-forms.ts`: three example forms (one in two versions) and ten responses from the demo accounts. It writes straight to HAPI with fixed ids (the proxy would stamp the caller as author), so run it against the FHIR server itself; re-running changes nothing.
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
 

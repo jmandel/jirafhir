@@ -59,13 +59,13 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
   - closing a form request
   - creating an issue from a form
 - Side effects are attributed to the same principal.
-- An agent PUT must carry `If-Match` (otherwise 428).
+- An agent PUT that changes an existing resource must carry `If-Match` (otherwise 428). A PUT that creates one (a page's first draft, at its fixed id) has no version to name.
 
 | Scope | What the token may write |
 |---|---|
 | `form:<url>` | Create and amend its own responses to that form |
 | `issue:<Task id>` | Update that Task, and post and edit its own comments on it |
-| `space:<Group id>` | What the account may write, limited to resources in the space: its Tasks, comments on them, sprints, forms and their responses, and the counter bump that creates an issue |
+| `space:<Group id>` | What the account may write, limited to resources in the space: its Tasks, comments on them, sprints, forms and their responses, its wiki pages and their drafts (and publishing them), and the counter bump that creates an issue |
 | `account` | Everything the account may write |
 
 ## 4. Write rules
@@ -74,6 +74,13 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 - Only the types in `RULES` can be written. Each write addresses one resource by id; conditional or bulk URLs aren't accepted. Each type's rule decides ownership.
 - **PATCH** (JSON Patch with `test`, FHIRPath Patch; single or as transaction entries) never reaches HAPI as a patch. The proxy reads the current version, applies the patch itself (`src/patch.ts`) and treats the result as a `PUT` of that version: the type's rule, token scope, stamping and Provenance all run on the computed result. So a patch can't do anything the equivalent PUT couldn't: re-attributing a comment, moving an issue out of a space-scoped token's space, or changing a space's settings are all refused. The result is written with `If-Match` on the version read; a race re-reads and re-applies (bounded). A failed `test` is 409 with the path in `OperationOutcome.issue.expression`. Patches to Provenance, Device, agent-token Basics, Practitioner and any type outside `RULES` are refused like any other write. Conditional and bulk PATCH (a query URL, or no id) are refused.
 - **Restore** (`PUT Type/id` with `X-JiraFHIR-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
+
+**Wiki pages** (`Composition`, rules in `server.ts`, checks in `scripts/test-proxy.ts` "Wiki pages")
+- Any account may create a page or template in an existing space and write a page's draft (`Composition/<page id>-draft`, `draft-of` → the page, same space, type and category). A published page is changed only by `POST Composition/<id>/$publish`, which the proxy builds itself from the draft; a client PUT or PATCH of a published page is refused, so the published version always came through a draft and a named publisher.
+- `subject` (the space), `type`, `category` and `draft-of` never change; the home-page category can't be set through `/fhir`.
+- `author`, `attester`, `date` and the narrative are stamped; a body naming anyone who did not write the page or draft as author or attester is refused.
+- `parent-page` must be a page of the same space, without cycles; a page with child pages can't be deleted.
+- Publishing a track's home page may rewrite its participation form (the only write to a connectathon form allowed, made by the proxy).
 
 **Fail closed**
 - An error in identity resolution refuses the request (503).

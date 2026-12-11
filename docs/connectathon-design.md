@@ -1,6 +1,6 @@
 # Connectathon in the workspace: design
 
-Status: approved Dec 2026. Decisions: track pages are form-backed (QuestionnaireResponse); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use joshbot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
+Status: approved Dec 2026. Decisions: track and event pages are wiki pages (`Composition`, since Dec 11; they were form responses before); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use joshbot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
 
 Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connectathon 44: 26 tracks, 178 page gaps; SMART Imaging Access candidate event; templates). Builds on the workspace design (spaces are `Group`, forms are `Questionnaire` / `QuestionnaireResponse`).
 
@@ -17,13 +17,13 @@ Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connect
 
 ## What the workspace does now (simplified Dec 2026)
 
-The first build had a tracks dashboard, readiness checks, a results matrix, a report-out form and an FMM 2 check. It was too much to start with: those were removed (code, forms and data; `scripts/cleanup-connectathon.ts` deletes the forms and responses from a server). They can come back once the basic pages are in use.
+The first build had a tracks dashboard, readiness checks, a results matrix, a report-out form and an FMM 2 check. It was too much to start with: those were removed (code, forms and data). They can come back once the basic pages are in use.
 
 | Screen | Shows | FHIR |
 |---|---|---|
-| Event page (`/s/<EVENT>`) | Title, dates, format, the Confluence page; the next key date, with all key dates behind a disclosure; a searchable track list (leads, kickoff date, number of sign-ups) | `Group` (kind event); its page is a `QuestionnaireResponse` (subject = the event Group) to the **Event page** Questionnaire |
-| Track page (`/s/<TRACK>`) | Summary, leads, links (spec, Zulip, kickoff, Confluence), the description, roles, scenarios (steps behind "Details"), prerequisites, call for participants; Sign up; a link to open decisions | track `Group` (extension `part-of-event` → event Group; leads are `member`s with role lead, as `Practitioner`s); the page is a `QuestionnaireResponse` to the **Track page** Questionnaire built from `templates.json`. A shared page: any account may amend it |
-| Participants (`/s/<TRACK>/participants`) | Signed-up systems: name, organization, roles; "example" marked; your own sign-ups can be edited or withdrawn | one **Participation** Questionnaire per track (roles and scenarios as choices); each sign-up is a `QuestionnaireResponse` (subject = track Group, author = Practitioner) |
+| Event page (`/s/<EVENT>`) | Title, dates, format, the Confluence page; the next key date, with all key dates behind a disclosure; a searchable track list (leads, kickoff date, number of sign-ups) | `Group` (kind event); its page is a wiki page (`Composition/page-<Group id>`, subject = the event Group, category home): the summary is the dates and format, `## Key dates` a list (`YYYY-MM-DD[ – YYYY-MM-DD]: what happens`), `## Event details` the rest of the Confluence page (collapsed). The event also has a **Track page** template (`Composition/template-<event>-track`) |
+| Track page (`/s/<TRACK>`) | Summary, leads, links (spec, Zulip, kickoff, Confluence), the description, roles, scenarios (steps behind "Details"), prerequisites, call for participants; Sign up; a link to open decisions | track `Group` (extension `part-of-event` → event Group; leads are `member`s with role lead, as `Practitioner`s); the page is a wiki page (`Composition/page-<Group id>`, a copy of the event's Track page template): summary, `## Links` (one item per link; the kickoff item reads `Kickoff Mon D, YYYY, <time> ([Join](…))`), `## Description`, `## Roles` and `## Scenarios` (one `###` per entry), `## Prerequisites`, `## Call for participants`, `## Track details` (everything else, collapsed). Any account edits its shared draft and publishes it; "Edit track page" opens the wiki editor |
+| Participants (`/s/<TRACK>/participants`) | Signed-up systems: name, organization, roles; "example" marked; your own sign-ups can be edited or withdrawn | one **Participation** Questionnaire per track (choices = the `###` names under Roles and Scenarios on the track page; free text when the page has none; the proxy rewrites the form when the page is published); each sign-up is a `QuestionnaireResponse` (subject = track Group, author = Practitioner) |
 | Open questions | Decision issues, found with `type = Decision` | `Task` with issue type `decision` |
 
 Inside an event, the sidebar lists only the event and its tracks. Not in scope: calendar, writing back to Confluence, registration and fees.
@@ -31,8 +31,8 @@ Inside an event, the sidebar lists only the event and its tracks. Not in scope: 
 ## Data import (`scripts/import-connectathon.ts`)
 
 - **Connectathon 44:**
-  - The event Group, with key dates (and their Zoom links) on its page.
-  - 26 track Groups, each with its page response holding every template field as written (emails, Zoom links and passcodes, as approved).
+  - The event Group, with key dates (and their Zoom links) on its page, and the event's Track page template (headings and hints from `templates.json`).
+  - 26 track Groups, each with its page (a copy of the template, `from-template` set) holding every template field as written (emails, Zoom links and passcodes, as approved). Unfilled template rows ("Role 1 Name:") stay in the source as hints, so they are not sign-up choices.
   - Leads as Practitioners.
   - A participation Questionnaire per track.
   - Excluded: the API keys shown on PIQI's page and the test-server client secret on the Track Support page (these are credentials, not track content).
@@ -44,6 +44,6 @@ Inside an event, the sidebar lists only the event and its tracks. Not in scope: 
   - The 3 open GitHub issues (#13, #22, #23) and the December 17 proposals as issues in the track space, linked to their sources.
 - Every imported record carries its Confluence page id or URL and the import date.
 
-## Next (decided Dec 11)
+## Wiki pages (done Dec 11)
 
-Track and event pages move from form responses to wiki pages (`Composition`, subject = the track or event Group, Markdown sections). Roles and scenarios become coded sections, so sign-up choices are still generated from them. Leads stay Group members. The track template becomes a page template. The kickoff call becomes an `Appointment` in the Calendar round. Sign-up stays a form.
+Track and event pages moved from form responses to wiki pages (`scripts/migrate-pages.ts` converts an existing server, keeping edits made in the app) (`Composition`, subject = the track or event Group, Markdown sections). Roles and scenarios become coded sections, so sign-up choices are still generated from them. Leads stay Group members. The track template is a page template. Next: the kickoff call becomes an `Appointment` in the Calendar round. Sign-up stays a form.
