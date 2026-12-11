@@ -1477,6 +1477,19 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("…and with _format=json", x.status === 200 && (await x.json()).resourceType === "Binary");
   x = await fetch(`${FHIR}/Binary/does-not-exist-xyz`, { headers: { accept: "image/*" } });
   assert("a missing image is 404", x.status === 404, String(x.status));
+  // Paths that miss the image route but still reach HAPI's raw-bytes answer only ever download.
+  const base = FHIR.replace(/\/fhir$/, "");
+  for (const [label, url, h] of [
+    ["/fhir//Binary/<id>", `${base}/fhir//Binary/${pngId}`, {}], ["/fhir/%42inary/<id>", `${base}/fhir/%42inary/${pngId}`, {}],
+    ["Binary/<id>/", `${FHIR}/Binary/${pngId}/`, {}], ["?_format=image/png", `${FHIR}/Binary/${pngId}?_format=image/png`, {}],
+    ["Accept: application/json, text/html", `${FHIR}/Binary/${pngId}`, { accept: "application/json, text/html" }],
+  ] as [string, string, Record<string, string>][]) {
+    x = await fetch(url, { headers: h });
+    await x.arrayBuffer();
+    assert(`${label}: raw bytes only as a sandboxed download`, !/^image\//.test(x.headers.get("content-type") ?? "") || (x.headers.get("x-content-type-options") === "nosniff" && /sandbox/.test(x.headers.get("content-security-policy") ?? "")),
+      `${x.status} ${x.headers.get("content-type")} ${x.headers.get("content-disposition")}`);
+    assert(`…${label}: nosniff`, x.headers.get("x-content-type-options") === "nosniff");
+  }
 
   console.log("## Delete (undo)");
   expect("someone else can't delete my upload", (await req(B, "DELETE", `Binary/${jpegId}`)).status, 403);

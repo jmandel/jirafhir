@@ -18,7 +18,7 @@ import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
-import { binaryProxy, readLimited } from "./src/binary/server";
+import { type BodyLease, binaryProxy, bodyBudget, readLimited } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -750,8 +750,6 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-Stoke-Restore-From: <versionId> goes with PUT Type/id", "invalid");
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
-    // Uploads are rate-limited per token, else per account.
-    if (writes[0].type === "Binary" && writes[0].method === "POST" && p.practitioner && !binary.take(p.tokenId ?? p.practitioner)) throw new Denied(429, "Too many image uploads; wait a few seconds and try again", "throttled");
   }
   return send(writes, p, single, req.headers.get("prefer") ?? undefined);
 }
@@ -830,11 +828,22 @@ function fhirResponse(body: any, status: number, headers = new Headers()) {
   headers.forEach((v, k) => out.set(k, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`)));
   out.set("access-control-allow-origin", "*");
   out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
+  out.set("x-content-type-options", "nosniff");
   const text = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status, headers: out });
 }
 
+/** Request bodies in memory at once, all requests together (see bodyBudget). */
+const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
+
 async function proxy(req: Request): Promise<Response> {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+  // A write's body share is held until it has been answered (parsing and sending copy it).
+  const lease = bodies.lease();
+  try { return await proxyRequest(req, lease); } finally { lease.release(); }
+}
+
+async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
@@ -872,9 +881,16 @@ async function proxy(req: Request): Promise<Response> {
     // An image upload (POST Binary) may be larger: up to 5 MB of image, base64 in JSON.
     const upload = req.method === "POST" && path === "Binary";
     if (upload && !/json/.test(req.headers.get("content-type") ?? "")) return refuse(415, "not-supported", "POST Binary takes a FHIR JSON Binary (Content-Type: application/fhir+json) with contentType, securityContext and base64 data");
+    // Uploads need an account and are rate-limited (per token, else per account) before the body is read.
+    if (upload && !p.practitioner) return refuse(401, "login", "Choose an account (X-Stoke-Acting-As: <Practitioner id>) or send an agent token to upload images");
+    if (upload && !binary.take(p.tokenId ?? p.practitioner!)) return refuse(429, "throttled", "Too many image uploads; wait a few seconds and try again");
     const max = upload ? MAX_IMAGE_BODY : MAX_BODY;
-    const text = await readLimited(req, max);
-    if (text === undefined) return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
+    const read = await readLimited(req, max, lease);
+    if ("refused" in read) {
+      if (read.refused === "busy") { const r = refuse(503, "transient", "The server is busy receiving other large requests; retry in a few seconds"); r.headers.set("retry-after", "2"); return r; }
+      return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
+    }
+    const text = read.text;
     let json: any;
     try { json = text ? JSON.parse(text) : undefined; } catch {
       return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
@@ -918,6 +934,14 @@ async function proxy(req: Request): Promise<Response> {
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
     for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
+  }
+  // Raw bytes from HAPI (a Binary read that missed binary.serve: /fhir//Binary/x, /fhir/Binary/x/,
+  // ?_format=image/png…) leave only as a download that can't be rendered or sniffed.
+  if (!/^(application\/(fhir\+)?(json|xml)|text\/html)\b/i.test(r.headers.get("content-type") ?? "application/json")) {
+    return new Response(req.method === "HEAD" ? null : await r.arrayBuffer(), { status: r.status, headers: {
+      "content-type": "application/octet-stream", "content-disposition": "attachment", "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox", "access-control-allow-origin": "*",
+    } });
   }
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
