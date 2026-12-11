@@ -68,7 +68,8 @@ export function trackFromSource(x: any, templates?: any): Track {
     roles: (x.systemRoles || []).map((r: any) => ({ name: s(r.name) ?? "", description: s(r.description) })),
     scenarios: (x.scenarios || []).map((v: any): Scenario => ({
       name: s(v.name) ?? "", description: s(v.description), roles: [],
-      steps: (v.steps || []).map((st: any) => ({ action: s(st.action), precondition: s(st.precondition), successCriteria: s(st.successCriteria), bonus: s(st.bonusPoint), testScripts: s(st.testScripts) })),
+      steps: (v.steps || []).map((st: any) => ({ action: s(st.action), precondition: s(st.precondition), successCriteria: s(st.successCriteria), bonus: s(st.bonusPoint), testScripts: s(st.testScripts) }))
+        .filter((st: any) => Object.values(st).some(Boolean)), // a step with nothing in it is not stored by the form
     })),
     testScripts: s(x.testScripts), testingTools: (x.testingTools || []).map(s).filter(Boolean), security: s(x.securityConsiderations),
     otherSections: Object.entries(x.otherSections || {}).map(([heading, text]) => ({ heading, text: s(text) })),

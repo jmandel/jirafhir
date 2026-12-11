@@ -16,7 +16,7 @@
 // prefillState / responseFrom.
 
 import { NS } from "../model";
-import { answerText, responseFrom, valueOf, type Answer, type PrefillValues, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { answerText, findItem, responseFrom, valueOf, type Answer, type PrefillValues, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { EP, TP } from "./questionnaires";
 
 export const CS_SPACE_KIND = `${NS}/CodeSystem/space-kind`;
@@ -155,11 +155,21 @@ export function trackFromResponse(qr: QuestionnaireResponse): Track {
   };
 }
 
-/** A Track as prefill values for the Track page form (prefillState / responseFrom). */
-export function trackValues(t: Track): PrefillValues {
+/** An open-choice answer kept exactly as written: the option only when its label matches exactly, otherwise the text. */
+function exactChoice(q: Questionnaire | undefined, linkId: string, v?: string): PrefillValues[string] {
+  if (!v) return undefined;
+  const opt = q && findItem(q, linkId)?.item.answerOption?.find((o) => o.valueCoding?.display === v);
+  return opt ? { valueCoding: opt.valueCoding } : { valueString: v };
+}
+
+/**
+ * A Track as prefill values for the Track page form (prefillState / responseFrom). Pass the form so
+ * the open-choice Type keeps its exact wording (prefill otherwise matches option labels ignoring case).
+ */
+export function trackValues(t: Track, q?: Questionnaire): PrefillValues {
   const k = t.kickoff || {};
   return {
-    [TP.title]: t.title, [TP.shortDescription]: t.shortDescription, [TP.longDescription]: t.longDescription, [TP.type]: t.type,
+    [TP.title]: t.title, [TP.shortDescription]: t.shortDescription, [TP.longDescription]: t.longDescription, [TP.type]: exactChoice(q, TP.type, t.type),
     [TP.trackReport]: t.trackReport, [TP.trackReportText]: t.trackReportText, [TP.workGroup]: t.workGroup, [TP.relatedTracks]: t.relatedTracks,
     [TP.callForParticipants]: t.callForParticipants, [TP.prerequisites]: t.prerequisites, [TP.justification]: t.justification, [TP.clinicalInput]: t.clinicalInput,
     [TP.leads]: t.leads.map((l) => ({ [TP.leadName]: l.name, [TP.leadEmail]: l.email, [TP.leadOrg]: l.org, [TP.leadNote]: l.note })),
@@ -184,7 +194,7 @@ export function trackValues(t: Track): PrefillValues {
 
 /** A track page response for a track Group. */
 export function trackResponse(q: Questionnaire, t: Track, trackGroupId: string, fields: Partial<QuestionnaireResponse> = {}): QuestionnaireResponse {
-  return responseFrom(q, trackValues(t), { subject: { reference: `Group/${trackGroupId}` }, ...fields });
+  return responseFrom(q, trackValues(t, q), { subject: { reference: `Group/${trackGroupId}` }, ...fields });
 }
 
 export function eventFromResponse(qr: QuestionnaireResponse): EventPage {
