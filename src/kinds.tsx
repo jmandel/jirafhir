@@ -8,14 +8,14 @@
 // history, Provenance, the FHIR view, and to be linkable from issues.
 import React from "react";
 import {
-  COLUMNS, ISSUE_TYPES, PRIORITIES, PROFILE_ISSUE, resolutionName, taskToIssue, SYS_ISSUE_KEY,
-  type Issue, type IssueLink,
+  COLUMNS, ISSUE_TYPES, PRIORITIES, PROFILE_ISSUE, resolutionName, taskToIssue, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
+  type Issue, type IssueLink, type Space,
 } from "./model";
 import { getState } from "./store";
 import { StatusLozenge, TypeIcon, fmtDate } from "./ui";
 
 /** Ids of the kinds this round knows about. Forms and form responses are built by stream F/I. */
-export type KindId = "issue" | "form" | "form-response" | (string & {});
+export type KindId = "issue" | "space" | "form" | "form-response" | (string & {});
 
 /** One row of the FHIR view's "Where each field lives" table. */
 export interface FieldRow { field: string; element: string; value: string }
@@ -197,3 +197,33 @@ export const ISSUE_KIND: Kind<Issue> = {
   views: ["board", "list"],
 };
 registerKind(ISSUE_KIND);
+
+// ---------- spaces: Group with a space key ----------
+// Not listed in a space (it is the space), but linkable and shown by name wherever a
+// reference to one turns up (an issue link, a form's useContext).
+export const SPACE_KIND: Kind<Space> = {
+  id: "space", name: "Space", plural: "Spaces", resourceType: "Group",
+  matches: (r) => (r.identifier || []).some((x: any) => x.system === SYS_SPACE_KEY),
+  parse: groupToSpace,
+  key: (s) => s.key,
+  title: (s) => s.name,
+  href: (s) => `/s/${s.key}`,
+  space: (s) => s.key,
+  icon: (s) => <span className="proj-avatar sm" style={{ background: s.color }}>{s.key.slice(0, 2)}</span>,
+  people: [{ label: "Lead", element: "extension: project-lead", of: (s) => s.lead }],
+  fhir: {
+    rows: (s, g) => [
+      { field: "Key", element: "Group.identifier (project-key)", value: s.key },
+      { field: "Name", element: "Group.name", value: s.name },
+      { field: "Members", element: "Group.member.entity", value: `${(g.member || []).length} Practitioners` },
+      { field: "Lead", element: "extension: project-lead", value: s.lead ? `Practitioner/${s.lead}` : "—" },
+      { field: "Description", element: "extension: project-description", value: s.description ? `${s.description.length} characters of Markdown` : "—" },
+      { field: "Colour", element: "extension: project-color", value: s.color },
+      { field: "Issue counter", element: "extension: issue-counter", value: String(s.counter) },
+    ],
+    queries: (s) => [{ label: "Issues", query: `Task?group-identifier=${s.key}` }, { label: "Sprints", query: `Basic?subject=Group/${s.id}` }],
+  },
+  activity: { comments: true, who: () => undefined, created: (s) => s.raw?.meta?.lastUpdated },
+  views: [],
+};
+registerKind(SPACE_KIND);

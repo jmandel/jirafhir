@@ -17,6 +17,8 @@ export const SPACE_VIEWS: { id: SpaceView; name: string; icon: string }[] = [
   { id: "list", name: "List", icon: "list" },
   { id: "reports", name: "Reports", icon: "chart" },
 ];
+/** A space's landing page (its Overview). */
+export const spaceHome = (key: string) => `/s/${key}`;
 export const spaceUrl = (key: string, view: SpaceView = "board") => (view === "reports" ? `/s/${key}/reports` : `/s/${key}/issues/${view}`);
 
 /** Board / Backlog / List / Reports switcher, plus a jump to the same data as raw FHIR. */
@@ -35,7 +37,7 @@ export function SpaceHeader({ space, view, title, actions, children }: { space: 
   const name = SPACE_VIEWS.find((v) => v.id === view)!.name;
   return (
     <div className="page-head">
-      <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceUrl(space.key)}>{space.name}</Link> / {view !== "reports" && <>Issues / </>}<span>{name}</span></div>
+      <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / {view !== "reports" && <>Issues / </>}<span>{name}</span></div>
       <div className="row">
         <h1>{title}</h1>
         <div className="grow" />

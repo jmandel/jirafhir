@@ -3,7 +3,7 @@ import { fhir, searchAll } from "../fhir";
 import { compileJql, JQL_EXAMPLES, runCompiled, type Compiled } from "../jql";
 import { JqlEditor } from "./JqlEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
-import { SpaceTabs, spaceUrl } from "./common";
+import { SpaceTabs, spaceHome } from "./common";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
@@ -114,7 +114,7 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
     <div className="page search-page">
       {naming && <NameFilter jql={jql} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
-        <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceUrl(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
+        <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
         <div className="row"><h1>{spaceKey ? "Issues" : "Search issues"}</h1><div className="grow" />
           {writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
         </div>

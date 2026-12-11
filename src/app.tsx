@@ -13,9 +13,10 @@ import { SearchView } from "./views/Search";
 import { IssueModal, IssuePage } from "./views/Issue";
 import { Reports } from "./views/Reports";
 import { Home, Inbox } from "./views/Home";
-import { SPACE_VIEWS, spaceUrl, type SpaceView } from "./views/common";
+import { SPACE_VIEWS, spaceHome, spaceUrl, type SpaceView } from "./views/common";
 import { FhirConsole } from "./views/FhirConsole";
 import { About } from "./views/About";
+import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 
 // ---------- shell ----------
@@ -33,10 +34,11 @@ function App() {
   useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach FHIR server: ${e.message}`, "error")); }, []);
   useEffect(() => localStorage.setItem("jirafhir.inspector", inspector ? "1" : "0"), [inspector]);
 
-  // Space pages: /s/<KEY>/issues/<board|backlog|list> and /s/<KEY>/reports.
+  // Space pages: /s/<KEY> (overview), /s/<KEY>/issues/<board|backlog|list> and /s/<KEY>/reports.
   const issuesView = match("/s/:key/issues/:view", path);
   const reports = match("/s/:key/reports", path);
-  const proj = issuesView ?? reports ?? match("/s/:key/:app", path) ?? match("/s/:key", path);
+  const overview = match("/s/:key", path);
+  const proj = issuesView ?? reports ?? match("/s/:key/:app", path) ?? overview;
   const view: SpaceView | undefined = reports ? "reports" : (issuesView?.view as SpaceView | undefined);
   const spaceKey = proj?.key;
   // Old /p/<KEY>/… links and bare /s/<KEY> go to the matching page.
@@ -83,6 +85,7 @@ function App() {
   else if (path === "/about") page = <About />;
   else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No <code>Group</code> has that space key.</p><Link to="/">See all spaces</Link></div>;
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
+  else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (proj && view && SPACE_VIEWS.some((v) => v.id === view)) {
     page = view === "backlog" ? <Backlog spaceKey={proj.key} /> : view === "reports" ? <Reports spaceKey={proj.key} /> : view === "list" ? <SearchView spaceKey={proj.key} /> : <Board spaceKey={proj.key} />;
   } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
@@ -153,17 +156,18 @@ export const GithubMark = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" /></svg>
 );
 
-/** Where an old or partial URL should go: /p/<KEY>/<view> (before spaces), /s/<KEY>, /s/<KEY>/issues. */
+/** Where an old or partial URL should go: /p/<KEY>/<view> (before spaces) and /s/<KEY>/issues. */
 function canonicalUrl(path: string): string | undefined {
   const old = match("/p/:key/:view", path) ?? match("/p/:key", path);
   if (old) return spaceUrl(old.key, ({ backlog: "backlog", issues: "list", reports: "reports" } as Record<string, SpaceView>)[old.view] ?? "board");
-  const bare = match("/s/:key", path) ?? match("/s/:key/issues", path);
-  if (bare) return spaceUrl(bare.key);
+  const issues = match("/s/:key/issues", path);
+  if (issues) return spaceUrl(issues.key);
 }
 
 /**
- * The apps a space has, as sidebar sections. Issues is built in; Forms is the slot for the
- * forms app (stream I gives it items, e.g. /s/<KEY>/forms, and its routes in App).
+ * The apps a space has, as sidebar sections, under its Overview (/s/<KEY>). Issues is built
+ * in. Forms is the slot for the forms app: stream I gives it items (e.g. /s/<KEY>/forms),
+ * drops `comingSoon`, and adds its routes in App.
  */
 interface SpaceSection { id: string; label: string; items: { view?: SpaceView; to: (key: string) => string; icon: string; label: string }[]; comingSoon?: boolean }
 const SPACE_SECTIONS: SpaceSection[] = [
@@ -197,6 +201,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
             <span className="proj-avatar" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
             <div><div className="side-project-name">{p.name}</div><div className="muted small">Space · {p.key} · {p.members.length} member{p.members.length === 1 ? "" : "s"}</div></div>
           </div>
+          {item(spaceHome(p.key), "home", "Overview")}
           {SPACE_SECTIONS.map((sec) => (
             <React.Fragment key={sec.id}>
               <div className="side-section">{sec.label}</div>
@@ -212,7 +217,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
       ) : global}
       <div className="side-section">Spaces</div>
       {spaces.map((x) => (
-        <Link key={x.id} to={spaceUrl(x.key)} className={`side-item ${x.key === spaceKey ? "current" : ""}`}>
+        <Link key={x.id} to={spaceHome(x.key)} className={`side-item ${x.key === spaceKey ? "current" : ""}`}>
           <span className="proj-avatar sm" style={{ background: x.color }}>{x.key.slice(0, 2)}</span> {x.name}
         </Link>
       ))}

@@ -15,7 +15,7 @@ import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
 import { DetailLayout, Field } from "./kit/Detail";
 import { LinkedItems } from "./kit/Links";
-import { spaceUrl } from "./common";
+import { spaceHome, spaceUrl } from "./common";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -69,7 +69,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
 
   const crumbs = <>
-    {space && <Link to={spaceUrl(space.key)} onClick={onClose}>{space.name}</Link>}
+    {space && <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link>}
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span></React.Fragment>)}
     {" / "}<span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;

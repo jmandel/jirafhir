@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
-import { spaceUrl } from "./common";
+import { spaceHome } from "./common";
 import { requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 
@@ -29,7 +29,7 @@ export function Home() {
       <h2 className="section-h">Spaces</h2>
       <div className="project-cards">
         {spaces.map((p) => (
-          <Link key={p.id} to={spaceUrl(p.key)} className="project-card">
+          <Link key={p.id} to={spaceHome(p.key)} className="project-card">
             <div className="row gap-sm">
               <span className="proj-avatar lg" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
               <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key} · lead <UserName id={p.lead} /></div></div>

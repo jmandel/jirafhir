@@ -34,7 +34,7 @@ export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: strin
   // Projects named in the query scope label / sprint / epic suggestions.
   const scope = useMemo(() => {
     const keys = projects.map((p) => p.key);
-    const m = value.match(/project\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
+    const m = value.match(/(?:project|space)\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
     const named = m ? m[1].split(/[\s,"']+/).map((x) => x.toUpperCase()).filter((x) => keys.includes(x)) : [];
     return named.length ? named : keys;
   }, [value, projects]);
