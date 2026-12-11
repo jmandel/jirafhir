@@ -13,9 +13,10 @@ for (let k = 0; k < N; k++) {
   };
   store.set(t.id, tokenToBasic(t));
 }
+let port = 0;
 const fake = Bun.serve({
   port: 0,
-  async fetch(req) {
+  async fetch(req: Request): Promise<Response> {
     const u = new URL(req.url);
     if (req.method === "POST") {
       const b: any = await req.json();
@@ -25,13 +26,14 @@ const fake = Bun.serve({
     if (u.pathname.endsWith("/Basic") || u.searchParams.has("_getpages")) {
       const off = Number(u.searchParams.get("_getpagesoffset") ?? 0);
       const all = [...store.values()].filter((b) => b.author?.reference === "Practitioner/u-many");
-      const link = off + PAGE < all.length ? [{ relation: "next", url: `http://localhost:${fake.port}/fhir?_getpages=abc&_getpagesoffset=${off + PAGE}&_count=${PAGE}` }] : [];
+      const link: any[] = off + PAGE < all.length ? [{ relation: "next", url: `http://localhost:${port}/fhir?_getpages=abc&_getpagesoffset=${off + PAGE}&_count=${PAGE}` }] : [];
       return Response.json({ resourceType: "Bundle", type: "searchset", link, entry: all.slice(off, off + PAGE).map((resource) => ({ resource })) });
     }
     if (u.pathname.includes("/Provenance")) return Response.json({ resourceType: "Bundle", total: 0 });
     return new Response("not found", { status: 404 });
   },
 });
+port = fake.port!;
 afterAll(() => fake.stop(true));
 
 const upstream = `http://localhost:${fake.port}/fhir`;
