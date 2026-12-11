@@ -11,6 +11,7 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
 - Space-first navigation: each space (`/s/<KEY>`) has an overview, an Issues section (board, backlog, list), Forms, and reports. Old `/p/<KEY>/…` links redirect
 - Forms: a builder (sections, show-if conditions, help text, versions once a form has answers), a fill page that works as a public link (anonymous answers on public forms), response tables and summaries with CSV export, and `$validate`. A bug-report form can create an issue from each response, linked both ways; "Ask someone to fill this" creates a form request that shows on the board and in their Inbox and closes when they submit
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
+- Paste or drop images into any Markdown editor (wiki pages, descriptions, comments): resized and stripped of metadata in the browser, stored as FHIR `Binary` resources and shown as `![alt](/fhir/Binary/<id>)`
 - Issue view with Markdown descriptions and comments, `SIA-3` / `#123` / `@person` references, links, sub-tasks and history. **View as FHIR** (in every page's ⋯ menu) opens the resource on the FHIR page with where every field lives and Validate
 - Every object page has one header row: who else is here, Edit (where editing is a separate page), **Agent ▾** (one click copies an onboarding prompt with a scoped token) and ⋯ (View as FHIR, Copy link, History, Delete)
 - **Query language** (`project = SIA AND type = Decision AND status != Done ORDER BY key`), with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
@@ -22,12 +23,13 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
 
 ## Layout
 
-- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI (a browser opening `/fhir` itself as a page gets the app's FHIR page). Writes are limited to Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
+- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI (a browser opening `/fhir` itself as a page gets the app's FHIR page). Writes are limited to Task, Communication, Basic, Group, Questionnaire, QuestionnaireResponse, Composition and Binary (images; plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
 - `src/model.ts`: the issue ↔ FHIR mapping.
 - `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: the shared header row (`PageHeader.tsx`), the detail layout, comments and history on any resource, links to any resource, and a list view.
 - `src/app.tsx`: the shell. Top bar: logo, Inbox, Search, Create and the account menu (FHIR, How it works, Agent tokens, Keyboard shortcuts, Live updates); a "Reconnecting…" / "Offline" notice appears only while the live stream is down.
 - `src/views/FhirPage.tsx`: `/fhir` (old `/fhir-console` redirects). Query: any read, with a JSON explorer, paging, headers and curl, plus Validate and the field table for a resource of a known kind. Traffic: every FHIR request the tab has made.
 - `src/agent/`: the Agent menu, onboarding prompts, agent tokens and `/llms.txt` (docs/agent-pivots.md).
+- `src/binary/`: images in Markdown: the Binary write rule and serving (`server.ts`), the hourly sweeper (`sweep.ts`), paste/drop upload in the editors (`upload.ts`).
 - `src/forms/`: the forms engine (`model.ts`, `api.ts`, `Builder.tsx`, `Fill.tsx`, `Responses.tsx`, `ResponseView.tsx`, `summary.ts`, `extract.ts`), form requests (`requests.ts`) and the Forms pages (`pages.tsx`: `/s/<KEY>/forms`, `/forms/<id>`, `/forms/<id>/fill`, `/responses/<id>`).
 - `src/connectathon/`: Connectathon event and track spaces (event and track pages as wiki pages, sign-ups; docs/connectathon-design.md).
 - `src/wiki/`: wiki pages (Composition): model and Markdown ↔ sections, drafts and publishing, the CodeMirror editor, the page screens.

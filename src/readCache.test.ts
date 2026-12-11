@@ -32,6 +32,7 @@ describe("read cache", () => {
     expect(depsOf("Subscription?status=active")).toBeUndefined();
     expect(depsOf("Subscription/abc")).toBeUndefined();
     expect(depsOf("$process-message")).toBeUndefined();
+    expect(depsOf("Binary/abc")).toBeUndefined();
   });
 
   test("a hit until a write of the type it reads; then the next read sees the write (read-your-writes)", async () => {

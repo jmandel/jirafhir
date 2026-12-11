@@ -11,7 +11,7 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 | 3. Token scope | A token write must stay inside the token's scope. | `src/agent/server.ts` |
 | 4. Write rules | Per-type rules on who may create, change or delete what. | `server.ts` (`RULES`) |
 | 5. Stamping and Provenance | The proxy writes who did it, and clients can't forge it. | `server.ts`, `src/agent/server.ts` |
-| 6. Reads | Reads are open to everyone. | — |
+| 6. Reads | Reads are open to everyone (images are served by the proxy with safe headers). | `server.ts`, `src/binary/server.ts` |
 
 ## 1. Network
 
@@ -86,7 +86,7 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 - An error in identity resolution refuses the request (503).
 - An error in scope or rule evaluation refuses the write (500, nothing saved).
 - Unknown types and interactions are refused.
-- Malformed JSON gets 400, and a body over 2 MB gets 413.
+- Malformed JSON gets 400, and a body over 2 MB gets 413 (about 7 MB for an image upload).
 
 ## 5. Stamping and Provenance
 
@@ -138,6 +138,20 @@ Rules in `src/live/server/docs.ts` and `mayWriteDoc` in `server.ts`; checks in `
 - **Rate.** A typing allowance per account or token, separate from presence's: 200 at once, then 25 a second (429).
 - **Saves.** Only through the normal draft PUT (If-Match, rules, Provenance). `X-Stoke-Doc-Lineage` on that PUT is stamped on the draft as extension `co-edit-lineage`; the extension is removed from every other write and the header is refused on anything but a PUT. Co-editors who sent updates are added to the draft's `author[]` and named in that save's Provenance.
 
+## 5e. Images
+
+Rules in `src/binary/server.ts`; sweeper in `src/binary/sweep.ts`; checks in `scripts/test-proxy.ts` ("Images").
+- **Create.** `POST /fhir/Binary` only, one at a time: not in a transaction, no conditional create, no `PUT` to a new id, no query on the URL. A FHIR JSON body only (raw bytes: 415). Needs an account (401 without); a token's scope must cover the image's `securityContext`: `issue:` that Task or a comment on it, `space:` a resource in the space, `account` anything; a `form:` token can't upload (403).
+- **Type.** `contentType` image/png, image/jpeg, image/gif or image/webp; no SVG. The decoded bytes' magic numbers must match the declared type (415 otherwise).
+- **Size.** At most 5 MB decoded (413). The raw body is capped before it is parsed (about 7 MB for `POST Binary`, 2 MB for everything else), counted while it is read.
+- **What it belongs to.** `securityContext` must be an existing Composition (a page, not a draft), Task, Communication, Group, Questionnaire, QuestionnaireResponse or Basic (not an agent-token record). The stored Binary is rebuilt from `contentType`, `securityContext` and `data`; anything else in the body is dropped. The answer leaves out `data`.
+- **Immutable.** `PUT` and `PATCH` are refused (403). `DELETE` only by the uploader (the author of the upload's Provenance), within a day of the upload (undo), and the deleted image is expunged (its bytes leave the database); after that only the sweeper deletes images.
+- **Rate.** 30 uploads at once per token (or per account), then one every 6 s (429).
+- **Provenance.** As for every create.
+- **Serving.** `GET` / `HEAD /fhir/Binary/<id>` (or `/_history/<v>`) without a FHIR `Accept` or `_format` is answered by the proxy, not HAPI: the decoded bytes with the stored type (only if it is an accepted image type and the bytes match; otherwise `application/octet-stream` as an attachment), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox`, `Content-Disposition: inline` and `Cache-Control: public, max-age=31536000, immutable`. With `Accept: application/fhir+json` the Binary resource is read as usual. HAPI's `$binary-access-read` / `$binary-access-write` are refused at the proxy.
+- **Sweeper.** Hourly (off with `STOKE_BINARY_SWEEP=off`): Binaries last updated more than a day ago that no current version of a workspace resource mentions (`/fhir/Binary/<id>` anywhere in any Task, Communication, Composition including drafts, Questionnaire, QuestionnaireResponse, Group or Basic) are deleted with their Provenance and expunged. A failed read stops the sweep with nothing deleted; each deletion is logged. Old versions of pages may lose their images.
+- **Live events.** Binary changes are not events (`SILENT_TYPES`), and the backstop poll skips them.
+
 ## 6. Reads
 
 - Reads are open, as they always were, including `$validate`.
@@ -154,3 +168,5 @@ Rules in `src/live/server/docs.ts` and `mayWriteDoc` in `server.ts`; checks in `
 - oversize and malformed bodies
 - each scope allowed and refused, including a transaction with one out-of-scope entry
 - the Provenance shape and auth method
+
+Its "Images (Binary)" block checks each accepted type, SVG and type/bytes mismatches, oversize bodies, missing account and out-of-scope tokens, PUT, PATCH, transactions, conditional create, the serving headers, undo delete, the sweeper and the rate limit.

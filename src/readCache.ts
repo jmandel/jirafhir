@@ -59,7 +59,8 @@ export function depsOf(path: string): string[] | undefined {
   const [pathname, query = ""] = path.split("?");
   const parts = pathname.split("/");
   const first = parts[0];
-  if (first === "Subscription" || first === "SubscriptionTopic" || pathname.startsWith("$")) return;
+  // Not cached: Subscriptions (some held in memory), Binary (images: up to ~7 MB, served by src/binary), base operations.
+  if (first === "Subscription" || first === "SubscriptionTopic" || first === "Binary" || pathname.startsWith("$")) return;
   if (first === "metadata") return META_TYPES;
   if (!/^[A-Z][A-Za-z]+$/.test(first)) return [ALL]; // the base: system search, _history, paging links
   if (parts.some((s) => s.startsWith("$"))) return [ALL]; // operations

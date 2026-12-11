@@ -314,7 +314,7 @@ export function PageEditor({ id }: { id: string }) {
         <button role="tab" aria-selected={tab === "preview"} className={`tab ${tab === "preview" ? "on" : ""}`} onClick={() => setTab("preview")}>Preview</button>
       </div>
       <div className={`wiki-split show-${tab}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} /></div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} /></div>
         <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(shared.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
       </div>
       <p className="muted small wiki-help">
