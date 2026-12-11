@@ -6,7 +6,7 @@ import { CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, issueToTask, type Issue
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
-import { formRoleOf, type FormRole } from "./src/connectathon/questionnaires";
+import { SHARED_FORM_ROLES, formRoleOf, type FormRole } from "./src/connectathon/questionnaires";
 import { CAT_EXT_GROUP } from "./src/connectathon/model";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -236,8 +236,6 @@ async function practitionerName(id: string) {
   const p = await read(`Practitioner/${id}?_elements=name`);
   return p?.name?.[0]?.text ?? id;
 }
-/** Connectathon forms whose responses are shared pages: any account may amend them. */
-const SHARED_PAGES: FormRole[] = ["event-page", "track-page", "report-out"];
 const MEMBER_ROLES = ["lead"];
 /** The write rule for each writable resource type (see the list above). */
 const RULES: Record<string, Rule> = {
@@ -341,7 +339,7 @@ const RULES: Record<string, Rule> = {
     // Connectathon forms: no anonymous writes; event, track and report-out pages are shared.
     const role: FormRole | undefined = formRoleOf((await resolveForm(cur?.questionnaire ?? r?.questionnaire)) ?? {});
     if (role && !who) throw new Denied(401, `Responses to connectathon forms (${role}) need an account`, "login");
-    const shared = role ? SHARED_PAGES.includes(role) : false;
+    const shared = role ? SHARED_FORM_ROLES.includes(role) : false;
     if (w.method === "DELETE") {
       if (author && author === who) return;
       const form = await resolveForm(cur?.questionnaire);
