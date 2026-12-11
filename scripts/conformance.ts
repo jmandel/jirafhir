@@ -10,6 +10,7 @@ import {
 } from "../src/model";
 import { EXT_FORM } from "../src/forms/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
+import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -246,11 +247,53 @@ const issueProfile = {
   ] },
 };
 
-const resources = [
+const resources: any[] = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
   ...defs.map(extensionSD), linkSD, createsIssueSD, issueProfile,
 ];
+// ---- agent pivots (docs/agent-pivots.md): agent tokens, agent Devices, "via agent", auth method ----
+// Kept in one block so it merges cleanly with other additions above.
+{
+  const kindCs: any = codeSystems.find((c: any) => c.url === CS_KIND)!;
+  if (!kindCs.concept.some((c: any) => c.code === AGENT_TOKEN_KIND)) {
+    kindCs.concept.push({ code: AGENT_TOKEN_KIND, display: "Agent token", definition: "An agent token: author is its owner (Practitioner), subject its Device; the agent-token extension holds the label, scope, created, expires, last used, revoked and an HMAC of the secret. Written only by the JiraFHIR server (/auth/agent-tokens), never through /fhir." });
+    kindCs.count = kindCs.concept.length;
+  }
+  const deviceType = codeSystem(CS_DEVICE_TYPE, "Device type", "What a Device represents in JiraFHIR, in Device.type.", [
+    { code: "agent", display: "Agent", definition: "An LLM agent acting for a person with an agent token. deviceName is the token's label, note.authorReference the person, identifier (agent-token) the token's Basic id. Provenance names it as performer, onBehalfOf the person." },
+  ]);
+  const authMethod = codeSystem(CS_AUTH_METHOD, "Authentication method", "How the JiraFHIR proxy established who made a write, on Provenance.agent (auth-method extension).",
+    AUTH_METHODS.map((m) => ({ code: m.code, display: m.display, definition: m.definition })));
+  const simple = (url: string, title: string, description: string, context: any[], max: "1" | "*", type: any, binding?: string) => sd(url, title, description, context, [
+    { id: "Extension", path: "Extension", short: title, definition: description, min: 0, max },
+    { id: "Extension.extension", path: "Extension.extension", max: "0" },
+    { id: "Extension.url", path: "Extension.url", fixedUri: url },
+    { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [type], ...(binding ? { binding: { strength: "required", valueSet: vsOf(binding) } } : {}) },
+  ]);
+  const viaSD = simple(EXT_AGENT.via, "Written via agent", "The agent (a Device of type agent) that wrote this version for the person named elsewhere (Task modified-by, Communication.sender, QuestionnaireResponse.author); display is the token's label. Stamped by the JiraFHIR proxy on writes made with an agent token and removed on any other write; the Provenance of the version is the full record.",
+    ["Task", "Communication", "QuestionnaireResponse"].map((expression) => ({ type: "element", expression })), "1",
+    { code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Device"] });
+  const authSD = simple(EXT_AUTH_METHOD, "Authentication method", "How the proxy established this agent's identity: a picked account (an unverified claim), a GitHub sign-in, an agent token, or anonymous.",
+    [{ type: "element", expression: "Provenance.agent" }], "1", { code: "Coding" }, CS_AUTH_METHOD);
+  const tokenSD = sd(EXT_AGENT.token, "Agent token", "The record of an agent token on a Basic (code agent-token). The secret is never stored, only an HMAC-SHA256 keyed with the server's secret.",
+    [{ type: "element", expression: "Basic" }], [
+      { id: "Extension", path: "Extension", short: "Agent token", definition: "The record of an agent token.", min: 0, max: "1" },
+      ...partsElements("Extension", "Extension", [
+        { name: "label", short: "What the person called it, e.g. Claude", min: 1, max: "1", type: "string" },
+        { name: "scope", short: "form:<Questionnaire url>, issue:<Task id>, space:<Group id> or account", min: 1, max: "1", type: "string" },
+        { name: "created", short: "When it was made", min: 1, max: "1", type: "dateTime" },
+        { name: "expires", short: "When it stops working", min: 1, max: "1", type: "dateTime" },
+        { name: "lastUsed", short: "When it was last used (updated at most every few minutes)", min: 0, max: "1", type: "dateTime" },
+        { name: "revoked", short: "When it was revoked", min: 0, max: "1", type: "dateTime" },
+        { name: "secretHash", short: "HMAC-SHA256 of the secret (base64url)", min: 1, max: "1", type: "string" },
+      ]),
+      { id: "Extension.url", path: "Extension.url", fixedUri: EXT_AGENT.token },
+      { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+    ]);
+  resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD);
+}
+
 // Every canonical must resolve on this server, so the id is the last part of the URL.
 for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);
 

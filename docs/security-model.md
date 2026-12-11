@@ -1,0 +1,114 @@
+# Security model
+
+Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Everything below it is real security, so replacing the identity layer later (for example, requiring GitHub sign-in) changes nothing underneath.
+
+## Layers
+
+| Layer | What it does | Where |
+|---|---|---|
+| 1. Network | HAPI listens only on the VM's localhost. The only way in is the Bun server. | `deploy/` |
+| 2. Identity (open, pluggable) | One function, `principal(req)`, decides who a request acts as. | `server.ts` |
+| 3. Token scope | A token write must stay inside the token's scope. | `src/agent/server.ts` |
+| 4. Write rules | Per-type rules on who may create, change or delete what. | `server.ts` (`RULES`) |
+| 5. Stamping and Provenance | The proxy writes who did it, and clients can't forge it. | `server.ts`, `src/agent/server.ts` |
+| 6. Reads | Reads are open to everyone. | — |
+
+## 1. Network
+
+- HAPI is never exposed. Everything reaches it through the proxy, which allows writes only through the rules below.
+- Some writes go straight to HAPI from the server and never through `/fhir`:
+  - creating and revoking agent tokens and their Devices
+  - GitHub account upserts
+  - the seed scripts
+
+## 2. Identity
+
+`principal(req)` returns `{ practitioner?, method, tokenId?, scope? }`. `method` is one of:
+
+| Method | How it's established | Strength |
+|---|---|---|
+| `token` | `Authorization: Bearer jft_<id>.<secret>`. The request acts as the token's owner, within its scope. | Verified |
+| `github` | A signed GitHub session cookie, when GitHub sign-in is configured. | Verified |
+| `picked` | `X-JiraFHIR-Acting-As: <Practitioner id>`. Anyone may act as any existing account. | A claim |
+
+- Without any of these the request is anonymous. The only write an anonymous request can make is a completed response to a public form.
+- A header naming no account is refused (401); it doesn't fall back to anonymous. A bad token is refused too.
+- Everything below this layer uses only this object. Token minting (`/auth/agent-tokens`) uses the same resolver:
+  - A token can never mint or manage tokens.
+  - With GitHub sign-in configured, only a GitHub-signed-in user can, and only for themselves.
+
+## 3. Tokens and scope
+
+**Secrets**
+- A secret is 256 bits from `randomBytes(32)`.
+- Only `HMAC-SHA256(secret)`, keyed with `SESSION_SECRET` (the pepper), is stored, in the token's `Basic`. The comparison is constant-time.
+- In production without `SESSION_SECRET`, tokens are refused (503).
+
+**Transport**
+- Tokens travel only in the `Authorization` header.
+- Any URL containing `jft_` or `access_token=` is refused (400).
+- Tokens are never logged.
+
+**Expiry and revocation**
+- Both are checked on every request, reads included.
+- Token records are cached for at most 30 s, and revoking a token drops it from the cache.
+
+**Scope**
+- Checked for every entry of a transaction, before the type's write rule runs.
+- Side effects run inside the rule, after the triggering write passed the scope check:
+  - closing a form request
+  - creating an issue from a form
+- Side effects are attributed to the same principal.
+- An agent PUT must carry `If-Match` (otherwise 428).
+
+| Scope | What the token may write |
+|---|---|
+| `form:<url>` | Create and amend its own responses to that form |
+| `issue:<Task id>` | Update that Task, and post and edit its own comments on it |
+| `space:<Group id>` | What the account may write, limited to resources in the space: its Tasks, comments on them, sprints, forms and their responses, and the counter bump that creates an issue |
+| `account` | Everything the account may write |
+
+## 4. Write rules
+
+See `docs/fhir-design.md`, "Architecture", and the comment block above `interface Write` in `server.ts`.
+- Only the types in `RULES` can be written. Each write addresses one resource by id; conditional or bulk URLs aren't accepted. Each type's rule decides ownership.
+
+**Fail closed**
+- An error in identity resolution refuses the request (503).
+- An error in scope or rule evaluation refuses the write (500, nothing saved).
+- Unknown types and interactions are refused.
+- Malformed JSON gets 400, and a body over 2 MB gets 413.
+
+## 5. Stamping and Provenance
+
+- The proxy overwrites authorship fields with the principal:
+  - Task modified-by
+  - `Communication.sender` and `sent`
+  - a saved filter's author
+  - a form's owner and publisher
+  - a response's author and `authored`
+- Every create or update gets a `Provenance` in the same transaction:
+  - The author agent (the user, or "Anonymous") carries an `auth-method` extension: `picked`, `github`, `token` or `anonymous`. The audit trail is honest that a picked identity is a claim.
+  - A token write adds the token's `Device` as performer, `onBehalfOf` the user.
+  - Tasks, comments and responses written with a token also carry `agent-via` → the Device. The proxy strips that stamp from any other write.
+- Clients can never write these through `/fhir`:
+  - `Provenance`
+  - `Device`
+  - `Basic` records with code `agent-token`
+
+## 6. Reads
+
+- Reads are open, as they always were, including `$validate`.
+- The token records are readable. They hold only a keyed hash, which is useless without the server's pepper.
+
+## Tests
+
+`scripts/test-proxy.ts` checks every layer against a running server. Its "Agent tokens and security layering" block checks:
+- minting rules
+- forged Provenance, Device and agent-token writes (alone and inside a transaction)
+- tampered, unknown, expired and revoked tokens
+- a token in the query string
+- an unknown acting-as account
+- oversize and malformed bodies
+- each scope allowed and refused, including a transaction with one out-of-scope entry
+- the Provenance shape and auth method
