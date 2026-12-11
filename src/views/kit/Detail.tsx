@@ -59,8 +59,9 @@ export function DetailLayout<T>({ kind, item, crumbs, main, side, onClose, onDel
   );
 }
 
-export function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div className="field"><div className="field-label">{label}</div><div className="field-value">{children}</div></div>;
+/** A Details row. `note` sits under the value (e.g. who last changed it); `changed` highlights it (changed since you last looked). */
+export function Field({ label, children, note, changed }: { label: string; children: React.ReactNode; note?: React.ReactNode; changed?: boolean }) {
+  return <div className={`field ${changed ? "changed" : ""}`}><div className="field-label">{label}</div><div className="field-value">{children}{note}</div></div>;
 }
 
 /** "extension: sprint" links to the extension's StructureDefinition, which this server publishes. */

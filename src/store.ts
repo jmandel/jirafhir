@@ -523,10 +523,26 @@ export async function loadVersions(target: string): Promise<any[]> {
   return (b.entry || []).filter((e: any) => e.resource).map((e: any) => e.resource).reverse();
 }
 
-/** Version id -> the Provenance the proxy wrote for it (older versions have none), with the agent (Device) when a token made it. */
-export async function loadProvenance(target: string): Promise<Map<string, { id: string; via?: { device: string; label: string } }>> {
+/** What the Provenance of one version says: its id, the agent (Device) when a token made it, the version it restored. */
+export interface ProvInfo { id: string; via?: { device: string; label: string }; restoredFrom?: string; patch?: string }
+/** Version id -> the Provenance the proxy wrote for it (older versions have none). */
+export async function loadProvenance(target: string): Promise<Map<string, ProvInfo>> {
   const ps = await searchAll(`Provenance?target=${target}&_count=500`, true);
-  return new Map(ps.map((p) => [p.target?.[0]?.reference?.split("/_history/")[1], { id: p.id, via: provenanceAgent(p) }]));
+  return new Map(ps.map((p) => [p.target?.[0]?.reference?.split("/_history/")[1], {
+    id: p.id, via: provenanceAgent(p),
+    restoredFrom: p.extension?.find((e: any) => e.url === EXT.restoredFrom)?.valueUri?.split("/_history/")[1],
+    patch: p.extension?.find((e: any) => e.url === EXT.patch)?.extension?.find((x: any) => x.url === "format")?.valueCode,
+  }]));
+}
+
+/**
+ * Write an earlier version again as a new version (PUT with X-JiraFHIR-Restore-From; the proxy
+ * reads that version, runs the usual rules and records the restore in Provenance).
+ */
+export async function restoreVersion(target: string, versionId: string, current?: string): Promise<any> {
+  const r = await fhir("PUT", target, undefined, { "x-jirafhir-restore-from": versionId, ...(current ? { "if-match": `W/"${current}"` } : {}) });
+  if (r?.resourceType === "Task") putLocal(taskToIssue(r));
+  return r;
 }
 
 export const setLive = (live: boolean) => set({ live });

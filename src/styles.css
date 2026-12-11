@@ -1108,3 +1108,16 @@ thead .fr-sticky { background: var(--bg-sunken); }
   .cat-matrix-wrap > .table-scroll { display: none; }
   .cat-matrix-cards { display: block; }
 }
+
+/* Field intents and history (realtime round E2): per-field blame, changed since you last looked, compare, restore. */
+.field-blame { font-size: 11px; line-height: 15px; color: var(--text-subtlest); display: inline-flex; align-items: baseline; gap: 2px; flex-wrap: wrap; }
+.field.changed { background: #fff7d6; box-shadow: inset 3px 0 0 #946f00; }
+.new-tag { display: inline-block; font-size: 10px; line-height: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; border: 1px solid #946f00; color: #5c4400; background: #fff7d6; border-radius: 3px; padding: 0 4px; margin-right: 6px; }
+.hist-entry.is-new { background: #fffbeb; border-radius: var(--radius); }
+.compare-open { margin: 4px 0 12px; }
+.compare { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin: 4px 0 12px; }
+.compare-body { margin-top: 6px; }
+.restore-confirm { margin-top: 4px; flex-wrap: wrap; }
+.title-changed { font-size: 12px; margin: -4px 0 8px; }
+.status-blame { margin: -4px 0 10px; min-height: 15px; }
+.status-blame.changed { background: #fff7d6; box-shadow: inset 3px 0 0 #946f00; padding: 2px 6px; border-radius: 3px; }
