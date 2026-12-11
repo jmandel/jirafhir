@@ -8,8 +8,12 @@ import {
   COLUMNS, CS_COLUMN, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_SPRINT_STATE, EXT, ISSUE_TYPES, NS,
   PROFILE_ISSUE, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_SOURCE,
 } from "../src/model";
+import { EXT_FORM } from "../src/forms/model";
+import { ISSUE_FIELDS } from "../src/forms/extract";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
+/** The issue fields a form's answers can fill (form-creates-issue, field.target). */
+const CS_ISSUE_FIELD = `${NS}/CodeSystem/issue-field`;
 const DATE = "2026-12-11";
 const PUBLISHER = "JiraFHIR";
 
@@ -59,7 +63,12 @@ const codeSystems = [
     { code: "filter", display: "Saved filter", definition: "A saved JQL search: code.text is its name, author its owner, and the jql extension its query." },
   ]),
   codeSystem(CS_ISSUE_TYPE, "Issue type", "Jira issue types, carried in Task.code.",
-    ISSUE_TYPES.map((t) => ({ code: t.id, display: t.name }))),
+    ISSUE_TYPES.map((t) => ({
+      code: t.id, display: t.name,
+      ...(t.id === "fill-form" ? { definition: "A request for someone to fill in a form (SDC's Task-based form request): Task.input (type questionnaire) holds the form's canonical url|version, Task.owner the person asked. A submitted QuestionnaireResponse whose form-request extension points at the Task moves it to Done and is added as Task.output." } : {}),
+    }))),
+  codeSystem(CS_ISSUE_FIELD, "Issue field", "Issue fields a form's answers can fill (the target part of the form-creates-issue extension).",
+    ISSUE_FIELDS.map((f) => ({ code: f.id, display: f.name }))),
   codeSystem(CS_COLUMN, "Workflow column", "The board column an issue is in, carried in Task.businessStatus. The task-status property is the Task.status it is mirrored into.",
     COLUMNS.map((c) => ({ code: c.id, display: c.name, property: [{ code: "task-status", valueCode: c.taskStatus }, { code: "category", valueCode: c.category }] })),
     { property: [
@@ -88,7 +97,7 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Group" | "Practitioner";
+type Ctx = "Task" | "Basic" | "Group" | "Practitioner" | "Questionnaire" | "QuestionnaireResponse";
 interface ExtDef { url: string; title: string; description: string; context: Ctx; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
@@ -107,8 +116,34 @@ const defs: ExtDef[] = [
   { url: EXT.sprintPeriod, title: "Sprint period", description: "Start and end dates of the sprint.", context: "Basic", max: "1", type: "Period" },
   { url: EXT.jql, title: "JQL", description: "The JQL text of a saved filter.", context: "Basic", max: "1", type: "string" },
   { url: EXT.githubLogin, title: "GitHub login", description: "The person's GitHub login, used for @mentions and the avatar.", context: "Practitioner", max: "1", type: "string" },
+  // Forms (Questionnaire) and their responses.
+  { url: EXT_FORM.owner, title: "Form owner", description: "The person who owns the form: only they may edit it, add a version or delete it. Stamped by the JiraFHIR proxy when the form is created; Questionnaire.publisher holds their name.", context: "Questionnaire", max: "1", type: "Reference", targets: ["Practitioner"] },
+  { url: EXT_FORM.public, title: "Public form", description: "true: anyone with the link may submit a response without an account. The proxy records such responses with author \"Anonymous\" and a Provenance.", context: "Questionnaire", max: "1", type: "boolean" },
+  { url: EXT_FORM.responseIssue, title: "Issue created from this response", description: "The issue (Task) that submitting this response created, for a form with the form-creates-issue mapping. Written only by the JiraFHIR proxy, in the same transaction that creates the Task.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
+  { url: EXT_FORM.request, title: "Form request answered", description: "The form request (a Task with code fill-form) this response answers. R4 QuestionnaireResponse.basedOn allows only CarePlan and ServiceRequest, so the link to the Task is this extension. Submitting the response moves the Task to Done.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
+
+/** A complex extension: named parts, each a simple value or complex itself (slices on Extension.extension by url). */
+interface Part { name: string; short: string; min: number; max: "1" | "*"; type?: string; binding?: string; parts?: Part[] }
+function partsElements(id: string, path: string, parts: Part[]): any[] {
+  const out: any[] = [{ id: `${id}.extension`, path: `${path}.extension`, slicing: { discriminator: [{ type: "value", path: "url" }], rules: "closed" } }];
+  for (const p of parts) {
+    const sid = `${id}.extension:${p.name}`, sp = `${path}.extension`;
+    out.push({ id: sid, path: sp, sliceName: p.name, short: p.short, definition: p.short, min: p.min, max: p.max });
+    if (p.parts) {
+      out.push(...partsElements(sid, sp, p.parts));
+      out.push({ id: `${sid}.url`, path: `${sp}.url`, fixedUri: p.name }, { id: `${sid}.value[x]`, path: `${sp}.value[x]`, max: "0" });
+    } else {
+      out.push(
+        { id: `${sid}.extension`, path: `${sp}.extension`, max: "0" },
+        { id: `${sid}.url`, path: `${sp}.url`, fixedUri: p.name },
+        { id: `${sid}.value[x]`, path: `${sp}.value[x]`, min: 1, type: [{ code: p.type }], ...(p.binding ? { binding: { strength: "required", valueSet: vsOf(p.binding) } } : {}) },
+      );
+    }
+  }
+  return out;
+}
 
 function extensionSD(d: ExtDef) {
   const valueType: any = { code: d.type, ...(d.targets ? { targetProfile: d.targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) } : {}) };
@@ -154,6 +189,29 @@ const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another iss
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
 
+// form-creates-issue: how a submitted response becomes an issue (src/forms/extract.ts reads it).
+const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The JiraFHIR proxy applies it in the same transaction as the response (issue counter bump on the space's Group, Task create, response-issue link back).",
+  [{ type: "element", expression: "Questionnaire" }], [
+    { id: "Extension", path: "Extension", short: "Form creates an issue", definition: "How a submitted response becomes an issue.", min: 0, max: "1" },
+    ...partsElements("Extension", "Extension", [
+      { name: "space", short: "Space key the issue is created in (Task.groupIdentifier); default: the form's own space", min: 0, max: "1", type: "Identifier" },
+      { name: "field", short: "One issue field and where its value comes from", min: 0, max: "*", parts: [
+        { name: "target", short: "The issue field", min: 1, max: "1", type: "code", binding: CS_ISSUE_FIELD },
+        { name: "linkId", short: "The question whose answer fills it", min: 0, max: "1", type: "string" },
+        { name: "template", short: "Text with {linkId} placeholders", min: 0, max: "1", type: "string" },
+        { name: "value", short: "A fixed value, or the fallback when no mapped answer matches", min: 0, max: "1", type: "string" },
+        { name: "map", short: "Answer (code or text) to issue value, e.g. build-fails -> asap", min: 0, max: "*", parts: [
+          { name: "from", short: "Answer code or text", min: 1, max: "1", type: "string" },
+          { name: "to", short: "Issue value", min: 1, max: "1", type: "string" },
+        ] },
+      ] },
+      { name: "label", short: "A label every created issue gets", min: 0, max: "*", type: "string" },
+      { name: "appendAnswers", short: "Append all answers to the description as a Markdown table", min: 0, max: "1", type: "boolean" },
+    ]),
+    { id: "Extension.url", path: "Extension.url", fixedUri: EXT_FORM.createsIssue },
+    { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+  ]);
+
 // ---- the issue profile on Task ----
 const taskExts: [string, string, string][] = [
   ["sprint", EXT.sprint, "1"], ["storyPoints", EXT.points, "1"], ["rank", EXT.rank, "1"], ["label", EXT.label, "*"],
@@ -191,7 +249,7 @@ const issueProfile = {
 const resources = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
-  ...defs.map(extensionSD), linkSD, issueProfile,
+  ...defs.map(extensionSD), linkSD, createsIssueSD, issueProfile,
 ];
 // Every canonical must resolve on this server, so the id is the last part of the URL.
 for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);
