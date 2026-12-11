@@ -8,6 +8,7 @@ import { mappingExtension } from "../src/forms/extract";
 import { requestInput, requestedForm } from "../src/forms/requests";
 import { CAT_EXT_GROUP } from "../src/connectathon/model";
 import { Q_URL, participationUrl } from "../src/connectathon/questionnaires";
+import { extensionParts, fhirPathPatch, fpOp } from "../src/patch";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -138,7 +139,6 @@ expect("POST to an existing id", (await req(B, "POST", `Task/${t1.id}`, cur)).st
 expect("batch Bundle", (await req(B, "POST", "", { resourceType: "Bundle", type: "batch", entry: [] })).status, 400);
 expect("GET entry inside a transaction", (await req(B, "POST", "", tx([{ request: { method: "GET", url: "Task" } }]))).status, 403);
 expect("unparsable JSON", (await req(B, "PUT", `Task/${t1.id}`, "{not json")).status, 400);
-expect("PATCH", (await req(B, "PATCH", `Task/${t1.id}`, [{ op: "replace", path: "/description", value: "x" }], { "content-type": "application/json-patch+json" })).status, 405);
 expect("operation: $meta-delete", (await req(B, "POST", `Task/${t1.id}/$meta-delete`, { resourceType: "Parameters" })).status, 403);
 expect("operation: $expunge", (await req(B, "POST", `Task/$expunge`)).status, 403);
 expect("id in URL and body differ", (await req(B, "PUT", `Task/${t1.id}`, { ...cur, id: "sig-1" })).status, 400);
@@ -627,6 +627,178 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     r = await req(A, "POST", "", tx([...cs.map((e: any) => ({ request: { method: "DELETE", url: `Communication/${e.resource.id}` } })), { request: { method: "DELETE", url: `Task/${t.id}` } }]));
     expect(`delete Task/${t.id} with its comments`, r.status, 200, r.json);
   }
+}
+
+// ======================================================================================
+// ---- PATCH (JSON Patch with test, FHIRPath Patch) and restore (docs/realtime-design.md section 4) ----
+// The proxy applies the patch to the version it read and runs every rule on the computed result.
+{
+  console.log("# PATCH and restore");
+  const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  const JP = { "content-type": "application/json-patch+json" };
+  const jp = (as: string | null, path: string, ops: any[], h: Record<string, string> = {}) => req(as, "PATCH", path, ops, { ...JP, ...h });
+  const fp = (as: string | null, path: string, ops: any[], h: Record<string, string> = {}) => req(as, "PATCH", path, fhirPathPatch(ops), h);
+  const get = async (path: string) => (await req(null, "GET", path, undefined, { "cache-control": "no-cache" })).json;
+  const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
+  // HAPI caches identical searches for a minute; these must see the latest Provenance.
+  const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
+  const g = await get("Group/proj-sig");
+  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
+  r = await req(A, "POST", "", tx([
+    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/proj-sig", ifMatch: `W/"${g.meta.versionId}"` } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "patch test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIG-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" }, extension: [{ url: EXT.rank, valueDecimal: 1 }] }, request: { method: "POST", url: "Task" } },
+  ]), { prefer: "return=representation" });
+  expect("fixture: an issue", r.status, 200, r.json);
+  const tp = r.json.entry[1].resource;
+  r = await req(A, "POST", "Task", { resourceType: "Task", status: "draft", intent: "order", priority: "routine", description: "patch test issue 2", groupIdentifier: { system: SYS_SPACE_KEY, value: "SIG" } });
+  expect("fixture: a second Task", r.status, 201, r.json);
+  const tq = r.json;
+
+  console.log("## JSON Patch");
+  r = await jp(B, `Task/${tp.id}`, [{ op: "test", path: "/priority", value: "routine" }, { op: "replace", path: "/priority", value: "stat" }, { op: "add", path: "/extension/-", value: { url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${A}` } } }]);
+  expect("JSON Patch with a passing test", r.status, 200, r.json);
+  assert("answers with the new version and its ETag", r.json?.priority === "stat" && r.json?.meta?.versionId === "2" && r.etag === 'W/"2"', `${r.etag}`);
+  assert("modified-by is stamped with the actor, whatever the patch said", r.json?.extension?.filter((e: any) => e.url === EXT.modifiedBy).map((e: any) => e.valueReference.reference).join() === `Practitioner/${B}`);
+  let prov = await provFor(`Task/${tp.id}`);
+  const pe = prov[0]?.extension?.find((e: any) => e.url === EXT.patch);
+  assert("its Provenance records the patch (format and document)", prov[0]?.target?.[0]?.reference === `Task/${tp.id}/_history/2` && pe?.extension?.[0]?.valueCode === "json-patch" && JSON.parse(pe.extension[1].valueString)[0].op === "test");
+  r = await jp(A, `Task/${tp.id}`, [{ op: "test", path: "/priority", value: "routine" }, { op: "replace", path: "/priority", value: "asap" }]);
+  expect("a failing test is a conflict", r.status, 409, r.json);
+  assert("…naming the path", r.json?.issue?.[0]?.expression?.[0] === "/priority" && /priority/.test(r.json?.issue?.[0]?.diagnostics), JSON.stringify(r.json?.issue?.[0]));
+  assert("…and nothing was written", (await get(`Task/${tp.id}`)).meta.versionId === "2");
+  expect("If-Match on the current version", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/description", value: "patched" }], { "if-match": 'W/"2"' })).status, 200);
+  expect("a stale If-Match is a conflict", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/description", value: "stale" }], { "if-match": 'W/"2"' })).status, 409);
+  expect("a path that doesn't exist", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/restriction/period/end", value: "2027-01-01" }])).status, 422);
+  expect("an unknown op", (await jp(A, `Task/${tp.id}`, [{ op: "frobnicate", path: "/priority" }])).status, 400);
+  expect("a patch that changes the id", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/id", value: "sig-1" }])).status, 422);
+  expect("a patch that changes the resourceType", (await jp(A, `Task/${tp.id}`, [{ op: "replace", path: "/resourceType", value: "Basic" }])).status, 422);
+  expect("a whole resource as the PATCH body", (await req(A, "PATCH", `Task/${tp.id}`, tp)).status, 415);
+  expect("without an account", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 401);
+  expect("PATCH a resource that doesn't exist", (await jp(A, "Task/no-such-task-xyz", [{ op: "replace", path: "/priority", value: "routine" }])).status, 404);
+  expect("conditional PATCH", (await jp(A, `Task?identifier=${SYS_ISSUE_KEY}|SIG-${k}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
+  expect("PATCH without an id (bulk)", (await jp(A, "Task", [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
+  expect("PATCH an operation", (await jp(A, `Task/${tp.id}/$meta-add`, [])).status, 403);
+
+  console.log("## FHIRPath Patch");
+  r = await fp(A, `Task/${tp.id}`, [
+    fpOp("add", "Task", { name: "extension", parts: extensionParts(LBL("fp-one")) }),
+    fpOp("add", "Task", { name: "extension", parts: extensionParts(LBL("fp-two")) }),
+    fpOp("replace", `Task.extension.where(url = '${EXT.rank}').value`, { value: ["Decimal", 5.5] }),
+  ]);
+  expect("FHIRPath Patch: add labels, replace a where()-filtered value", r.status, 200, r.json);
+  assert("…applied", r.json?.extension?.filter((e: any) => e.url === EXT.label).length === 2 && r.json.extension.find((e: any) => e.url === EXT.rank)?.valueDecimal === 5.5);
+  r = await fp(A, `Task/${tp.id}`, [fpOp("delete", `Task.extension.where(url = '${EXT.label}' and valueCoding.code = 'fp-one')`)]);
+  expect("FHIRPath Patch: delete one label by value", r.status, 200, r.json);
+  assert("…only that label is gone", r.json?.extension?.filter((e: any) => e.url === EXT.label).map((e: any) => e.valueCoding.code).join() === "fp-two");
+  prov = await provFor(`Task/${tp.id}`);
+  assert("its Provenance records a fhirpath-patch", prov[0]?.extension?.find((e: any) => e.url === EXT.patch)?.extension?.[0]?.valueCode === "fhirpath-patch");
+  expect("unsupported FHIRPath", (await fp(A, `Task/${tp.id}`, [fpOp("delete", "Task.extension.select(url)")])).status, 422);
+  expect("a malformed Parameters", (await req(A, "PATCH", `Task/${tp.id}`, { resourceType: "Parameters", parameter: [{ name: "nope" }] })).status, 400);
+
+  console.log("## Races: concurrent patches to different fields all apply");
+  const codes = ["r1", "r2", "r3", "r4", "r5", "r6"];
+  const results = await Promise.all(codes.map((c) => fp(c.endsWith("1") ? A : B, `Task/${tp.id}`, [fpOp("add", "Task", { name: "extension", parts: extensionParts(LBL(c)) })])));
+  assert("6 concurrent label adds all succeed (re-read and re-applied on a race)", results.every((x) => x.status === 200), results.map((x) => x.status).join());
+  const after = await get(`Task/${tp.id}`);
+  assert("…and every label is there", codes.every((c) => after.extension.some((e: any) => e.url === EXT.label && e.valueCoding.code === c)));
+  const [pa, pb] = await Promise.all([
+    jp(A, `Task/${tp.id}`, [{ op: "test", path: "/priority", value: "stat" }, { op: "replace", path: "/priority", value: "routine" }]),
+    jp(B, `Task/${tp.id}`, [{ op: "test", path: "/description", value: "patched" }, { op: "replace", path: "/description", value: "both applied" }]),
+  ]);
+  assert("two people patching different fields at once both apply", pa.status === 200 && pb.status === 200, `${pa.status} ${pb.status}`);
+  const both = await get(`Task/${tp.id}`);
+  assert("…with both changes in the result", both.priority === "routine" && both.description === "both applied");
+
+  console.log("## Transactions with PATCH entries");
+  const bin = (ops: any[]) => ({ resourceType: "Binary", contentType: "application/json-patch+json", data: Buffer.from(JSON.stringify(ops)).toString("base64") });
+  r = await req(A, "POST", "", tx([
+    { fullUrl: `Task/${tp.id}`, resource: bin([{ op: "test", path: "/priority", value: "routine" }, { op: "replace", path: "/priority", value: "asap" }]), request: { method: "PATCH", url: `Task/${tp.id}` } },
+    { resource: fhirPathPatch([fpOp("replace", "Task.priority", { value: ["Code", "stat"] })]), request: { method: "PATCH", url: `Task/${tq.id}` } },
+  ]));
+  expect("a transaction of JSON Patch (Binary) and FHIRPath Patch entries", r.status, 200, r.json);
+  assert("…both applied", (await get(`Task/${tp.id}`)).priority === "asap" && (await get(`Task/${tq.id}`)).priority === "stat");
+  const v0 = (await get(`Task/${tp.id}`)).meta.versionId;
+  r = await req(A, "POST", "", tx([
+    { resource: fhirPathPatch([fpOp("replace", "Task.description", { value: ["String", "should not stick"] })]), request: { method: "PATCH", url: `Task/${tq.id}` } },
+    { resource: bin([{ op: "test", path: "/priority", value: "stat" }]), request: { method: "PATCH", url: `Task/${tp.id}` } },
+  ]));
+  expect("a transaction where one entry's test fails", r.status, 409, r.json);
+  assert("…writes nothing", (await get(`Task/${tp.id}`)).meta.versionId === v0 && (await get(`Task/${tq.id}`)).description === "patch test issue 2");
+  expect("conditional PATCH inside a transaction", (await req(A, "POST", "", tx([{ resource: bin([]), request: { method: "PATCH", url: `Task?identifier=${SYS_ISSUE_KEY}|SIG-${k}` } }]))).status, 403);
+
+  console.log("## Rules run on the computed result");
+  r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${tp.id}` }], payload: [{ contentString: "A's comment" }] });
+  expect("fixture: A's comment", r.status, 201, r.json);
+  const cA = r.json;
+  expect("the author patches their comment", (await jp(A, `Communication/${cA.id}`, [{ op: "replace", path: "/payload/0/contentString", value: "A, edited by patch" }])).status, 200);
+  expect("someone else patches the comment's text", (await jp(B, `Communication/${cA.id}`, [{ op: "replace", path: "/payload/0/contentString", value: "B was here" }])).status, 403);
+  expect("someone else patches the comment's sender to themselves", (await jp(B, `Communication/${cA.id}`, [{ op: "replace", path: "/sender", value: { reference: `Practitioner/${B}` } }])).status, 403);
+  r = await jp(A, `Communication/${cA.id}`, [{ op: "replace", path: "/sender", value: { reference: `Practitioner/${B}` } }, { op: "replace", path: "/sent", value: "2001-01-01T00:00:00Z" }]);
+  assert("the author can't re-attribute or backdate it either (sender and sent are stamped)", r.status === 200 && r.json.sender.reference === `Practitioner/${A}` && r.json.sent === cA.sent, `${r.status} ${r.json?.sender?.reference} ${r.json?.sent}`);
+  const gp = await get("Group/proj-sig");
+  expect("patch a space's name", (await fp(B, "Group/proj-sig", [fpOp("replace", "Group.name", { value: ["String", "pwned"] })])).status, 403);
+  expect("patch a space's counter up by 2", (await fp(B, "Group/proj-sig", [fpOp("replace", `Group.extension.where(url = '${EXT.issueCounter}').value`, { value: ["Integer", (gp.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 2] })])).status, 403);
+  expect("patch a space's member to a non-Practitioner", (await fp(B, "Group/proj-sig", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Task/sig-1" } }] })])).status, 403);
+  r = await fp(B, "Group/proj-sig", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Practitioner/u-importer" } }] })]);
+  expect("patch a space: add a member (allowed)", r.status, 200, r.json);
+  if (r.status === 200) expect("…and remove it again", (await fp(B, "Group/proj-sig", [fpOp("delete", "Group.member.where(entity.reference = 'Practitioner/u-importer')")])).status, 200);
+  r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Patch test sprint" }, subject: { reference: "Group/proj-sig" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
+  const sp = r.json;
+  expect("anyone patches a sprint", (await fp(A, `Basic/${sp.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.sprintState}').value`, { value: ["Code", "active"] })])).status, 200);
+  expect("patch a sprint into another kind", (await jp(A, `Basic/${sp.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "project" }])).status, 403);
+  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.jql, valueString: "project = SIG" }] });
+  const fl = r.json;
+  expect("someone else patches your filter", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/code/text", value: "mine now" }])).status, 403);
+  expect("…or its author", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/author", value: { reference: `Practitioner/${B}` } }])).status, 403);
+  expect("patch a filter into an agent token", (await jp(A, `Basic/${fl.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "agent-token" }])).status, 403);
+  expect("PATCH a Provenance", (await jp(A, `Provenance/${prov[0].id}`, [{ op: "replace", path: "/recorded", value: "2001-01-01T00:00:00Z" }])).status, 403);
+  expect("PATCH a Practitioner", (await jp(A, `Practitioner/${B}`, [{ op: "replace", path: "/name/0/text", value: "pwned" }])).status, 403);
+  expect("PATCH a Subscription", (await jp(A, "Subscription/x", [{ op: "replace", path: "/status", value: "off" }])).status, 403);
+
+  console.log("## Token scope applies to patches");
+  const tok = async (scope: string, label: string) => {
+    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label }) });
+    return x.json();
+  };
+  const tI = await tok(`issue:${tp.id}`, "Patch issue agent");
+  const tS = await tok("space:proj-sig", "Patch space agent");
+  const tF = await tok(`form:${NS}/Questionnaire/none`, "Patch form agent").catch(() => null);
+  const cur0 = await get(`Task/${tp.id}`);
+  r = await jp(null, `Task/${tp.id}`, [{ op: "test", path: "/priority", value: cur0.priority }, { op: "replace", path: "/priority", value: "stat" }], bearer(tI.token));
+  expect("issue token patches its issue (no If-Match needed: the proxy guards the version)", r.status, 200, r.json);
+  assert("…stamped via agent", r.json?.extension?.some((e: any) => e.url.endsWith("/agent-via") && e.valueReference?.reference === `Device/${tI.device}`));
+  prov = await provFor(`Task/${tp.id}`);
+  assert("…and its Provenance names the agent's Device as performer", prov[0]?.agent?.[1]?.who?.reference === `Device/${tI.device}`);
+  const otherSig = (await req(null, "GET", `Task?group-identifier=SIG&_count=2&_elements=id`)).json.entry.map((e: any) => e.resource.id).find((id: string) => id !== tp.id);
+  expect("issue token patches another issue", (await jp(null, `Task/${otherSig}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tI.token))).status, 403);
+  expect("space token patches an issue in its space", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }], bearer(tS.token))).status, 200);
+  expect("space token patches an issue out of its space (judged on the result)", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/groupIdentifier/value", value: "IGP" }], bearer(tS.token))).status, 403);
+  const igp = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource.id;
+  expect("space token patches an issue in another space", (await jp(null, `Task/${igp}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tS.token))).status, 403);
+  if (tF?.token) expect("form token patches an issue", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tF.token))).status, 403);
+
+  console.log("## Restore a version");
+  const rs = (as: string | null, path: string, v: string, h: Record<string, string> = {}) => req(as, "PUT", path, undefined, { "x-jirafhir-restore-from": v, ...h });
+  r = await rs(A, `Task/${tp.id}`, "1");
+  expect("restore version 1 of the issue", r.status, 200, r.json);
+  assert("…the content is version 1's, as a new version", r.json?.description === "patch test issue" && r.json?.priority === "routine" && Number(r.json?.meta?.versionId) > 1 && !r.json.extension.some((e: any) => e.url === EXT.label));
+  assert("…stamped with the actor, not version 1's editor", r.json?.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference === `Practitioner/${A}` && !r.json.extension.some((e: any) => e.url.endsWith("/agent-via")));
+  prov = await provFor(`Task/${tp.id}`);
+  assert("…and its Provenance says what it restores", prov[0]?.extension?.find((e: any) => e.url === EXT.restoredFrom)?.valueUri === `Task/${tp.id}/_history/1` && prov[0]?.entity?.[0]?.role === "source");
+  expect("restore a version that doesn't exist", (await rs(A, `Task/${tp.id}`, "999")).status, 404);
+  expect("restore with a stale If-Match", (await rs(A, `Task/${tp.id}`, "1", { "if-match": 'W/"1"' })).status, 409);
+  expect("restore someone else's comment", (await rs(B, `Communication/${cA.id}`, "1")).status, 403);
+  expect("the author restores their comment", (await rs(A, `Communication/${cA.id}`, "1")).status, 200);
+  expect("restore an old version of a space (rules forbid)", (await rs(B, "Group/proj-sig", "1")).status, 403);
+  expect("restore header on a POST", (await req(A, "POST", "Task", { resourceType: "Task" }, { "x-jirafhir-restore-from": "1" })).status, 400);
+
+  console.log("## Clean up PATCH fixtures");
+  for (const t of [tI, tS, tF].filter((x) => x?.id)) await fetch(`${ORIGIN}/auth/agent-tokens/${t.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  expect("delete the filter", (await req(A, "DELETE", `Basic/${fl.id}`)).status, 200);
+  expect("delete the sprint", (await req(A, "DELETE", `Basic/${sp.id}`)).status, 200);
+  r = await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Communication/${cA.id}` } }, { request: { method: "DELETE", url: `Task/${tp.id}` } }, { request: { method: "DELETE", url: `Task/${tq.id}` } }]));
+  expect("delete the issue and its comment", r.status, 200, r.json);
 }
 // ======================================================================================
 

@@ -336,7 +336,19 @@ const resources: any[] = [
       { id: "Extension.url", path: "Extension.url", fixedUri: EXT_AGENT.token },
       { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
     ]);
-  resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD);
+  const restoredSD = simple(EXT.restoredFrom, "Restored from", "This version restores an earlier version of the target (\"restore this version\" in the history): the relative URL Type/id/_history/n (a uri, since the FHIR server strips versions from stored references). Written only by the JiraFHIR proxy.",
+    [{ type: "element", expression: "Provenance" }], "1", { code: "uri" });
+  const patchSD = sd(EXT.patch, "Patch applied", "The patch a PATCH request sent (JSON Patch or FHIRPath Patch). The proxy applied it to the version it read, checked the write rules on the result and wrote the result; this records what was asked for. Written only by the JiraFHIR proxy.",
+    [{ type: "element", expression: "Provenance" }], [
+      { id: "Extension", path: "Extension", short: "Patch applied", definition: "The patch a PATCH request sent.", min: 0, max: "1" },
+      ...partsElements("Extension", "Extension", [
+        { name: "format", short: "json-patch or fhirpath-patch", min: 1, max: "1", type: "code" },
+        { name: "document", short: "The patch document as JSON (a JSON Patch array or a Parameters resource)", min: 1, max: "1", type: "string" },
+      ]),
+      { id: "Extension.url", path: "Extension.url", fixedUri: EXT.patch },
+      { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+    ]);
+  resources.push(deviceType, authMethod, valueSet(deviceType), valueSet(authMethod), viaSD, authSD, tokenSD, restoredSD, patchSD);
 }
 
 // Every canonical must resolve on this server, so the id is the last part of the URL.

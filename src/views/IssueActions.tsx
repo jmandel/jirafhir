@@ -128,7 +128,7 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
       {labelsInSel.length > 0 && <Picker options={labelsInSel.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`remove label ${l}`, (i) => ({ labels: i.labels.filter((x) => x !== l) }))} className="btn btn-sm">− Label</Picker>}
       {issues.some((i) => i.assignee !== me) && me && <button className="btn btn-sm" onClick={() => run("assignee → you", () => ({ assignee: getState().me }))}><Avatar id={me} size={18} title={false} /> Assign to me</button>}
       <div className="grow" />
-      {busy ? <span className="muted small" role="status">Saving {n} in one transaction…</span> : <span className="muted small hide-sm">One transaction Bundle, If-Match per Task</span>}
+      {busy ? <span className="muted small" role="status">Saving {n} in one transaction…</span> : <span className="muted small hide-sm">One transaction Bundle, a PATCH per issue</span>}
       <button className="btn btn-sm" onClick={onClear}>Clear</button>
     </div>
   );

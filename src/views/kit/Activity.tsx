@@ -5,14 +5,18 @@ import React, { useEffect, useState } from "react";
 import type { Change, Kind } from "../../kinds";
 import type { Comment } from "../../model";
 import { Link } from "../../router";
-import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore } from "../../store";
+import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore, type ProvInfo } from "../../store";
 import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
 import { MarkdownEditor } from "../MarkdownEditor";
 import { ViaAgent } from "../../agent/AgentMenu";
 import { viaOf } from "../../agent/model";
 
-/** The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x"). */
-export function Activity<T>({ kind, target, version, space, writable }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean }) {
+/**
+ * The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x").
+ * `onRestore` offers "Restore this version" in History (the page refreshes itself from what it returns);
+ * `lastSeen` marks versions saved by others since the person last looked.
+ */
+export function Activity<T>({ kind, target, version, space, writable, onRestore, lastSeen }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean; onRestore?: (versionId: string) => Promise<unknown>; lastSeen?: string }) {
   const [tab, setTab] = useState<"all" | "comments" | "history">(kind.activity.comments ? "comments" : "history");
   const tabs = kind.activity.comments ? (["all", "comments", "history"] as const) : (["history"] as const);
   return (
@@ -25,7 +29,7 @@ export function Activity<T>({ kind, target, version, space, writable }: { kind: 
         ))}
       </div>
       {tab !== "history" && <Comments kind={kind} target={target} version={version} space={space} writable={writable} withHistory={tab === "all"} />}
-      {tab === "history" && <History kind={kind} target={target} version={version} />}
+      {tab === "history" && <History kind={kind} target={target} version={version} onRestore={writable ? onRestore : undefined} lastSeen={lastSeen} />}
     </>
   );
 }
@@ -139,45 +143,103 @@ export function useHistory<T>(kind: Kind<T>, target: string, version?: string, e
   return { versions, items };
 }
 
-type Prov = { id: string; via?: { device: string; label: string } };
 const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir-console?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
 
-export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p }: { kind: Kind; item: HistItem; prov?: Prov }) {
+/** A list of field changes: "Status: To Do → Done", label chips, a description diff. */
+export function ChangeList({ changes }: { changes: Change[] }) {
+  return <>{changes.map((c) =>
+    c.text ? <DescriptionChange key={c.field} field={c.field} before={c.text[0]} after={c.text[1]} />
+    : c.added ? (
+      <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span>{" "}
+        {c.added.map((x) => <span key={"+" + x} className="hist-add">+ {x}</span>)}
+        {c.removed!.map((x) => <span key={"-" + x} className="hist-remove">− {x}</span>)}
+      </div>
+    )
+    : c.from != null ? <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>
+    : <div key={c.field} className="hist-change"><span className="muted">{c.field} changed</span></div>)}</>;
+}
+
+export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p, isNew, actions }: { kind: Kind; item: HistItem; prov?: ProvInfo; isNew?: boolean; actions?: React.ReactNode }) {
   // Versions written by the import scripts carry no editor. An agent token's writes say so ("via agent").
   const name = who ? <><UserName id={who} /><ViaAgent via={via ?? p?.via} /></> : "System (import)";
   const prov = p?.id;
+  const meta = <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span>;
+  const tag = isNew ? <span className="new-tag" title="Saved by someone else since you last looked">new</span> : null;
   return (
-    <div className="hist-entry">
+    <div className={`hist-entry ${isNew ? "is-new" : ""}`}>
       <Avatar id={who} size={28} />
       <div className="grow">
         {!changes ? (
-          <div><b>{name}</b> created the {kind.name.toLowerCase()} <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span></div>
+          <div>{tag}<b>{name}</b> created the {kind.name.toLowerCase()} {meta}</div>
         ) : <>
-          <div><b>{name}</b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span></div>
-          {changes.map((c) =>
-            c.text ? <DescriptionChange key={c.field} field={c.field} before={c.text[0]} after={c.text[1]} />
-            : c.added ? (
-              <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span>{" "}
-                {c.added.map((x) => <span key={"+" + x} className="hist-add">+ {x}</span>)}
-                {c.removed!.map((x) => <span key={"-" + x} className="hist-remove">− {x}</span>)}
-              </div>
-            )
-            : c.from != null && <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>)}
+          <div>{tag}<b>{name}</b> {p?.restoredFrom ? <>restored version {p.restoredFrom}{changes.length ? <> (changing {changes.map((c) => c.field).join(", ")})</> : null}</> : changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} {meta}</div>
+          <ChangeList changes={changes} />
         </>}
+        {actions}
       </div>
     </div>
   );
 }
 
-export function History<T>({ kind, target, version }: { kind: Kind<T>; target: string; version?: string }) {
+/**
+ * Every version, newest first, with: "Compare" (a field-level diff between any two versions),
+ * "Restore this version" (when `onRestore` is given: writes it again as a new version, refused
+ * if the write rules forbid it), and a "new" tag on versions others saved after `lastSeen`.
+ */
+export function History<T>({ kind, target, version, onRestore, lastSeen }: { kind: Kind<T>; target: string; version?: string; onRestore?: (versionId: string) => Promise<unknown>; lastSeen?: string }) {
   const h = useHistory(kind, target, version);
-  const [prov, setProv] = useState(new Map<string, Prov>());
+  const me = useStore((s) => s.me);
+  const [prov, setProv] = useState(new Map<string, ProvInfo>());
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => { loadProvenance(target).then(setProv).catch(() => {}); }, [target, version]);
   if (!h) return <Spinner />;
+  const newest = h.versions.at(-1)?.meta?.versionId;
+  const restore = async (v: string) => {
+    setBusy(true);
+    await onRestore!(v);
+    setBusy(false);
+    setConfirm(null);
+  };
   return (
     <div className="history">
       <p className="muted small">Read from <code>GET {target}/_history</code>: {h.versions.length} version{h.versions.length === 1 ? "" : "s"}, diffed client-side.</p>
-      {h.items.map((it) => <HistEntry key={it.versionId} kind={kind} item={it} prov={prov.get(it.versionId)} />)}
+      {kind.activity.diff && h.versions.length > 1 && <Compare kind={kind} versions={h.versions} />}
+      {h.items.map((it) => {
+        const isNew = lastSeen != null && Number(it.versionId) > Number(lastSeen) && (it.who !== me || Boolean(it.via ?? prov.get(it.versionId)?.via));
+        const actions = onRestore && it.versionId !== newest ? (
+          confirm === it.versionId
+            ? <div className="row gap-sm restore-confirm"><span className="small">Write version {it.versionId} again as a new version?</span>
+                <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => restore(it.versionId)}>{busy ? "Restoring…" : "Restore"}</button>
+                <button className="btn btn-sm" onClick={() => setConfirm(null)}>Cancel</button></div>
+            : <button className="link-btn small" onClick={() => setConfirm(it.versionId)} title={`Make version ${it.versionId} current again (a new version; recorded as a restore in its Provenance)`}>Restore this version</button>
+        ) : null;
+        return <HistEntry key={it.versionId} kind={kind} item={it} prov={prov.get(it.versionId)} isNew={isNew} actions={actions} />;
+      })}
+    </div>
+  );
+}
+
+/** Field-level diff between any two versions (the kind's own diff, with a text diff for long text). */
+function Compare<T>({ kind, versions }: { kind: Kind<T>; versions: any[] }) {
+  const ids = versions.map((v) => v.meta?.versionId as string);
+  const [open, setOpen] = useState(false);
+  const [a, setA] = useState(ids[0]);
+  const [b, setB] = useState(ids[ids.length - 1]);
+  if (!open) return <button className="btn btn-sm compare-open" onClick={() => setOpen(true)}>Compare versions…</button>;
+  const pa = versions.find((v) => v.meta?.versionId === a), pb = versions.find((v) => v.meta?.versionId === b);
+  const changes = pa && pb ? kind.activity.diff!(kind.parse(pa), kind.parse(pb)) : [];
+  const pick = (v: string, set: (x: string) => void, label: string) => (
+    <select className="select select-sm" value={v} onChange={(e) => set(e.target.value)} aria-label={label}>
+      {[...ids].reverse().map((id) => { const x = versions.find((y) => y.meta?.versionId === id); return <option key={id} value={id}>v{id} · {timeAgo(x?.meta?.lastUpdated)}</option>; })}
+    </select>
+  );
+  return (
+    <div className="compare">
+      <div className="row gap-sm wrap"><b className="small">Compare</b> {pick(a, setA, "From version")} <span className="muted">→</span> {pick(b, setB, "To version")}
+        <button className="link-btn small" onClick={() => { setA(b); setB(a); }}>Swap</button>
+        <button className="link-btn small" onClick={() => setOpen(false)}>Close</button></div>
+      <div className="compare-body">{a === b ? <span className="muted small">Pick two different versions.</span> : changes.length ? <ChangeList changes={changes} /> : <span className="muted small">No visible differences.</span>}</div>
     </div>
   );
 }
