@@ -10,7 +10,8 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
 - Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history, plus a **FHIR view** showing where every field lives
-- **JQL**, with typeahead, compiled to FHIR search. OR and parentheses become `_filter`, and the compiled URL is shown under the query
+- **JQL**, with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
+- Issue navigator with sortable columns (`_sort`), a column chooser, and CSV or FHIR Bundle export
 - Live updates (polling `Task/_history?_since`, which also catches deletes), optimistic concurrency (`If-Match`), and transactions for bulk moves
 - Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
 
@@ -24,9 +25,11 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
   - `fetch-sources.sh`: re-fetches the raw inputs into `data/raw`.
-  - `import.ts`: creates the custom SearchParameters and loads data.
+  - `import.ts`: creates the custom SearchParameters (`search-params.ts`) and loads data.
   - `conformance.ts`: publishes the CodeSystems, ValueSets, extension StructureDefinitions and the `issue` Task profile. Safe to re-run.
   - `test-proxy.ts`: checks the proxy's write rules against a running server. It writes test data, so use a disposable copy.
+  - `migrate-links.ts`: one-off for an existing server: adds the newer SearchParameters, drops mirrored link copies and runs `$reindex`.
+  - `migrate-resolution.ts`: one-off for an existing server: sets "Won't do" and "Duplicate" resolutions from GitHub's close reasons.
   - `enrich.ts`: replies, workflow moves, links, sub-tasks and saved filters, written through the API as each actor.
   - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.

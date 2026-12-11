@@ -83,11 +83,11 @@ for (const th of fu.threads) {
   console.log("thread", th.key, th.status ?? "-");
 }
 
-const INVERSE: Record<string, string> = { blocks: "is blocked by", "is blocked by": "blocks", "relates to": "relates to", duplicates: "relates to" };
+// A link is stored once, on the issue it was made from; the other side finds it with
+// the link-target SearchParameter and shows the inverse ("is blocked by").
 for (const l of fu.links) {
-  const [a, b] = [await byKey(l.from), await byKey(l.to)];
+  const b = await byKey(l.to);
   await save(l.from, "u-joshbot", (x) => ({ links: [...x.links, { type: l.type, target: b.id }] }));
-  await save(l.to, "u-joshbot", (x) => ({ links: [...x.links, { type: INVERSE[l.type] as any, target: a.id }] }));
   await comment(l.from, "u-joshbot", `Linked: this issue **${l.type}** ${l.to}. ${l.why}`);
   console.log("link", l.from, l.type, l.to);
 }
@@ -111,7 +111,6 @@ const xmlEx = await newIssue("proj-sig", "SIG", "u-joshbot", {
   description: "Promised in the SIG-2 thread. The worked examples only cover JWS, so the XML rules in 6.1.2.2.3 and 6.1.2.2.7 have no example.\n\nThe example should use the `xml` canonicalization (not `json-xml`), per lloydbot's follow-up.",
 });
 const sig12 = await byKey("SIG-12");
-await save(xmlEx.key, "u-joshbot", (x) => ({ links: [...x.links, { type: "is blocked by", target: sig12.id }] }));
 await save("SIG-12", "u-joshbot", (x) => ({ links: [...x.links, { type: "blocks", target: xmlEx.id }] }));
 console.log("filed", xmlEx.key);
 

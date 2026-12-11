@@ -16,7 +16,7 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
 - **Browser:** all reads and writes are FHIR REST calls. The in-app FHIR traffic inspector (key `i`) shows each one.
 
-Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sprints, 10 saved filters, 6 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
+Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
 
 ## Resource mappings
 
@@ -49,28 +49,33 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Created / updated / resolved / due | `authoredOn` / `lastModified` / `executionPeriod.end` / `restriction.period.end` |
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
 
+A link is stored once, as an `issue-link` extension on the issue it was made from. The other issue finds it with `Task?link-target=Task/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
+
 **Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
 - CodeSystems and ValueSets: `kind` (project, sprint, filter), `issue-type`, `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
 - A StructureDefinition for each extension, with its context (Task, Basic or Practitioner), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference(Task)).
 - An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
 - The FHIR view of an issue has **Validate** buttons that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 
-**Custom SearchParameters** (created over REST before loading data):
+**Custom SearchParameters** (`scripts/search-params.ts`, created over REST before loading data):
 - `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`) and `Task.resolution` (`statusReason`)
+- `Task.link-target` (inward links), `Task.due` (`restriction.period.end`), `Task.rank`
+- `Task.priority-order` and `Task.status-order`: numbers computed with FHIRPath `iif()`, because token sorts are alphabetical (`asap` < `routine` < `stat` < `urgent`)
 - `Basic.sprint-state`, `Basic.project-key`
 
 ## FHIR features doing the work
 
 - **Search:**
   - token, reference and string searches, with `:contains`, `:not` and `:missing`
-  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints")
+  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIG-1` (JQL `parent = SIG-1`, resolved by the server)
   - reverse chaining: `_has:Communication:part-of:sender=…` (JQL `commenter = x`) and `_has:Communication:part-of:recipient=…` (JQL `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
   - `Task/_history?_since=…` polled every 7 s for the live board: it returns new versions and deletions alike (a DELETE leaves a version with no resource)
 - **JQL:**
   - A query using only AND compiles to ordinary search parameters (OR within one field becomes a comma list).
-  - OR and parentheses compile to `_filter`, which HAPI evaluates server-side.
+  - `NOT` is pushed down onto the clauses, and the query is expanded into an OR of AND-only branches. Each branch is an ordinary search; the branches run in parallel, the browser unions their ids, and one `Task?_id=…&_sort=…` search sorts, counts and pages the result. The compiled view lists every search.
+  - Only a query with more than eight branches falls back to a single `_filter` search.
   - The compiled URL is shown under the query box.
 - **Concurrency:**
   - Every edit is a `PUT` with `If-Match: W/"version"`. On a 412 the app re-reads, re-applies its change and retries.
@@ -117,14 +122,15 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 - **HAPI merges `meta.tag` on update,** so a removed label would stick. Labels moved to an extension.
 - **`_filter` limits on HAPI:**
   - It has no `not(…)` and doesn't handle chaining, `_has`, `:missing`, `_lastUpdated` or `identifier`. Those clauses can only appear ANDed at the top level of a query.
-  - Nested OR-of-AND queries took about 4 s on ~230 Tasks, against about 0.2 s for a simple OR.
+  - It is slow: on ~270 Tasks an OR of two plain clauses took 0.6–1.6 s and an OR of ANDs 9–10 s, where each branch as a plain search takes 10–20 ms. JQL therefore runs OR as parallel plain searches (above).
 - **HAPI defaults that needed changing:**
   - Search results are cached for 60 s, which made the board stale until caching was disabled.
   - A plain instance `_history` caches its version count for about a minute, so a re-read right after an edit came back short. The History tab adds `_since`, which is not cached.
   - Referential integrity blocks deleting a Task that comments or Provenance still reference, hence the transaction delete. Deleting an issue therefore deletes its audit records, though the Task's `_history` remains.
 - **Server-assigned timestamps:** imported data can't carry real past history, so the burndown starts at import time. `Communication.sent` is client-set, which preserved GitHub timestamps but also allows backdating.
 - **No server-side aggregation:** reports are computed in the browser from search results.
-- **Rank isn't searchable or sortable without another custom parameter,** so ordering is done client-side.
+- **Rank isn't searchable or sortable without another custom parameter.** JQL `ORDER BY rank` now uses one; the backlog still orders client-side.
+- **Adding a SearchParameter to a loaded server needs `$reindex`:** HAPI indexes a resource only when it is written, and a no-op PUT doesn't count. The reindex job ran at about 1–2 resources a second.
 - **Authorization isn't FHIR's job:** the write rules and author stamping live in the proxy. The proxy reads the stored resource before each update or delete to check who owns it.
 - **Validation of free-text codes:** HAPI doesn't look codes up in a `fragment` CodeSystem, so `$validate` warns about every label.
 

@@ -710,3 +710,11 @@ label > .req:hover { background: none; }
 .desc-diff .dl-gap { color: var(--text-subtlest); }
 .comment-edited { text-decoration: none; }
 .comment-edited:hover { text-decoration: underline; }
+
+/* stream B */
+.results-head { gap: 8px; }
+.th-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+.th-sort:hover { color: var(--text); text-decoration: underline; }
+.th-sort:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 2px; }
+.sort-arrow { font-size: 9px; }
+.compiled-q i { font-style: italic; color: var(--text-subtle); }
