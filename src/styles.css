@@ -27,7 +27,7 @@
   --radius: 4px; --radius-lg: 8px;
   --topbar: 56px;
   /* Page widths: the app frame (top bar, sidebar and content, centred on wide screens), then the
-     content column per page type: prose pages, list pages; boards and tables use the whole frame. */
+     content column: space pages and lists share one width (prose inside them is narrower); search, issue, form and FHIR pages use the whole frame. */
   --frame: 1320px; --w-prose: 680px; --w-list: 920px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, "Helvetica Neue", sans-serif;
   font-size: 14px; line-height: 20px; color: var(--text);
@@ -105,25 +105,20 @@ h3 { font-size: 16px; line-height: 20px; font-weight: 600; margin: 0; }
 .sidebar-toggle:hover { background: var(--blue); border-color: var(--blue); color: var(--text-inverse); }
 @media (hover: none) { .sidebar-toggle { opacity: 1; } }
 .sidebar.measuring { width: max-content; }
-.sidebar.measuring .side-item, .sidebar.measuring .side-tracks .side-item, .sidebar.measuring * { white-space: nowrap; }
+.sidebar.measuring .side-item, .sidebar.measuring * { white-space: nowrap; }
 .sidebar-resize { position: absolute; top: 0; right: -4px; width: 8px; height: 100%; cursor: col-resize; z-index: 5; touch-action: none; }
 .sidebar-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .12s; }
 .sidebar-resize:hover::after, .sidebar-resize:focus-visible::after, body.resizing-x .sidebar-resize::after { background: var(--blue); }
 .sidebar-resize:focus-visible { outline: none; }
 body.resizing-x { cursor: col-resize; user-select: none; }
-.side-project { display: flex; gap: 10px; align-items: center; padding: 4px 8px 16px; }
-.side-project-name { font-weight: 600; line-height: 18px; }
 .side-section { font-size: 11px; font-weight: 700; color: var(--text-subtlest); text-transform: uppercase; letter-spacing: .04em; padding: 14px 8px 6px; }
 .side-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius); color: var(--text-subtle); font-weight: 500; border: 0; background: none; cursor: pointer; text-align: left; width: 100%; }
 .side-item:hover { background: var(--bg-hover); text-decoration: none; color: var(--text); }
 .side-item.active { background: var(--brand-subtle); color: var(--brand-text); box-shadow: inset 3px 0 0 var(--brand); }
-.side-item.current { color: var(--text); }
-.side-item.disabled { cursor: default; color: var(--text-subtlest); }
-.side-item.disabled:hover { background: none; color: var(--text-subtlest); }
-.side-item .soon { margin-left: auto; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.side-space.d1 { margin-left: 17px; padding: 5px 8px 5px 12px; border-left: 1px solid var(--border-strong); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; line-height: 18px; }
+.side-space.d0 { font-weight: 600; color: var(--text); }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: calc(100vh - var(--topbar)); }
 .page { padding: 24px 32px 40px; width: 100%; }
-.page.w-prose { max-width: calc(var(--w-prose) + 64px); }
 .page.w-list { max-width: calc(var(--w-list) + 64px); }
 .page-head { margin-bottom: 16px; }
 .page-head .row { gap: 8px; min-height: 36px; }
@@ -430,6 +425,8 @@ textarea.input { resize: vertical; line-height: 20px; }
 .space-row { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 8px; border-bottom: 1px solid var(--border); color: var(--text); }
 .space-row:hover { background: var(--bg-sunken); text-decoration: none; }
 .space-row-name { flex: 1; font-weight: 500; color: var(--blue); }
+.space-row.d1 { padding-left: 38px; height: 34px; font-size: 13px; }
+.space-row.d1 .space-row-name { font-weight: 400; }
 .home-page .tabs { margin-top: 4px; }
 .work-list { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .work-row { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); cursor: pointer; }
@@ -540,6 +537,16 @@ textarea.input { resize: vertical; line-height: 20px; }
 .seg button { border: 0; background: var(--bg); padding: 3px 10px; cursor: pointer; font-weight: 500; color: var(--text-subtle); display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .seg button + button { border-left: 1px solid var(--border-strong); }
 .seg button.on { background: var(--text); color: var(--text-inverse); }
+.seg-link { padding: 3px 12px; font-weight: 500; font-size: 13px; color: var(--text-subtle); }
+.seg-link + .seg-link { border-left: 1px solid var(--border-strong); }
+.seg-link:hover { background: var(--bg-hover); color: var(--text); text-decoration: none; }
+.seg-link.on { background: var(--text); color: var(--text-inverse); }
+.issue-views { margin-top: 12px; }
+.issue-rows { list-style: none; padding: 0; margin: 0 0 12px; border-top: 1px solid var(--border); }
+.issue-row { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 8px; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; cursor: pointer; color: var(--text); }
+.issue-row:hover { background: var(--bg-sunken); }
+.issue-row-key { width: 64px; flex-shrink: 0; color: var(--text-subtle); }
+.crumb-sep { color: var(--text-subtlest); margin: 0 2px; }
 .fhir-map td { cursor: default; font-size: 13px; }
 .known-resource { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
 .known-resource .muted.small { min-width: 64px; }
@@ -678,7 +685,6 @@ a.jv-ref:hover { color: #fff; text-decoration-color: #fff; }
 .brand-text { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; }
 .drawer-nav { display: flex; flex-direction: column; gap: 2px; padding: 4px 8px 24px; }
 .drawer-nav .side-item { min-height: 44px; }
-.drawer-nav .side-project { padding-top: 12px; }
 .kbd-group { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--text-subtlest); margin: 14px 0 4px; }
 .kbd-group:first-child { margin-top: 0; }
 .kbd-table td:first-child { white-space: nowrap; width: 150px; }
@@ -1027,7 +1033,8 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-meta { color: var(--text-subtle); margin: 6px 0 0; overflow-wrap: anywhere; }
 .page-head p.cat-meta { margin-top: 6px; }
 .cat-sep { color: var(--text-subtlest); }
-.cat-prose { font-size: 15px; line-height: 24px; overflow-wrap: anywhere; }
+.cat-prose { max-width: var(--w-prose); font-size: 15px; line-height: 24px; overflow-wrap: anywhere; }
+.cat-lede, .cat-facts, .cat-meta { max-width: var(--w-prose); }
 .cat-prose + .cat-prose { margin-top: 28px; }
 .cat-prose p { margin: 0 0 12px; }
 .cat-prose .markdown { line-height: 24px; }
@@ -1078,11 +1085,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-org-h { font-weight: 600; font-size: 14px; }
 .cat-org-group .cat-people { margin: 0 0 0 16px; }
 .cat-org-group .cat-person:last-child { border-bottom: 0; }
-.side-event { color: var(--text); border-radius: var(--radius); margin-bottom: 4px; }
-.side-event:hover { background: var(--bg-hover); text-decoration: none; }
-.side-event.active { background: var(--blue-subtle); }
-.side-tracks { display: flex; flex-direction: column; gap: 1px; }
-.side-tracks .side-item { font-size: 13px; line-height: 18px; padding: 5px 8px; display: block; }
 @media (max-width: 800px) {
   .cat-dates li { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .cat-search { max-width: none; }
@@ -1131,7 +1133,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .wiki-tree { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 6px; }
 .wiki-tree.sub { margin: 6px 0 0 18px; }
 .wiki-index .wiki-prose { margin-top: 0; }
-.side-page { font-size: 14px; }
 .wiki-edit { max-width: 1600px; }
 .wiki-edit-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0 6px; }
 .wiki-title-input { flex: 1 1 320px; min-width: 0; font-size: 20px; font-weight: 600; height: 40px; }
@@ -1155,7 +1156,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
   .wiki-pane-preview { min-height: 50vh; }
 }
 
-.side-page.d1 { padding-left: 26px; } .side-page.d2 { padding-left: 40px; } .side-page.d3, .side-page.d4 { padding-left: 54px; }
 .cat-details + .cat-footnote { margin-top: 16px !important; }
 
 /* the shared header row: title, then presence, Edit, Agent ▾ and ⋯ (src/views/kit/PageHeader.tsx) */

@@ -10,7 +10,7 @@ import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
-import { epicColor } from "./common";
+import { epicColor, SpacePath } from "./common";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
@@ -84,9 +84,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {space && <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link>}
-    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span></React.Fragment>)}
-    {" / "}<span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
+    {space && <><SpacePath space={space} /><Link to={spaceUrl(space.key)} onClick={onClose}>Issues</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
+    <span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   const main = <>

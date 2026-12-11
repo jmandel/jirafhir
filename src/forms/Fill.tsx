@@ -116,7 +116,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
         <h2>{submitted.status === "amended" ? "Response updated" : "Response submitted"}</h2>
         <p className="muted">Thanks. Your answers to “{formTitle(q)}” were saved as <code>QuestionnaireResponse/{submitted.id}</code>.</p>
         <div className="row gap-sm">
-          <button className="btn" onClick={() => { setSubmitted(null); setSaved(undefined); setState(fresh()); setShowErrors(false); }}>Fill in again</button>
+          <button className="btn" onClick={() => { setSubmitted(null); setSaved(undefined); setState(fresh()); setShowErrors(false); }}>Fill out again</button>
           {onCancel && <button className="btn" onClick={onCancel}>Done</button>}
         </div>
       </div>

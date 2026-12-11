@@ -1,7 +1,6 @@
 // An event space's landing page (/s/<EVENT KEY>): what the event is, the next key date, and the
 // event's tracks as a plain searchable list.
 import { spaceTarget } from "../agent/AgentMenu";
-import { PageHeader } from "../views/kit/PageHeader";
 import React, { useMemo, useState } from "react";
 import type { Space } from "../model";
 import { participantCount } from "./model";
@@ -14,7 +13,7 @@ import { InlineLinks, fmtDay, shortDay, trackUrl } from "./ui";
 import { stripHints } from "../wiki/model";
 import { editHref, pageHref } from "../wiki/api";
 import { getState } from "../store";
-import { spaceHome } from "../views/common";
+import { SpaceHead, spaceHome } from "../views/common";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -45,18 +44,16 @@ export function EventOverview({ space }: { space: Space }) {
   const users = getState().users;
   const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
-    <div className="page w-prose cat-page-simple">
-      <div className="page-head">
-        <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
-        <PageHeader title={<h1>{page?.title || space.name}</h1>} space={space.key}
+    <div className="page w-list cat-page-simple">
+      <SpaceHead space={space} current="overview"
           onEdit={page ? edit : undefined}
           agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, kindLabel: "Connectathon event", goal: "Summarize this Connectathon event's tracks and propose follow-ups", page,
             state: [`${tracks.length} track${tracks.length === 1 ? "" : "s"}`, ...(next ? [`Next key date: ${next.start!.slice(0, 10)} ${next.text}`] : [])] })}
-          fhir={page ? `Composition/${page.id}` : `Group/${space.id}`} link={spaceHome(space.key)}
-          history={page ? `${pageHref(page)}?activity=history` : undefined} />
+          fhir={page ? `Composition/${page.id}` : `Group/${space.id}`}
+          history={page ? `${pageHref(page)}?activity=history` : undefined}>
         {meta.length > 0 && <p className="cat-meta">{meta.map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<InlineLinks text={x} /></React.Fragment>)}</p>}
         {data.draft && <p className="cat-meta cat-draft-note">Unpublished changes by {data.draft.authors.map((id) => users.get(id)?.name ?? id).join(", ")} · <Link to={editHref(page!, spaceHome(space.key))}>Open the draft</Link></p>}
-      </div>
+      </SpaceHead>
 
       {dates.length > 0 && (
         <section className="cat-prose" aria-label="Key dates">

@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
-import { spaceHome } from "./common";
+import { spaceHome, spacePathText } from "./common";
+import { spacesInOrder } from "./CreateMenu";
 import { useStore } from "../store";
 import { Avatar, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
@@ -10,24 +11,22 @@ import { ViaAgent } from "../agent/AgentMenu";
 import { viaOf } from "../agent/model";
 import { kindOfSpace, tracksOfEvent } from "../connectathon/data";
 
-/** Home: every space (one row each), then your work. */
+/** Home: every space (each event with its tracks under it), then your work. */
 export function Home() {
-  // Connectathon tracks are listed on their event's page, not here.
   const all = useStore((s) => s.spaces);
-  const spaces = all.filter((p) => kindOfSpace(p) !== "track");
   return (
     <div className="page w-list home-page">
       <div className="page-head"><h1>Home</h1></div>
       <h2 className="section-h">Spaces</h2>
       <ul className="space-list">
-        {spaces.map((p) => {
+        {spacesInOrder(all).map(({ space: p, depth }) => {
           const n = kindOfSpace(p) === "event" ? tracksOfEvent(all, p).length : 0;
           return (
             <li key={p.id}>
-              <Link to={spaceHome(p.key)} className="space-row">
-                <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
+              <Link to={spaceHome(p.key)} className={`space-row d${depth}`}>
+                {depth === 0 && <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>}
                 <span className="space-row-name ellipsis">{p.name}</span>
-                <span className="muted small nowrap">{n ? `${n} track${n === 1 ? "" : "s"}` : p.key}</span>
+                {n > 0 && <span className="muted small nowrap">{n} track{n === 1 ? "" : "s"}</span>}
               </Link>
             </li>
           );
@@ -87,7 +86,7 @@ function YourWork({ forms = true }: { forms?: boolean }) {
     <>
       <div className="tabs">
         {me && <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>}
-        {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill {toFill != null && <span className="count">{toFill}</span>}</button>}
+        {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill out {toFill != null && <span className="count">{toFill}</span>}</button>}
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
         {me && <button className={`tab ${tab === "mentions" ? "on" : ""}`} onClick={() => setTab("mentions")}>Mentions {mentions && <span className="count">{mentions.length}</span>}</button>}
       </div>
@@ -120,7 +119,7 @@ function YourWork({ forms = true }: { forms?: boolean }) {
               <TypeIcon type={i.type} />
               <div className="grow">
                 <div className="ellipsis">{i.summary}</div>
-                <div className="muted small">{i.key} · {spaces.find((p) => p.key === i.space)?.name}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
+                <div className="muted small">{i.key} · {spacePathText(spaces, i.space)}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
               </div>
               <StatusLozenge column={i.column} resolution={i.resolution} />
               <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>

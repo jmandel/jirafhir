@@ -1,5 +1,6 @@
 // Wiki screens: a space's pages (/s/<KEY>/pages and the sidebar tree), a page (/pages/<id>), the
 // editor (/pages/<id>/edit) and "New page". See src/wiki/model.ts for the model.
+import { SpaceSelect } from "../views/CreateMenu";
 import React, { useEffect, useMemo, useState } from "react";
 import type { Space } from "../model";
 import { Link, navigate, useLocation } from "../router";
@@ -8,7 +9,7 @@ import { Icon, Markdown, Modal, Spinner, fmtDate, timeAgo } from "../ui";
 import { DetailLayout } from "../views/kit/Detail";
 import { Activity } from "../views/kit/Activity";
 import { LinkedItems } from "../views/kit/Links";
-import { spaceHome } from "../views/common";
+import { spaceHome, SpaceHead, SpacePath } from "../views/common";
 import { usePageSpace } from "../forms/pages";
 import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
@@ -52,23 +53,6 @@ function useNames() {
   };
 }
 
-// ---------- sidebar ----------
-/** The space's page tree for the sidebar (no templates; they are on the Pages list). */
-export function PagesNav({ space, path, item }: { space: Space; path: string; item: (to: string, icon: string, label: string) => React.ReactNode }) {
-  const pages = useSpacePages(space.id)?.filter((p) => p.type === "wiki-page" && !p.home);
-  const tree = pageTree(pages ?? []);
-  const rows: React.ReactNode[] = [];
-  const walk = (ps: Page[], depth: number) => {
-    for (const p of ps) {
-      const to = pageHref(p), on = path === to || path === `${to}/edit`;
-      rows.push(<Link key={p.id} to={to} className={`side-item side-page d${depth} ${on ? "active" : ""}`}>{p.title}</Link>);
-      if (depth < 4) walk(tree.children(p.id), depth + 1);
-    }
-  };
-  walk(tree.roots, 0);
-  return <>{item(spacePagesUrl(space.key), "list", "All pages")}{rows}</>;
-}
-
 // ---------- /s/<KEY>/pages ----------
 export function SpacePages({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey));
@@ -86,10 +70,8 @@ export function SpacePages({ spaceKey }: { spaceKey: string }) {
   );
   return (
     <div className="page w-list wiki-index">
-      <div className="page-head">
-        <div className="crumbs"><Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Pages</span></div>
-        <div className="row wrap"><h1>Pages</h1><div className="grow" /><button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button></div>
-      </div>
+      <SpaceHead space={space} current="pages" fhir={`Composition?subject=Group/${space.id}`}
+        actions={<button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button>} />
       <div className="wiki-prose">
         {tree.roots.length ? list(tree.roots) : <p className="muted">No pages yet.</p>}
         <h2 className="cat-h2">Templates</h2>
@@ -112,8 +94,10 @@ function useTemplates(space: Space) {
   return [...(own ?? []), ...(ev ?? [])].filter((p) => p.type === "wiki-template");
 }
 
-export function NewPageDialog({ space, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
+export function NewPageDialog({ space: initialSpace, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
   const me = useStore((s) => s.me);
+  const [spaceKey, setSpaceKey] = useState(initialSpace.key);
+  const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey)) ?? initialSpace;
   const pages = (useSpacePages(space.id) ?? []).filter((p) => p.type === "wiki-page");
   const templates = useTemplates(space);
   const [title, setTitle] = useState("");
@@ -138,6 +122,10 @@ export function NewPageDialog({ space, type = "wiki-page", template: initial, pa
         <div className="modal-head"><h2>New {noun}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="modal-body">
           <div className="form-grid">
+            {!initialParent && !initial && <>
+              <label htmlFor="np-space">Space</label>
+              <SpaceSelect id="np-space" value={spaceKey} onChange={(k) => { setSpaceKey(k); setParent(""); setTpl(""); }} />
+            </>}
             <label htmlFor="np-title">Title <span className="req">*</span></label>
             <input id="np-title" autoFocus className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
             <label htmlFor="np-tpl">Start from</label>
@@ -200,8 +188,8 @@ export function PageView({ id }: { id: string }) {
     }
   };
   const crumbs = <>
-    {space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link> / </>}
-    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link> / </React.Fragment>)}
+    {space && <><SpacePath space={space} /><Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span>{page.title}</span>
   </>;
   const main = (
@@ -289,7 +277,7 @@ export function PageEditor({ id }: { id: string }) {
     : state.saving || state.dirty ? `Saving…${editing}` : state.published ? `Published${editing}` : `Saved${editing}`;
   return (
     <div className="page wiki-edit">
-      <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}{page.title !== space?.name && <><Link to={pageHref(page)}>{page.title}</Link> / </>}<span>Edit</span></div>
+      <div className="crumbs">{space && <SpacePath space={space} />}{page.title !== space?.name && <><Link to={pageHref(page)}>{page.title}</Link><span className="crumb-sep" aria-hidden>›</span></>}<span>Edit</span></div>
       <div className="wiki-edit-head">
         <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
         <div className="wiki-edit-actions">

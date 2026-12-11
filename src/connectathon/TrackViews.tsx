@@ -102,7 +102,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const leads = t.leads;
   const links = v?.links ?? [];
   return (
-    <div className="page w-prose cat-page-simple">
+    <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && !sameText(v.summary, space.name) && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
         {(leads.length > 0 || links.length > 0) && (
@@ -213,7 +213,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
   );
 
   return (
-    <div className="page w-prose cat-page-simple">
+    <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
       <div className="cat-prose">
         <div className="cat-signup">
