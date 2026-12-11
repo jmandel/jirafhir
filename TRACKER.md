@@ -64,3 +64,5 @@ Design: docs/realtime-design.md (decided: stored Subscriptions everywhere; Markd
 | E3 | presence: $process-message, replay buffer, avatars per page/section, advisory editing | E1 | after E1 |
 | E4 | co-editing: CRDT docs over doc-update messages, shared Connectathon form pages (draft + Publish), then issue descriptions | E3 | after E3 |
 | Audit | independent adversarial security audit (covers this round) | E4 | after E4 |
+
+Connectathon simplified Dec 11: event page = next date + plain track list; track page = summary, links, roles, scenarios, sign-up; results / report-out / FMM 2 / readiness deleted (code and data). Production cleanup removed 27 result forms, the report-out form, 7 example results and 35 Provenance (backup ~/backups/hapi-20261211-1832.sql.gz).
