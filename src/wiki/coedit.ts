@@ -244,7 +244,7 @@ export class CoSession {
         this.joinedOnce();
         this.set({ error: undefined });
         this.sendAwareness();
-        for (const m of this.stash.splice(0)) if (m.lineage === this.lineage) this.apply(m);
+        for (const m of this.stash.splice(0)) if (m.lineage === this.lineage && m.code !== "checkpoint") this.apply(m); // the join answered the latest base
         if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
         this.scheduleFlush();
         // The saved draft may have changed while no one was editing: the leader looks before saving.
@@ -280,16 +280,18 @@ export class CoSession {
     if (!this.joined || this.sending || !this.pending.length || this.closed) return;
     this.sending = true;
     const n = this.pending.length;
+    let retry = 0; // ms; 0: go on at once
     try {
       const r = await this.post("update", { update: Y.mergeUpdates(this.pending.slice(0, n)) });
       if (r.ok) {
         this.pending.splice(0, n); this.sendFailed = false;
         if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
-      } else if (r.status === 409) { this.joined = false; this.join(); }
-      else { this.sendFailed = r.status !== 429; setTimeout(() => this.scheduleFlush(), r.status === 429 ? 300 : 1000); }
-    } catch { this.sendFailed = true; setTimeout(() => this.scheduleFlush(), 1500); }
+      } else if (r.status === 409) { this.joined = false; this.join(); return; } // the join sends everything
+      else { this.sendFailed = r.status !== 429; retry = r.status === 429 ? 300 : 1000; }
+    } catch { this.sendFailed = true; retry = 1500; } // offline: the stream's reconnect joins again too
     finally { this.sending = false; }
-    if (this.pending.length) this.scheduleFlush();
+    if (retry) setTimeout(() => this.scheduleFlush(), retry);
+    else if (this.pending.length) this.scheduleFlush();
   }
   private sendAwarenessTimer?: ReturnType<typeof setTimeout>;
   private sendAwareness() {
@@ -415,8 +417,14 @@ export class CoSession {
     }
   }
 
-  /** Read the saved draft (or page); adopt our own lineage's save, merge anyone else's. */
-  async refresh() {
+  /** Read the saved draft (or page); adopt our own lineage's save, merge anyone else's. One at a time. */
+  refresh(): Promise<void> {
+    const run = (this.refreshQueue ?? Promise.resolve()).catch(() => {}).then(() => this.readSaved());
+    this.refreshQueue = run;
+    return run;
+  }
+  private refreshQueue?: Promise<void>;
+  private async readSaved() {
     if (this.closed) return;
     const [draft, page] = await Promise.all([getDraft(this.pageId), getPage(this.pageId)]);
     this.notePage(page);
