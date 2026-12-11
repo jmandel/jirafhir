@@ -8,7 +8,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { CS_ISSUE_TYPE, taskToIssue, type Issue } from "../model";
 import { Link, navigate, setQuery, useLocation } from "../router";
-import { attempt, canWrite, createIssue, loadSpace, requireAccount, setPageSpace, toast, useStore } from "../store";
+import { attempt, canWrite, createIssue, getState, loadSpace, requireAccount, setPageSpace, toast, useStore } from "../store";
 import { Avatar, Icon, Markdown, Modal, Picker, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo, useUserOptions } from "../ui";
 import { Activity } from "../views/kit/Activity";
 import { DetailLayout, Field } from "../views/kit/Detail";
@@ -512,6 +512,25 @@ export function ResponsePage({ id }: { id: string }) {
 }
 
 // ---------- form requests ----------
+/**
+ * Ask someone to fill in a form: a fill-form issue (Task) in `space` (default: the form's space),
+ * assigned to them, in the space's active sprint if there is one (so it is on the board), with
+ * Task.input = the form's url|version. Resolves to the new issue, or undefined (the error is toasted).
+ * The space's data must be loaded (loadSpace) for the sprint to be found.
+ */
+export async function requestFill(q: Questionnaire, opts: { assignee: string; space?: string; note?: string; due?: string }): Promise<Issue | undefined> {
+  const space = opts.space ?? formSpaceKey(q);
+  if (!space) throw new Error("The form has no space; pass opts.space");
+  await loadSpace(space);
+  const active = getState().data[space]?.sprints.find((s) => s.state === "active");
+  return createIssue(space, {
+    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee, column: "todo", sprint: active?.id,
+    description: `${opts.note?.trim() ? `${opts.note.trim()}\n\n` : ""}Form: [${formTitle(q)}](/forms/${q.id}) (version ${q.version}).`,
+    ...(opts.due ? { due: opts.due } : {}),
+    raw: { input: requestInput(canonicalOf(q)) },
+  });
+}
+
 /** "Ask someone to fill this": a fill-form Task in the form's space, assigned to the person asked. */
 export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClose: () => void; onDone?: () => void }) {
   const spaces = useStore((s) => s.spaces);
@@ -527,12 +546,7 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
   const submit = async () => {
     if (!who || busy) return;
     setBusy(true);
-    const i = await createIssue(space, {
-      type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: who, column: "todo", sprint: active?.id,
-      description: `${note.trim() ? `${note.trim()}\n\n` : ""}Form: [${formTitle(q)}](/forms/${q.id}) (version ${q.version}).`,
-      ...(due ? { due } : {}),
-      raw: { input: requestInput(canonicalOf(q)) },
-    });
+    const i = await requestFill(q, { space, assignee: who, note, due: due || undefined });
     setBusy(false);
     if (!i) return;
     toast(`Asked ${people.find((p) => p.value === who)?.label ?? who} to fill it in (${i.key})`, "success", { label: "View", run: () => setQuery("selectedIssue", i.key, false) });
