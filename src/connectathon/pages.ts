@@ -142,7 +142,7 @@ export function trackTemplateSections(template: any): Section[] {
   };
   return [
     { code: "summary", markdown: hint("Short description: one or two sentences on what the track tests. It is shown under the title.") },
-    { title: "Links", code: "links", markdown: [hint("One link per line; they are shown in a row under the summary. Kickoff: write the date as Mon D, YYYY so the event page can list it."), "- [Spec](https://…)", "- [Zulip](https://…)", "- Kickoff Jan 5, 2027, 11:00 AM ET ([Join](https://…))"].join("\n") },
+    { title: "Links", code: "links", markdown: [hint("One link per line; they are shown in a row under the summary. Kickoff: write the date as Mon D, YYYY so the event page can list it."), "- [IG (CI build)](https://build.fhir.org/ig/…)", "- [Zulip](https://chat.fhir.org/…)", "- Kickoff Jan 5, 2027, 11:00 AM ET ([Join](https://…))"].join("\n") },
     { title: "Description", code: "description", markdown: help("longDescription", "What the track tests and why.") },
     { title: "Roles", code: "roles", markdown: help("roles", "One ### heading per system role (its name), then what that system does. The names are the sign-up choices."), sections: [{ title: "Role name", code: "role", markdown: hint("What a system in this role does.") }] },
     { title: "Scenarios", code: "scenarios", markdown: help("scenarios", "One ### heading per scenario, then its description (first sentence shown), the roles involved and the steps (action, precondition, success criteria)."), sections: [{ title: "Scenario name", code: "scenario", markdown: [hint("One sentence on the scenario."), "Roles: …", "**Action:** …", "**Success criteria:** …"].join("\n\n") }] },
