@@ -882,13 +882,34 @@ async function proxy(req: Request): Promise<Response> {
     const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
     const { value, how } = await cache.get(key, deps, async () => {
       const res = fhirResponse(...(await fromHapi(path, headers)));
-      return { status: res.status, headers: [...res.headers], body: await res.text() };
+      const text = await res.text();
+      // Compressed once here, so cache hits cost no compression (FHIR JSON shrinks ~10-20x).
+      return { status: res.status, headers: [...res.headers], body: text, ...(text.length >= GZIP_MIN ? { gz: Bun.gzipSync(text) } : {}) };
     }, /no-store/.test(req.headers.get("cache-control") ?? ""));
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
+    out.set("vary", "accept-encoding");
+    if (value.gz && acceptsGzip(req)) { out.set("content-encoding", "gzip"); return new Response(value.gz as Uint8Array<ArrayBuffer>, { status: value.status, headers: out }); }
     return new Response(value.body, { status: value.status, headers: out });
   }
   return fhirResponse(...(await fromHapi(path, headers, req.method, body)));
+}
+
+/** Responses at least this long are gzipped for clients that accept it. */
+const GZIP_MIN = 1024;
+const acceptsGzip = (req: Request) => /\bgzip\b/.test(req.headers.get("accept-encoding") ?? "");
+/** gzip a /fhir answer (JSON, XML, text) for a client that accepts it; anything else as it is. */
+async function gzipped(req: Request, res: Response): Promise<Response> {
+  if (!acceptsGzip(req) || res.headers.has("content-encoding") || !res.body || res.status === 204 || res.status === 304) return res;
+  const type = res.headers.get("content-type") ?? "";
+  if (!/json|xml|text\//.test(type) || /event-stream/.test(type)) return res;
+  const text = await res.text();
+  const headers = new Headers(res.headers);
+  headers.set("vary", "accept-encoding");
+  if (text.length < GZIP_MIN) return new Response(text, { status: res.status, headers });
+  headers.set("content-encoding", "gzip");
+  headers.delete("content-length");
+  return new Response(Bun.gzipSync(text), { status: res.status, headers });
 }
 
 /** A request answered by HAPI, as fhirResponse's arguments (body, status, headers). */
@@ -1032,9 +1053,9 @@ const server = Bun.serve({
   port: PORT,
   development: process.env.NODE_ENV !== "production",
   routes: {
-    "/fhir": fhirBaseRoute,
+    "/fhir": async (req) => gzipped(req, await fhirBaseRoute(req)),
     "/fhir/$stream": streamRoute,
-    "/fhir/*": proxy,
+    "/fhir/*": async (req) => gzipped(req, await proxy(req)),
     "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });

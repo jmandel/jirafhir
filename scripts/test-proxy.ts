@@ -561,6 +561,10 @@ console.log("# Read cache");
   expect("a bad token is refused even for an answer the cache holds", (await get(taskUrl, { authorization: "Bearer jft_bad.nope" })).status, 401);
   expect("an unknown acting-as account is refused even for an answer the cache holds", (await get(taskUrl, { "x-stoke-acting-as": "no-such-account-xyz" })).status, 401);
   assert("Cache-Control: no-store goes to the FHIR server", (await get(taskUrl, { "cache-control": "no-store" })).how === "bypass");
+  const big = await fetch(`${FHIR}/Practitioner?_count=200`, { headers: { accept: "application/fhir+json", "accept-encoding": "gzip" } });
+  assert("answers over 1 kB are gzipped for a client that accepts it", big.headers.get("content-encoding") === "gzip" && (await big.json()).resourceType === "Bundle");
+  const plain = await fetch(`${FHIR}/Practitioner?_count=200`, { headers: { accept: "application/fhir+json", "accept-encoding": "identity" }, decompress: false } as any);
+  assert("…and plain for one that doesn't", !plain.headers.get("content-encoding") && (await plain.text()).startsWith("{"));
   const stats = await (await fetch(`${FHIR.replace(/\/fhir\/?$/, "")}/ops/stats`)).json();
   assert("/ops/stats counts hits and misses", stats.readCache?.hits > 0 && stats.readCache?.misses > 0, JSON.stringify(stats.readCache));
 }
