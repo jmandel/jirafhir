@@ -16,7 +16,7 @@ export function TypeIcon({ type, size = 16 }: { type: IssueType; size?: number }
   const s = TYPE_STYLE[type] ?? TYPE_STYLE.task;
   const stroke = type === "task" || type === "subtask";
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" className="type-icon" aria-label={ISSUE_TYPES.find((t) => t.id === type)?.name}>
+    <svg width={size} height={size} viewBox="0 0 16 16" className="type-icon" role="img" aria-label={ISSUE_TYPES.find((t) => t.id === type)?.name}>
       <title>{ISSUE_TYPES.find((t) => t.id === type)?.name}</title>
       <rect width="16" height="16" rx="3" fill={s.bg} />
       <path d={s.path} fill={stroke ? "none" : "#fff"} stroke={stroke ? "#fff" : "none"} strokeWidth={stroke ? 1.8 : 0} strokeLinecap="round" strokeLinejoin="round" />
@@ -34,7 +34,7 @@ export function PriorityIcon({ p, size = 16 }: { p: Priority; size?: number }) {
   const s = PRIO_STYLE[p] ?? PRIO_STYLE.urgent;
   const name = PRIORITIES.find((x) => x.id === p)?.name;
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-label={name}>
+    <svg width={size} height={size} viewBox="0 0 16 16" role="img" aria-label={`${name} priority`}>
       <title>{name} priority</title>
       {s.arrows === 0 ? (
         <path d="M3 6h10M3 10h10" stroke={s.color} strokeWidth="2" strokeLinecap="round" />
@@ -138,6 +138,8 @@ export function Popover({ anchor, onClose, children, width = 260, align = "left"
     left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
     setPos(below ? { top: r.bottom + 4, left, maxH: spaceBelow } : { top: Math.max(8, r.top - 4 - Math.min(400, r.top - 12)), left, maxH: Math.min(400, r.top - 12) });
   }, [anchor, width, align]);
+  // If focus was inside the popover when it closes, hand it back to the button that opened it.
+  useLayoutEffect(() => () => { if (ref.current?.contains(document.activeElement)) anchor?.focus(); }, [anchor]);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node) && !anchor?.contains(e.target as Node)) onClose(); };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
@@ -225,17 +227,55 @@ export function useUserOptions(): Option<string | undefined>[] {
 }
 
 // ---------- modal ----------
-export function Modal({ onClose, children, width = 720, className = "", label }: { onClose: () => void; children: React.ReactNode; width?: number; className?: string; label: string }) {
+// Open dialogs, bottom to top. Only the topmost one reacts to Escape and keeps focus;
+// the app and every dialog below it are made inert.
+const modalStack: HTMLElement[] = [];
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+function syncInert() {
+  // Toasts stay live: their actions ("View") must work while a dialog is open.
+  document.querySelectorAll<HTMLElement>("#root > .app > :not(.toasts)").forEach((el) => { el.inert = modalStack.length > 0; });
+  modalStack.forEach((el, ix) => { el.inert = ix < modalStack.length - 1; });
+}
+
+export function Modal({ onClose, children, width = 720, className = "", label, drawer = false }: { onClose: () => void; children: React.ReactNode; width?: number; className?: string; label: string; drawer?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".popover")) onClose(); };
+    const el = ref.current!;
+    const opener = document.activeElement as HTMLElement | null;
+    modalStack.push(el);
+    syncInert();
+    // Let autoFocus inside the dialog win; otherwise focus the first control, or the dialog itself.
+    if (!el.contains(document.activeElement)) (el.querySelector<HTMLElement>("[autofocus]") ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el).focus();
+    const key = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== el || document.querySelector(".popover")) return;
+      if (e.key === "Escape") { e.preventDefault(); close.current(); return; }
+      if (e.key !== "Tab") return;
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      if (!items.length) { e.preventDefault(); el.focus(); return; }
+      const first = items[0], last = items[items.length - 1];
+      const inside = el.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first || document.activeElement === el)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
+    };
     document.addEventListener("keydown", key);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.removeEventListener("keydown", key); document.body.style.overflow = prev; };
-  }, [onClose]);
+    return () => {
+      document.removeEventListener("keydown", key);
+      document.body.style.overflow = prev;
+      modalStack.splice(modalStack.indexOf(el), 1);
+      syncInert();
+      // Back to whatever opened the dialog (a card, a button), if it is still on the page.
+      if (!modalStack.length || modalStack[modalStack.length - 1].contains(opener)) {
+        requestAnimationFrame(() => { if (opener?.isConnected && !(document.activeElement && document.activeElement !== document.body)) opener.focus(); });
+      }
+    };
+  }, []);
   return createPortal(
-    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${className}`} style={{ maxWidth: width }} role="dialog" aria-modal aria-label={label}>{children}</div>
+    <div className={`modal-backdrop ${drawer ? "drawer-backdrop" : ""}`} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={ref} tabIndex={-1} className={`modal ${drawer ? "drawer" : ""} ${className}`} style={drawer ? undefined : { maxWidth: width }} role="dialog" aria-modal="true" aria-label={label}>{children}</div>
     </div>,
     document.body,
   );
