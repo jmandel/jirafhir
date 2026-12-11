@@ -15,3 +15,13 @@ Already done before this round: Save filter dialog (replacing a browser prompt);
 Notes for remaining merges: HAPI next links are `…/fhir?_getpages=` (no slash); the `/^.*?\/fhir\//` pattern in Reports.tsx and Search.tsx breaks paging, so use `/^.*?\/fhir\/?/`. A stale If-Match gets 409 from HAPI, not 412.
 
 Verification after all four merges (local copy of production data): stream B's JQL regression (12 examples + 10 saved filters, same results; slowest OR query 18.2 s to 36 ms); stream C's proxy test (all passed); browser smoke test of every main view at 1440 and 412 px (no page errors, no overflow); end-to-end create, edit, comment, history and delete through the new proxy.
+
+# Workspace round (Dec 2026)
+
+Design: docs/workspace-design.md. Decisions: space-first navigation; spaces become FHIR Group; this round = generalize + Forms.
+
+| Stream | Scope | Status |
+|---|---|---|
+| R: generalize | kind registry, generic comments/history/links/FHIR view, space-first shell and URLs (with redirects), Group migration + proxy rules | in progress |
+| F: forms engine | builder, fill renderer (enableWhen, required), response table and summaries, $extract mapping, as standalone modules under src/forms | in progress |
+| I: integrate | Forms section in the space shell, form requests (fill-form Tasks), bug-report form → issue, Inbox, cross-kind search | after R and F |
