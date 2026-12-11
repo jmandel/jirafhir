@@ -40,6 +40,10 @@ export const EXT = {
   label: `${NS}/StructureDefinition/label`,
   jql: `${NS}/StructureDefinition/jql`,
   modifiedBy: `${NS}/StructureDefinition/modified-by`,
+  /** On Provenance: the patch (JSON Patch or FHIRPath Patch) a PATCH request sent; parts format (code) and document (string). */
+  patch: `${NS}/StructureDefinition/provenance-patch`,
+  /** On Provenance: this version restores an earlier one (Reference to Type/id/_history/n). */
+  restoredFrom: `${NS}/StructureDefinition/restored-from`,
 };
 
 export type ColumnId = "backlog" | "todo" | "inprogress" | "review" | "done";

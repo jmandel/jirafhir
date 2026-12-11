@@ -11,6 +11,7 @@ import { VIA_TYPES, formatScope, setVia } from "./src/agent/model";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { SHARED_FORM_ROLES, formRoleOf, type FormRole } from "./src/connectathon/questionnaires";
 import { CAT_EXT_GROUP } from "./src/connectathon/model";
+import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -149,11 +150,25 @@ async function upstream(method: string, path: string, body?: any) {
 //    Questionnaire writes to connectathon forms are refused this round: the import regenerates a track's
 //    participation and result forms from its page, so a hand edit would be overwritten (and drift from it).
 //  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
+//  - PATCH Type/id (JSON Patch with `test`, or FHIRPath Patch; also as transaction entries): the
+//    proxy reads the current version, applies the patch itself (src/patch.ts) and treats the
+//    result as a PUT of that version: the same rules, token scope and stamping run on the
+//    computed result, it is written with If-Match on the version read, and its Provenance records
+//    the patch. A race (someone saved in between) re-reads and re-applies, up to 4 times. A failed
+//    `test` is 409 naming the path. Conditional or bulk PATCH (a query URL) is refused.
+//  - PUT Type/id with X-JiraFHIR-Restore-From: <versionId> writes that earlier version again as a
+//    new version (the body is ignored), under the same rules; its Provenance says what it restores.
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
-interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
+interface Write {
+  method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any;
+  /** A PATCH: applied to `current` to make `resource` (the write is then a PUT of the result). */
+  patch?: Patch;
+  /** A restore: `resource` is this earlier version of the resource. */
+  restoreFrom?: string;
+}
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */
 interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" }
-class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
+class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
 const kindOf = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code as string | undefined;
@@ -411,6 +426,7 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   const rule = RULES[w.type];
   if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes", "login");
+  if (w.patch || w.restoreFrom) await computeResult(w);
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
@@ -425,9 +441,53 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   await rule(w, who, all, extra);
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal) {
+/**
+ * A PATCH or a restore: compute the resource to write from the current version (re-read on every
+ * attempt), and guard the write with If-Match on that version. The caller's own If-Match, if any,
+ * must name the current version (409 otherwise), like any other write.
+ */
+async function computeResult(w: Write) {
+  const cur = w.current;
+  if (!cur) throw new Denied(404, `${w.type}/${w.id} does not exist`, "not-found");
+  const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
+  if (v && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  let result: any;
+  if (w.restoreFrom) {
+    const old = await read(`${w.type}/${w.id}/_history/${w.restoreFrom}`);
+    if (!old) throw new Denied(404, `${w.type}/${w.id} has no version ${w.restoreFrom}`, "not-found");
+    result = old;
+    // An issue's "updated" is Task.lastModified: a restore is a change now.
+    if (w.type === "Task") result.lastModified = new Date().toISOString();
+  } else {
+    try {
+      result = applyPatch(cur, w.patch!);
+    } catch (e) {
+      if (e instanceof PatchConflict) throw new Denied(409, `${w.type}/${w.id} has changed: ${e.message}`, "conflict", e.path);
+      if (e instanceof PatchError) throw new Denied(e.status, `${w.type}/${w.id}: the patch could not be applied: ${e.message}`, e.status === 400 ? "invalid" : "processing", e.path);
+      throw e;
+    }
+    if (result.resourceType !== w.type || result.id !== w.id) throw new Denied(422, `A patch cannot change resourceType or id (${w.type}/${w.id})`, "processing");
+  }
+  // The server keeps meta's version and time; any other meta (profile, tags) is part of the content.
+  if (result.meta) {
+    const { versionId: _v, lastUpdated: _l, source: _s, ...meta } = result.meta;
+    if (Object.keys(meta).length) result.meta = meta; else delete result.meta;
+  }
+  w.resource = result;
+  w.ifMatch = `W/"${cur.meta?.versionId}"`;
+}
+
+function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal, w?: Write) {
+  const extension = [
+    ...(w?.patch ? [{ url: EXT.patch, extension: [
+      { url: "format", valueCode: w.patch.format },
+      { url: "document", valueString: JSON.stringify(w.patch.format === "json-patch" ? w.patch.ops : w.patch.parameters).slice(0, 100_000) },
+    ] }] : []),
+    ...(w?.restoreFrom ? [{ url: EXT.restoredFrom, valueReference: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}` } }] : []),
+  ];
   return {
     resourceType: "Provenance",
+    ...(extension.length ? { extension } : {}),
     // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
     meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
     target: [{ reference: target }],
@@ -436,6 +496,8 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal)
     // The acting user as author ("Anonymous": a public form answered without an account); a
     // token write adds the token's Device as performer, on the user's behalf.
     agent: agents.provenanceAgents(p.practitioner, p.method, p.agent),
+    // A restore names the version it brings back.
+    ...(w?.restoreFrom ? { entity: [{ role: "source", what: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}` } }] } : {}),
   };
 }
 
@@ -475,7 +537,7 @@ async function buildTransaction(writes: Write[], p: Principal) {
     }
     if (w.method === "POST") entry[k].fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
     const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
-    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", p), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", p, w), request: { method: "POST", url: "Provenance" } });
   }
   // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
   for (const x of extra) {
@@ -485,7 +547,28 @@ async function buildTransaction(writes: Write[], p: Principal) {
   return { tx: { resourceType: "Bundle", type: "transaction", entry }, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
 }
 
-/** A write from the browser: a single POST/PUT/DELETE or a transaction Bundle. */
+/**
+ * The patch in a PATCH body: a JSON Patch array (application/json-patch+json), or a FHIRPath
+ * Patch Parameters (application/fhir+json). In a transaction a JSON Patch travels as a Binary
+ * (contentType application/json-patch+json, data = base64 of the array), as FHIR specifies.
+ */
+function patchOf(body: any, contentType: string | undefined, inBundle = false): Patch {
+  if (inBundle && body?.resourceType === "Binary") {
+    if (!/json-patch/.test(body.contentType ?? "")) throw new Denied(415, `A PATCH entry's Binary must have contentType ${JSON_PATCH_TYPE}`, "not-supported");
+    let ops: any;
+    try { ops = JSON.parse(Buffer.from(body.data ?? "", "base64").toString("utf8")); } catch { throw new Denied(400, "The PATCH entry's Binary.data is not base64 of a JSON Patch array", "invalid"); }
+    if (!Array.isArray(ops)) throw new Denied(400, "A JSON Patch is an array of operations", "invalid");
+    return { format: "json-patch", ops };
+  }
+  if (Array.isArray(body)) {
+    if (contentType && !/json-patch\+json|application\/json/.test(contentType)) throw new Denied(415, `A JSON Patch needs Content-Type: ${JSON_PATCH_TYPE}`, "not-supported");
+    return { format: "json-patch", ops: body };
+  }
+  if (body?.resourceType === "Parameters") return { format: "fhirpath-patch", parameters: body };
+  throw new Denied(415, `PATCH takes a JSON Patch (Content-Type: ${JSON_PATCH_TYPE}, an array of operations) or a FHIRPath Patch (a Parameters resource)${inBundle ? "; in a transaction the JSON Patch is a Binary" : ""}`, "not-supported");
+}
+
+/** A write from the browser: a single POST/PUT/DELETE/PATCH or a transaction Bundle. */
 async function write(req: Request, path: string, json: any, p: Principal): Promise<Response> {
   const single = path !== "";
   let writes: Write[];
@@ -494,13 +577,20 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
     if (json.type !== "transaction") throw new Denied(400, "Only transaction Bundles are accepted", "invalid");
     writes = (json.entry || []).map((e: any) => {
       const method = e.request?.method;
-      if (!["POST", "PUT", "DELETE"].includes(method)) throw new Denied(403, `Transaction entries must be POST, PUT or DELETE (got ${method ?? "none"})`);
+      if (!["POST", "PUT", "DELETE", "PATCH"].includes(method)) throw new Denied(403, `Transaction entries must be POST, PUT, PATCH or DELETE (got ${method ?? "none"})`);
+      if (method === "PATCH") return { method: "PUT", ...parseUrl(method, e.request.url ?? ""), patch: patchOf(e.resource, e.resource?.resourceType === "Binary" ? e.resource.contentType : undefined, true), ifMatch: e.request.ifMatch };
       return { method, ...parseUrl(method, e.request.url ?? ""), resource: e.resource, ifMatch: e.request.ifMatch, ifNoneExist: e.request.ifNoneExist, fullUrl: e.fullUrl };
     });
   } else {
-    if (!["POST", "PUT", "DELETE"].includes(req.method)) throw new Denied(405, `${req.method} is not supported`);
-    const method = req.method as Write["method"];
-    writes = [{ method, ...parseUrl(method, path), resource: json, ifMatch: req.headers.get("if-match") ?? undefined, ifNoneExist: req.headers.get("if-none-exist") ?? undefined }];
+    if (!["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) throw new Denied(405, `${req.method} is not supported`);
+    const ifMatch = req.headers.get("if-match") ?? undefined;
+    if (req.method === "PATCH") writes = [{ method: "PUT", ...parseUrl("PATCH", path), patch: patchOf(json, req.headers.get("content-type") ?? undefined), ifMatch }];
+    else {
+      const method = req.method as Write["method"];
+      const restoreFrom = req.headers.get("x-jirafhir-restore-from") ?? undefined;
+      if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-JiraFHIR-Restore-From: <versionId> goes with PUT Type/id", "invalid");
+      writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom }];
+    }
   }
   // An issue created from a form response bumps a space's counter under If-Match. If someone
   // else took that number first (409), build the transaction again from fresh reads.
@@ -513,10 +603,13 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       body: JSON.stringify(tx),
     });
     res = await r.json();
-    if (r.status === 409 && bumpsCounter && tries < 4) continue;
+    // A patch or restore was computed from a version someone has since replaced: re-read and re-apply.
+    if (r.status === 409 && (bumpsCounter || writes.some((w) => w.patch || w.restoreFrom)) && tries < 4) continue;
     break;
   }
   const headers = new Headers({ "content-type": "application/fhir+json" });
+  // HAPI's own failed JSON Patch test (HAPI-1272), should a patch ever reach it, is a conflict too.
+  if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -546,15 +639,15 @@ async function proxy(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, authorization",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, x-jirafhir-restore-from, authorization",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
   }
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
-  const refuse = (status: number, code: string, text: string) => fhirResponse(outcome(code, text), status, new Headers({ "content-type": "application/fhir+json" }));
+  const refuse = (status: number, code: string, text: string, path?: string) => fhirResponse(outcome(code, text, path), status, new Headers({ "content-type": "application/fhir+json" }));
   // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
   if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
   // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
@@ -591,7 +684,7 @@ async function proxy(req: Request): Promise<Response> {
       try {
         return await write(req, path, json, p);
       } catch (e) {
-        if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+        if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         // Fail closed: an error while checking a write refuses it (the transaction was not sent, or HAPI rolled it back).
         console.error("write refused after an error:", (e as Error)?.message);
         return refuse(500, "exception", "The write could not be checked, so it was refused; nothing was saved");
@@ -602,6 +695,7 @@ async function proxy(req: Request): Promise<Response> {
   // The CapabilityStatement points agents at the guide.
   if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
+    cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
     cs.implementation = { ...(cs.implementation || {}), description: `JiraFHIR (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
     for (const rest of cs.rest || []) rest.documentation = `JiraFHIR: a Jira-style workspace on this FHIR server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
@@ -614,7 +708,8 @@ async function proxy(req: Request): Promise<Response> {
   return fhirResponse(await r.text(), r.status, out);
 }
 
-const outcome = (code: string, text: string) => ({ resourceType: "OperationOutcome", issue: [{ severity: "error", code, diagnostics: text }] });
+/** `path` (a JSON Pointer or FHIRPath) names the element a refusal is about, e.g. the failed `test`. */
+const outcome = (code: string, text: string, path?: string) => ({ resourceType: "OperationOutcome", issue: [{ severity: "error", code, diagnostics: text, ...(path ? { expression: [path] } : {}) }] });
 
 async function githubCallback(req: Request): Promise<Response> {
   const url = new URL(req.url);
