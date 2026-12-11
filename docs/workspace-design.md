@@ -34,7 +34,7 @@ One entry per kind describes everything the generic components need:
 | status | businessStatus columns | draft, active, retired | in-progress, completed, amended |
 | people | owner, requester | publisher (Practitioner), contributors | author |
 | dates | authoredOn, lastModified, due | date | authored |
-| space | groupIdentifier | useContext → Group | via its Questionnaire, or basedOn Task |
+| space | groupIdentifier | useContext → Group | via its Questionnaire, or the form request it answers |
 | query fields | JQL as today | kind, status, title text, space | form, author, status, authored |
 
 Generic pieces driven by the registry:
@@ -61,6 +61,6 @@ Generic pieces driven by the registry:
    - The form page shows how many responses became issues.
 2. **Ask someone to fill a form:**
    - A Task with code `fill-form`, `input` = the Questionnaire, `owner` = the person, in the space.
-   - It shows on the board and in their Inbox. Submitting a response with `basedOn` → that Task moves it to Done.
+   - It shows on the board and in their Inbox. Submitting a response that names that Task moves it to Done. (R4 `QuestionnaireResponse.basedOn` cannot reference a Task, so the response names it in a `form-request` extension.)
 
 Next round: Calendar (Schedule, Slot, Appointment), meetings from issues, due-date and sprint overlays, booking pages with intake forms, custom fields per issue type from a form, sprint retro forms.

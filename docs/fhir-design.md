@@ -5,18 +5,21 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
 ## Architecture
 
 - **Storage:** an unmodified HAPI FHIR JPA server (R4, Postgres) is the only datastore. There is no application database.
-- **Bun server (~370 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
-  - **Write rules:** only Task, Communication, Basic and Group can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules:
-    - Tasks are open to everyone.
+- **Bun server (~590 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
+  - **Write rules:** only Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules. Without an account the only write allowed is submitting a response to a public form.
+    - Tasks are open to everyone. A form request (code `fill-form`) needs `owner` and an `input` naming an existing form.
     - Only a comment's sender may edit or delete it. The exception is deleting the resource a comment is on, which takes its comments with it.
     - Sprints are open to everyone, and saved filters only to their author.
     - Spaces (Groups) can't be created or deleted. An update may bump the issue counter by one, or add and remove members (open to everyone for now); nothing else may change.
-  - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by, `Communication.sender` and a saved filter's `author`.
+    - Forms (Questionnaire): only the owner may edit, version or delete one. `url` and `version` never change in place; a new version is a new resource with the same `url`, added only by the owner. A form with responses can't be deleted (retire it).
+    - Responses (QuestionnaireResponse): the form must exist and be active. Only the author may update one: in-progress → completed, completed → amended. The author or the form's owner may delete it. Without an account, only a submitted (completed) response to a public form is accepted.
+  - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by, `Communication.sender`, a saved filter's `author`, a new form's `form-owner` and `publisher`, and a response's `author` ("Anonymous" for a public form answered without an account).
+  - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to Done and (2) for a form with the `form-creates-issue` mapping, the counter bump and the new issue (below).
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
 - **Browser:** all reads and writes are FHIR REST calls. The in-app FHIR traffic inspector (key `i`) shows each one.
 
-Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
+Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 36 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
 
 ## Resource mappings
 
@@ -31,6 +34,9 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Activity / history | `Task/_history` | Versions diffed in the browser ("X changed Status: To Do → In Progress") |
 | Audit record | `Provenance` | One per write: `target` = the exact version written (`Task/x/_history/7`), `agent.who` = the acting Practitioner, `activity` = CREATE or UPDATE (v3-DataOperation), `recorded` = when |
 | Burndown | `Task/_history?_since=<sprint start>` | Type-level history replayed day by day |
+| Form | `Questionnaire` | `url` + `version` (every version is its own resource with the same `url`), `status` draft / active / retired, `title`, `useContext.valueReference` → the space's Group, `item` (questions, sections, `enableWhen`), extensions `form-owner` (→ Practitioner; `publisher` = their name), `form-public` (anonymous answers allowed) and `form-creates-issue` (below) |
+| Form response | `QuestionnaireResponse` | `questionnaire` = the form's `url\|version`, `status` in-progress / completed / amended, `author` → Practitioner (or `display` "Anonymous"), `authored`, `item` answers; extension `form-request` → the request it answers, `response-issue` → the issue it created |
+| Form request | `Task` (issue type `fill-form`) | An issue in the space: `owner` = the person asked, `requester` = who asked, `input` (SDC type `questionnaire`) `valueCanonical` = the form's `url\|version`; when answered: Done, with `output` (type `questionnaire-response`) → the response |
 
 **Issue → Task**
 
@@ -49,11 +55,18 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Created / updated / resolved / due | `authoredOn` / `lastModified` / `executionPeriod.end` / `restriction.period.end` |
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
 
+**Forms.**
+- A space's forms are the Questionnaires whose `useContext` points at its Group. R4 has no search parameter for `useContext.valueReference`, so the browser filters `Questionnaire?_sort=-_lastUpdated` and keeps the latest version of each `url`. Responses to every version are `QuestionnaireResponse?questionnaire=<url>`; one version is `…=<url>|<version>`.
+- Editing a form that has responses makes a new version: one transaction retires the old resource (with `If-Match`) and PUTs the new one (same `url`, `version` + 1), so each response keeps pointing at exactly the questions it answered.
+- R4 limits `QuestionnaireResponse.basedOn` to CarePlan and ServiceRequest (HAPI enforces it), so a response names the form request it answers with the `form-request` extension.
+- **Form → issue:** a form with `form-creates-issue` maps answers to the issue summary, description, type, priority and labels (`src/forms/extract.ts`). When a response to it is submitted, the proxy writes, in one transaction: the space Group with the counter bumped (`If-Match`), the new Task (`If-None-Exist` on its key) with an `issue-link` "relates to" → the response, and the response with `response-issue` → the Task (both as `urn:uuid` references that HAPI resolves). A counter conflict makes the proxy rebuild and retry. It works for anonymous submissions; the Provenance agent is then `display` "Anonymous". Deleting the issue drops the response's `response-issue` in the same transaction.
+- **Form request:** "Ask someone to fill this" creates a `fill-form` issue in the form's space (and its active sprint), so it is on the board and in the person's Inbox (`Task?owner=…&code=…|fill-form&status:not=completed,cancelled`). Submitting a response with its `form-request` moves the Task to Done, with the response in `Task.output`, in the same transaction as the response.
+
 A link is stored once, as an `issue-link` extension on the issue it was made from. Its target is a Reference to any resource: usually another issue, but it may be a space, a form or a response. The other side finds it with `Task?link-target={Type}/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
 
 **Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
-- CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type`, `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
-- A StructureDefinition for each extension, with its context (Task, Basic, Group or Practitioner), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource).
+- CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type` (including `fill-form`, a form request), `issue-field` (what a form answer can fill), `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
+- A StructureDefinition for each extension, with its context (Task, Basic, Group, Practitioner, Questionnaire or QuestionnaireResponse), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource). `form-creates-issue` is complex too: `space`, then `field` (`target`, `linkId`, `template`, `value`, `map` with `from`/`to`), `label` and `appendAnswers`.
 - An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
 - The FHIR view of an issue has **Validate** buttons that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 

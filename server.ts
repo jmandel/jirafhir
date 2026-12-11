@@ -94,7 +94,9 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Only the types in RULES can be written, one resource at a time by id: POST Type,
 //    PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same rules apply to
 //    each entry of a transaction Bundle.
-//  - Tasks: anyone may create, edit and delete them.
+//  - Tasks: anyone may create, edit and delete them. A form request (code fill-form) needs
+//    owner = a Practitioner and input = an existing form's canonical. Deleting an issue that a
+//    form response created also drops that response's response-issue reference.
 //  - Communications (comments, on any resource): only the sender may edit or delete one,
 //    except that deleting the resource a comment is on deletes it in the same transaction.
 //  - Basic: sprints are open to everyone; saved filters only to their author.

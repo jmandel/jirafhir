@@ -1,6 +1,6 @@
 # JiraFHIR
 
-A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA). Issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces (Jira's projects) are `Group`s, and sprints and saved filters are `Basic` resources. It is becoming a workspace with more kinds of object than issues (forms next; see [docs/workspace-design.md](docs/workspace-design.md)).
+A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA). Issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces (Jira's projects) are `Group`s, and sprints and saved filters are `Basic` resources. It is becoming a workspace with more kinds of object than issues: forms are `Questionnaire`s and their answers `QuestionnaireResponse`s (see [docs/workspace-design.md](docs/workspace-design.md)).
 
 **Live:** https://jirafhir.exe.xyz · **FHIR API:** https://jirafhir.exe.xyz/fhir · **How it works:** [docs/fhir-design.md](docs/fhir-design.md) (also at [/about](https://jirafhir.exe.xyz/about))
 
@@ -8,7 +8,8 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 
 ## Features
 
-- Space-first navigation: each space (`/s/<KEY>`) has an overview, an Issues section (board, backlog, list), a slot for Forms, and reports. Old `/p/<KEY>/…` links redirect
+- Space-first navigation: each space (`/s/<KEY>`) has an overview, an Issues section (board, backlog, list), Forms, and reports. Old `/p/<KEY>/…` links redirect
+- Forms: a builder (sections, show-if conditions, help text, versions once a form has answers), a fill page that works as a public link (anonymous answers on public forms), response tables and summaries with CSV export, and `$validate`. A bug-report form can create an issue from each response, linked both ways; "Ask someone to fill this" creates a form request that shows on the board and in their Inbox and closes when they submit
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
 - Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history, plus a **FHIR view** showing where every field lives
 - **JQL**, with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
@@ -20,9 +21,10 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 
 ## Layout
 
-- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication, Basic and Group (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`.
+- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
 - `src/model.ts`: the Jira ↔ FHIR mapping.
-- `src/kinds.tsx`: the kind registry (issues and spaces now; forms and responses plug in). `src/views/kit/` holds the building blocks it drives: detail layout with the FHIR view, comments and history on any resource, links to any resource, and a list view.
+- `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: detail layout with the FHIR view, comments and history on any resource, links to any resource, and a list view.
+- `src/forms/`: the forms engine (`model.ts`, `api.ts`, `Builder.tsx`, `Fill.tsx`, `Responses.tsx`, `ResponseView.tsx`, `summary.ts`, `extract.ts`), form requests (`requests.ts`) and the Forms pages (`pages.tsx`: `/s/<KEY>/forms`, `/forms/<id>`, `/forms/<id>/fill`, `/responses/<id>`).
 - `src/jql.ts`, `src/jqlSuggest.ts`: the JQL compiler and typeahead.
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
@@ -35,6 +37,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
   - `migrate-resolution.ts`: one-off for an existing server: sets "Won't do" and "Duplicate" resolutions from GitHub's close reasons.
   - `enrich.ts`: replies, workflow moves, links, sub-tasks and saved filters, written through the API as each actor.
   - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
+  - `seed-forms.ts`: three example forms (one in two versions) and ten responses from the demo accounts. It writes straight to HAPI with fixed ids (the proxy would stamp the caller as author), so run it against the FHIR server itself; re-running changes nothing.
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
 
 ## Run it
@@ -45,6 +48,7 @@ bun install
 scripts/fetch-sources.sh                              # needs an authenticated gh CLI
 bun scripts/import.ts http://localhost:8080/fhir
 bun scripts/conformance.ts http://localhost:8080/fhir
+bun scripts/seed-forms.ts http://localhost:8080/fhir   # optional: example forms and responses
 PUBLIC_URL=http://localhost:8000 bun server.ts        # http://localhost:8000
 bun scripts/enrich.ts http://localhost:8000/fhir      # optional second pass, through the app's API
 ```
