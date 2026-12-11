@@ -11,19 +11,23 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - Space-first navigation: each space (`/s/<KEY>`) has an overview, an Issues section (board, backlog, list), Forms, and reports. Old `/p/<KEY>/…` links redirect
 - Forms: a builder (sections, show-if conditions, help text, versions once a form has answers), a fill page that works as a public link (anonymous answers on public forms), response tables and summaries with CSV export, and `$validate`. A bug-report form can create an issue from each response, linked both ways; "Ask someone to fill this" creates a form request that shows on the board and in their Inbox and closes when they submit
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
-- Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history, plus a **FHIR view** showing where every field lives
+- Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history. **View as FHIR** (in every page's ⋯ menu) opens the resource on the FHIR page with where every field lives and Validate
+- Every object page has one header row: who else is here, Edit (where editing is a separate page), **Agent ▾** (one click copies an onboarding prompt with a scoped token) and ⋯ (View as FHIR, Copy link, History, Delete)
 - **JQL**, with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
 - Issue navigator with sortable columns (`_sort`), a column chooser, and CSV or FHIR Bundle export
 - Live updates (polling `Task/_history?_since`, which also catches deletes), optimistic concurrency (`If-Match`), and transactions for bulk moves
 - Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
 
-![FHIR view of an issue](docs/screenshot-fhir-view.png)
+![An issue viewed as FHIR](docs/screenshot-fhir-view.png)
 
 ## Layout
 
-- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
+- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI (a browser opening `/fhir` itself as a page gets the app's FHIR page). Writes are limited to Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
 - `src/model.ts`: the Jira ↔ FHIR mapping.
-- `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: detail layout with the FHIR view, comments and history on any resource, links to any resource, and a list view.
+- `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: the shared header row (`PageHeader.tsx`), the detail layout, comments and history on any resource, links to any resource, and a list view.
+- `src/app.tsx`: the shell. Top bar: logo, Inbox, Search, Create and the account menu (FHIR, How it works, Agent tokens, Keyboard shortcuts, Live updates); a "Reconnecting…" / "Offline" notice appears only while the live stream is down.
+- `src/views/FhirPage.tsx`: `/fhir` (old `/fhir-console` redirects). Query: any read, with a JSON explorer, paging, headers and curl, plus Validate and the field table for a resource of a known kind. Traffic: every FHIR request the tab has made.
+- `src/agent/`: the Agent menu, onboarding prompts, agent tokens and `/llms.txt` (docs/agent-pivots.md).
 - `src/forms/`: the forms engine (`model.ts`, `api.ts`, `Builder.tsx`, `Fill.tsx`, `Responses.tsx`, `ResponseView.tsx`, `summary.ts`, `extract.ts`), form requests (`requests.ts`) and the Forms pages (`pages.tsx`: `/s/<KEY>/forms`, `/forms/<id>`, `/forms/<id>/fill`, `/responses/<id>`).
 - `src/connectathon/`: Connectathon event and track spaces (event and track pages as wiki pages, sign-ups; docs/connectathon-design.md).
 - `src/wiki/`: wiki pages (Composition): model and Markdown ↔ sections, drafts and publishing, the CodeMirror editor, the page screens.

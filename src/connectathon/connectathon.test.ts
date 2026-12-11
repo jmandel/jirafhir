@@ -12,7 +12,9 @@ import { exampleParticipation } from "./examples";
 import { participantFromResponse, splitFirstSentence, type Track } from "./model";
 import { participationQuestionnaire, PP } from "./questionnaires";
 import { eventSections, keyDatesOf, kickoffOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
-import { eventFromSource, smartImagingTrack, trackFromSource } from "./source";
+import { eventFromSource, smartImagingEvent, smartImagingTrack, trackFromSource } from "./source";
+import { labelLinks, linkLabel, normalizeUrl } from "./linkLabels";
+import { textToMarkdown } from "./text";
 
 // ---------- data ----------
 function findData(): string | undefined {
@@ -94,7 +96,7 @@ describe.skipIf(!hasData)("track and event pages", () => {
     const p = asPage(trackSections(pct.t, { confluenceUrl: pct.url }));
     const v = trackPageView(p);
     expect(v.summary).toBe(pct.t.shortDescription);
-    expect(v.links[0]).toMatch(/^\[Spec\]\(/);
+    expect(v.links[0]).toMatch(/^\[IG \(published\)\]\(/);
     expect(v.links.at(-1)).toBe(`[Confluence page](${pct.url})`);
     expect(kickoffOf(p)).toBe(pct.t.kickoff.date);
     expect(v.roles.map((r) => r.title)).toEqual(pct.t.roles.map((r) => r.name));
@@ -106,6 +108,15 @@ describe.skipIf(!hasData)("track and event pages", () => {
     const p = asPage(trackSections(smartImagingTrack(smart)));
     expect(entryNames(sectionOf(p, "roles")).length).toBe(8);
     expect(sectionOf(p, "roles")!.sections!.every((r) => r.markdown.includes("<!-- Status: proposed"))).toBe(true);
+  });
+
+  test("no import bookkeeping (basis, source page ids) in page text", () => {
+    const md = [
+      sectionsToMarkdown(trackSections(smartImagingTrack(smart))), sectionsToMarkdown(eventSections(smartImagingEvent(smart))),
+      sectionsToMarkdown(eventSections(eventFromSource(eventJson))), ...tracks.map(({ t, url }) => sectionsToMarkdown(trackSections(t, { confluenceUrl: url }))),
+    ].join("\n");
+    expect(md).not.toMatch(/source \d{6,}|Source: \d|\b(stated|inferred|derived)\b[;)]|Derived;|Drafted by the import|smart-imaging\.json|expected implementer per/i);
+    expect(md).not.toMatch(/\[Spec( \d+)?\]|\[Zulip \d+\]/);
   });
 
   test("event key dates: dated items in order, with their Join links", () => {
@@ -134,6 +145,83 @@ describe.skipIf(!hasData)("track and event pages", () => {
       expect((oo.issue || []).filter((i: any) => i.severity === "error" || i.severity === "fatal").map((i: any) => i.diagnostics)).toEqual([]);
     }
   }, 60000);
+});
+
+// ---------- link labels ----------
+describe("link labels", () => {
+  test("by what the link is", () => {
+    expect(linkLabel("https://build.fhir.org/ig/HL7/sdc/", "Spec")).toBe("IG (CI build)");
+    expect(linkLabel("build.fhir.org/ig/HL7/physical-activity", "Current build of the IG")).toBe("IG (CI build)");
+    expect(linkLabel("https://hl7.org/fhir/us/davinci-pct/STU2.0.1/")).toBe("IG (published)");
+    expect(linkLabel("http://hl7.org/fhir/uv/ips")).toBe("IG (published)");
+    expect(linkLabel("https://jira.hl7.org/browse/PSS-2803", "PSS-2803")).toBe("Project proposal PSS-2803");
+    expect(linkLabel("https://chat.fhir.org/#narrow/stream/179255-questionnaire")).toBe("Zulip");
+    expect(linkLabel("https://confluence.hl7.org/spaces/FHIR/pages/498545176")).toBe("Confluence page");
+    expect(linkLabel("https://github.com/HL7-FAST/", "Reference Implementations")).toBe("GitHub");
+  });
+  test("otherwise the page's text if short and meaningful, else the host", () => {
+    expect(linkLabel("https://inferno.healthit.gov/test-kits/us-quality-core/", "Inferno US Quality Core Test Kit")).toBe("Inferno US Quality Core Test Kit");
+    expect(linkLabel("https://www.hl7.org/fhir/overview.html", "FHIR Overview")).toBe("FHIR Overview");
+    expect(linkLabel("https://www.cdc.gov/nhsn/x.html", "here")).toBe("cdc.gov");
+    expect(linkLabel("https://www.cdc.gov/nhsn/x.html", "https://www.cdc.gov/nhsn/x.html")).toBe("cdc.gov");
+    expect(linkLabel("https://example.org/a", "A very long link text that goes on well past forty characters")).toBe("example.org");
+  });
+  test("same URL once; same labels told apart by the page's text, then the URL, then a number", () => {
+    expect(normalizeUrl("http://www.hl7.org/fhir/us/ndh/index.html#x")).toBe(normalizeUrl("https://hl7.org/fhir/us/ndh/"));
+    expect(normalizeUrl("https://chat.fhir.org/#narrow/stream/1-a")).not.toBe(normalizeUrl("https://chat.fhir.org/#narrow/stream/2-b"));
+    const ls = labelLinks([
+      { label: "CRD", url: "https://hl7.org/fhir/us/davinci-crd/" }, { label: "Spec", url: "http://hl7.org/fhir/us/davinci-crd" },
+      { url: "https://hl7.org/fhir/us/davinci-dtr/" }, { url: "https://chat.fhir.org/#narrow/channel/231245-testing/topic/Connectathon.2044.20Testing" },
+      { label: "Previous", url: "https://confluence.hl7.org/spaces/FHIR/pages/1/Old" }, { url: "https://confluence.hl7.org/spaces/FHIR/pages/2", fixed: "Confluence page" },
+    ]);
+    expect(ls.map((l) => l.label)).toEqual(["IG (published): CRD", "IG (published): davinci-dtr", "Zulip", "Confluence page: Previous", "Confluence page"]);
+    expect(ls[0].title).toBe("CRD");
+    expect(labelLinks([{ url: "https://x.org/a" }, { url: "https://x.org/a/b?q=1" }]).map((l) => l.label)).toEqual(["x.org: a", "x.org: b"]);
+    expect(labelLinks([{ url: "https://x.org/" }, { url: "https://x.org/?q=1" }]).map((l) => l.label)).toEqual(["x.org", "x.org 2"]);
+  });
+});
+
+// ---------- field text to Markdown ----------
+describe("textToMarkdown", () => {
+  test("the PCT description: a lead-in and its items become a list", () => {
+    const pct = [
+      "This is to test and demonstrate implementation of the published Da Vinci PCT STU 2 including GFE Packets, AEOB Packets, and Multi-provider GFE Coordination. More specifically:",
+      "Test the profiles specified in the IG",
+      "Test workflow for GFE Coordination ",
+      "Test the request/response of the Advanced Explanation of Benefits (AEOB) API which includes the Good Faith Estimates (GFE)",
+      "Test Subscriptions capabilities for Task and Packet notifications",
+      "Advance testing with additional partners from pilot milestones 1 and 2",
+      "Through testing, validate PCT-defined GFE data can effectively be shared to enable accurate AEOB creation",
+      "Test Error Handling and non-happy path GFE submission",
+    ].join("\n");
+    expect(textToMarkdown(pct)).toBe([
+      "This is to test and demonstrate implementation of the published Da Vinci PCT STU 2 including GFE Packets, AEOB Packets, and Multi-provider GFE Coordination. More specifically:",
+      "",
+      "- Test the profiles specified in the IG",
+      "- Test workflow for GFE Coordination",
+      "- Test the request/response of the Advanced Explanation of Benefits (AEOB) API which includes the Good Faith Estimates (GFE)",
+      "- Test Subscriptions capabilities for Task and Packet notifications",
+      "- Advance testing with additional partners from pilot milestones 1 and 2",
+      "- Through testing, validate PCT-defined GFE data can effectively be shared to enable accurate AEOB creation",
+      "- Test Error Handling and non-happy path GFE submission",
+    ].join("\n"));
+  });
+  test("paragraphs stay paragraphs; a line broken mid-sentence is joined", () => {
+    expect(textToMarkdown("First paragraph ends here.\nSecond paragraph is\nwrapped in the middle.")).toBe("First paragraph ends here.\n\nSecond paragraph is wrapped in the middle.");
+  });
+  test("a title and its sentences; three unfinished short lines; the last item may end with a stop", () => {
+    expect(textToMarkdown("Advance End-to-End Testing\nExpand testing beyond conformance.\nExplore the prototype.")).toBe("Advance End-to-End Testing\n\n- Expand testing beyond conformance.\n- Explore the prototype.");
+    expect(textToMarkdown("Intro sentence.\nCanon\nEpic\nOptum")).toBe("Intro sentence.\n\n- Canon\n- Epic\n- Optum");
+    expect(textToMarkdown("Use cases:\nScreening,\nReferral\nClosure.")).toBe("Use cases:\n\n- Screening,\n- Referral\n- Closure.");
+  });
+  test("markers kept: numbered stay numbered, bullets under a numbered item nest, • and a) become bullets", () => {
+    expect(textToMarkdown("1. Create with:\n- Task.code: x\n- Task.status: ready\n2. Submit")).toBe("1. Create with:\n   - Task.code: x\n   - Task.status: ready\n2. Submit");
+    expect(textToMarkdown("• one\na) two")).toBe("- one\n- two");
+  });
+  test("a nested list run onto its lead-in is split; <Placeholders> are escaped, links are not", () => {
+    expect(textToMarkdown("Areas of interest include:SMART on FHIR\nAuthentication between payers\nAuthentication within workflows")).toBe("Areas of interest include:\n\n- SMART on FHIR\n- Authentication between payers\n- Authentication within workflows");
+    expect(textToMarkdown("<Patient> sends to <https://x.org/a> and <a@b.org>")).toBe("\\<Patient> sends to <https://x.org/a> and <a@b.org>");
+  });
 });
 
 // ---------- first sentences ----------

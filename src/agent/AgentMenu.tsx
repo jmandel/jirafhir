@@ -1,42 +1,29 @@
-// The agent menu (docs/agent-pivots.md, "Visual language"): one glyph, top right of an object's
-// header, that hands the object to an LLM agent.
-//   Copy prompt  desktop: an editable preview with the token's label, scope and lifetime;
-//                phones: copies at once (with a token of the narrowest scope) and says what it holds
-//   Copy token   a new token of the narrowest scope
-//   Copy curl    the object's main request
-//   Open the /llms-full.txt section for the object
+// The Agent ▾ menu in every object's header (docs/agent-pivots.md):
+//   Copy agent onboarding prompt  one click: a new token of the narrowest scope for this page
+//                                 (1 year, label "Agent (<page title>)") inside a complete prompt
+//   Customize…                    the preview: scope, lifetime, label, editable text
+//   Copy token only · Copy curl · Open llms.txt
 // Usage: <AgentMenu target={formTarget({ form })} /> (targets in ./targets).
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, navigate } from "../router";
 import { canWrite, requireAccount, toast, useStore } from "../store";
-import { Icon, Modal, Popover } from "../ui";
-import { useIsPhone } from "../views/IssueQuickBar";
+import { Icon, Modal } from "../ui";
+import { MenuButton } from "../views/kit/Menu";
 import { copyText, createToken, type MintedToken } from "./client";
 import { sectionUrl } from "./llms-sections";
-import { DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, TOKEN_PLACEHOLDER, scopeSummary } from "./model";
+import { DEFAULT_LIFETIME_DAYS, TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import type { PromptContext } from "./prompts";
 import type { AgentTarget } from "./targets";
 
 export type { AgentTarget } from "./targets";
 export * from "./targets";
 
-const LABEL_KEY = "jirafhir.agentLabel";
 const NO_TOKEN = "none";
 const LIFETIMES = [1, 7, 30, 90, DEFAULT_LIFETIME_DAYS];
 const lifetimeName = (d: number) => (d === 365 ? "1 year" : d === 1 ? "1 day" : `${d} days`);
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-
-/** The agent glyph: a small robot head. Used only for this menu. */
-export function AgentIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden className="icon">
-      <path d="M5 5.5h6A1.5 1.5 0 0 1 12.5 7v4a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 11V7A1.5 1.5 0 0 1 5 5.5zM8 5.5V3.25M1.75 8.5v1.5M14.25 8.5v1.5" />
-      <circle cx="8" cy="2.6" r=".9" fill="currentColor" stroke="none" />
-      <circle cx="6.25" cy="9" r="1" fill="currentColor" stroke="none" />
-      <circle cx="9.75" cy="9" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
+/** "Agent (<page title>)", within the server's 60 characters. */
+export const agentLabel = (title: string) => `Agent (${title.length > 51 ? `${title.slice(0, 50)}…` : title})`;
 
 /** "Demo User via agent (Claude)": shown wherever a write made with a token is listed. */
 export function ViaAgent({ via }: { via?: { label: string; device?: string } }) {
@@ -52,126 +39,94 @@ function useOwner() {
 }
 
 function context(owner: string, scope: string, label: string, days: number, token?: string, subscribe?: PromptContext["subscribe"], presence?: boolean): PromptContext {
-  return { ...baseContext(owner, scope, label, days, token), ...(subscribe ? { subscribe } : {}), ...(presence ? { presence } : {}) };
-}
-function baseContext(owner: string, scope: string, label: string, days: number, token?: string): PromptContext {
   const origin = location.origin;
-  if (scope === NO_TOKEN) return { origin };
-  return { origin, token: token ?? TOKEN_PLACEHOLDER, scope, ownerName: owner, label, expires: new Date(Date.now() + days * 864e5).toISOString() };
+  const base: PromptContext = scope === NO_TOKEN ? { origin } : { origin, token: token ?? TOKEN_PLACEHOLDER, scope, ownerName: owner, label, expires: new Date(Date.now() + days * 864e5).toISOString() };
+  return { ...base, ...(subscribe ? { subscribe } : {}), ...(presence ? { presence } : {}) };
 }
 
-async function mint(scope: string, label: string, days: number): Promise<MintedToken> {
-  return createToken({ label, scope, expiresInDays: days });
-}
+const mint = (scope: string, label: string, days: number): Promise<MintedToken> => createToken({ label, scope, expiresInDays: days });
+const manage = { label: "Manage tokens", run: () => navigate("/settings/agent-tokens") };
 
-export function AgentMenu({ target, className = "" }: { target: AgentTarget; className?: string }) {
-  const [open, setOpen] = useState(false);
+export function AgentMenu({ target }: { target: AgentTarget }) {
   const [preview, setPreview] = useState(false);
-  const btn = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const phone = useIsPhone();
   const owner = useOwner();
   const narrowest = target.scopes[0];
-  const label = () => localStorage.getItem(LABEL_KEY) || DEFAULT_LABEL;
+  const label = agentLabel(target.title);
+  const subscribe = target.subscribe ? "sse" as const : undefined;
 
-  useEffect(() => { if (open) requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus()); }, [open]);
-  const onKey = (e: React.KeyboardEvent) => {
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const go = (k: number) => { e.preventDefault(); items[(k + items.length) % items.length]?.focus(); };
-    if (e.key === "ArrowDown") go(at + 1);
-    else if (e.key === "ArrowUp") go(at - 1);
-    else if (e.key === "Home") go(0);
-    else if (e.key === "End") go(items.length - 1);
-    else if (e.key === "Tab") setOpen(false);
-  };
-  const close = () => setOpen(false);
-  const manage = { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") };
-
-  const copyPrompt = async () => {
-    close();
-    if (!phone) { setPreview(true); return; }
-    // Phones: copy at once. With an account and a narrow scope, the prompt carries a new token.
+  const copyOnboarding = async () => {
+    // Without an account (or a page with no scope of its own) the prompt goes without a token.
     if (!owner.signedIn || !narrowest) {
-      try { await copyText(target.prompt(context(owner.name, NO_TOKEN, "", 0))); toast(`Copied a prompt for the ${target.what} without a token (it can read, not write)${owner.signedIn ? "" : "; choose an account to include one"}`, "success"); }
-      catch (e: any) { toast(`Could not copy: ${e.message}`, "error"); }
+      try {
+        await copyText(target.prompt(context(owner.name, NO_TOKEN, "", 0, undefined, subscribe)));
+        if (!owner.signedIn) toast("Copied onboarding prompt without a token · choose an account for write access", "success", { label: "Choose account", run: () => { requireAccount(); } });
+        else toast("Copied onboarding prompt without a token (this page has no narrower scope; use Customize… for one)", "success");
+      } catch (e: any) { toast(`Could not copy: ${e.message}`, "error"); }
       return;
     }
-    const l = label(), days = DEFAULT_LIFETIME_DAYS;
-    const tok = mint(narrowest, l, days);
+    const tok = mint(narrowest.value, label, DEFAULT_LIFETIME_DAYS);
     try {
-      await copyText(tok.then((t) => target.prompt(context(owner.name, narrowest, l, days, t.token))));
-      const t = await tok;
-      toast(`Copied a prompt for the ${target.what} with a new token “${t.label}” (${t.scope}), valid until ${shortDate(t.expires)}`, "success", manage);
+      await copyText(tok.then((t) => target.prompt(context(owner.name, narrowest.value, label, DEFAULT_LIFETIME_DAYS, t.token, subscribe))));
+      await tok;
+      toast(`Copied onboarding prompt with a token for ${narrowest.name} (valid 1 year)`, "success", manage);
     } catch (e: any) { toast(`Could not copy the prompt: ${e.message}`, "error"); }
   };
   const copyToken = async () => {
-    close();
-    if (!owner.signedIn) { if (!(await requireAccount())) return; }
-    if (!narrowest) { setPreview(true); return; } // only "account" fits: that needs the explicit opt-in in the preview
-    const l = label();
-    const tok = mint(narrowest, l, DEFAULT_LIFETIME_DAYS);
+    if (!owner.signedIn && !(await requireAccount())) return;
+    if (!narrowest) { setPreview(true); return; } // only "account" fits: that needs the explicit choice in Customize
+    const tok = mint(narrowest.value, label, DEFAULT_LIFETIME_DAYS);
     try {
       await copyText(tok.then((t) => t.token));
       const t = await tok;
-      toast(`Copied a new token “${t.label}” for ${t.scope}, valid until ${shortDate(t.expires)}. It is shown only once.`, "success", manage);
+      toast(`Copied a new token for ${narrowest.name}, valid until ${shortDate(t.expires)}. It is shown only once.`, "success", manage);
     } catch (e: any) { toast(`Could not create the token: ${e.message}`, "error"); }
   };
   const copyCurl = async () => {
-    close();
     try { await copyText(target.curl(location.origin)); toast("Copied the curl command (set JIRAFHIR_TOKEN for writes)", "success"); }
     catch (e: any) { toast(`Could not copy: ${e.message}`, "error"); }
   };
-
+  const hint = !owner.signedIn ? "Without a token: choose an account for write access"
+    : narrowest ? `With a new token for ${narrowest.name}, valid 1 year` : "Without a token: this page has no narrower scope";
   return (
     <>
-      <button ref={btn} type="button" className={`icon-btn agent-btn ${open ? "open" : ""} ${className}`} onClick={() => setOpen((o) => !o)}
-        aria-label={`Hand this ${target.what} to an agent`} title="Hand this to an agent" aria-haspopup="menu" aria-expanded={open}>
-        <AgentIcon size={18} />
-      </button>
-      {open && (
-        <Popover anchor={btn.current} onClose={close} width={300} align="right">
-          <div ref={menu} role="menu" aria-label="Agent" className="agent-menu" onKeyDown={onKey}>
-            <div className="agent-menu-head"><AgentIcon size={14} /> Hand this {target.what} to an agent</div>
-            <button role="menuitem" className="menu-item" onClick={copyPrompt}><b>Copy prompt</b><span className="muted small">Goal, requests and rules{phone ? (owner.signedIn && narrowest ? ", with a new token" : "") : "; preview first"}</span></button>
-            <button role="menuitem" className="menu-item" onClick={copyToken}>Copy token<span className="muted small">{narrowest ? scopeSummary(narrowest) : "Choose a scope first"}</span></button>
-            <button role="menuitem" className="menu-item" onClick={copyCurl}>Copy curl<span className="muted small">The main request</span></button>
-            <a role="menuitem" className="menu-item" href={sectionUrl(location.origin, target.section)} target="_blank" rel="noreferrer" onClick={close}>Open the llms.txt section <Icon name="external" size={12} /><span className="muted small">/llms-full.txt?section={target.section}</span></a>
-            <a role="menuitem" className="menu-item agent-menu-foot" href="/settings/agent-tokens" onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); close(); navigate("/settings/agent-tokens"); }}>Manage agent tokens</a>
-          </div>
-        </Popover>
-      )}
+      <MenuButton label="Agent" className="btn btn-sm agent-btn" width={300} items={[
+        { label: "Copy agent onboarding prompt", hint, run: copyOnboarding },
+        { label: "Customize…", hint: "Scope, lifetime, label and text", run: () => setPreview(true) },
+        { label: "Copy token only", run: copyToken },
+        { label: "Copy curl", run: copyCurl },
+        { label: "Open llms.txt", href: "/llms.txt" },
+      ]}>Agent <Icon name="chevron" size={12} /></MenuButton>
       {preview && <AgentPreview target={target} onClose={() => setPreview(false)} />}
     </>
   );
 }
 
-/** The desktop preview: label, scope (narrowest first), lifetime and the editable prompt, then Copy. */
+/** Customize…: label, scope (narrowest first), lifetime and the editable prompt, then Copy. */
 export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose: () => void }) {
   const owner = useOwner();
-  const [label, setLabel] = useState(() => localStorage.getItem(LABEL_KEY) || DEFAULT_LABEL);
-  const [scope, setScope] = useState(() => (owner.signedIn ? target.scopes[0] ?? NO_TOKEN : NO_TOKEN));
+  const defaultLabel = agentLabel(target.title);
+  const [label, setLabel] = useState(defaultLabel);
+  const [scope, setScope] = useState(() => (owner.signedIn ? target.scopes[0]?.value ?? NO_TOKEN : NO_TOKEN));
   const [days, setDays] = useState(DEFAULT_LIFETIME_DAYS);
-  const [subscribe, setSubscribe] = useState<"" | "sse" | "rest-hook">("");
+  const [subscribe, setSubscribe] = useState<"" | "sse" | "rest-hook">(target.subscribe ? "sse" : "");
   const [presence, setPresence] = useState(false);
   useEffect(() => { if (scope === NO_TOKEN && subscribe === "rest-hook") setSubscribe("sse"); }, [scope]);
-  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || DEFAULT_LABEL, days, undefined, subscribe || undefined, presence)), [target, owner.name, scope, label, days, subscribe, presence]);
+  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || defaultLabel, days, undefined, subscribe || undefined, presence)), [target, owner.name, scope, label, days, subscribe, presence]);
   const [text, setText] = useState(built);
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<MintedToken | "plain" | null>(null);
   useEffect(() => { if (!edited) setText(built); }, [built]);
-  useEffect(() => { if (owner.signedIn && scope === NO_TOKEN && target.scopes[0]) setScope(target.scopes[0]); }, [owner.signedIn]);
+  useEffect(() => { if (owner.signedIn && scope === NO_TOKEN && target.scopes[0]) setScope(target.scopes[0].value); }, [owner.signedIn]);
 
   const options = [
-    ...target.scopes.map((s) => ({ value: s, name: s.split(":")[0] === "form" ? "This form" : s.startsWith("issue:") ? "This issue" : "This space", hint: scopeSummary(s) })),
+    ...target.scopes.map((s) => ({ value: s.value, name: s.name[0].toUpperCase() + s.name.slice(1), hint: scopeSummary(s.value) })),
     { value: "account", name: "My whole account", hint: `${scopeSummary("account")}: only if the agent needs it` },
     { value: NO_TOKEN, name: "No token", hint: "The agent can read everything but write nothing" },
   ];
   const copy = async () => {
     setBusy(true);
-    const l = label.trim() || DEFAULT_LABEL;
-    localStorage.setItem(LABEL_KEY, l);
+    const l = label.trim() || defaultLabel;
     try {
       if (scope === NO_TOKEN) { await copyText(text); setDone("plain"); }
       else {
@@ -183,8 +138,8 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
     setBusy(false);
   };
   return (
-    <Modal onClose={onClose} label="Copy a prompt for an agent" width={860} className="agent-preview">
-      <div className="modal-head"><h2 className="row gap-sm"><AgentIcon size={20} /> Prompt for the {target.what}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+    <Modal onClose={onClose} label="Customize the agent onboarding prompt" width={860} className="agent-preview">
+      <div className="modal-head"><h2>Onboarding prompt for the {target.what}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
       <div className="modal-body">
         {done ? (
           <div className="agent-done" role="status">
@@ -207,7 +162,7 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
           <div className="agent-settings">
             <label className="agent-field"><span className="field-label">Agent label</span>
               <input className="input" value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} disabled={scope === NO_TOKEN} aria-describedby="agent-label-hint" />
-              <span id="agent-label-hint" className="muted small">Shown as “{owner.name || "you"} via agent ({label.trim() || DEFAULT_LABEL})”</span>
+              <span id="agent-label-hint" className="muted small">Shown as “{owner.name || "you"} via agent ({label.trim() || defaultLabel})”</span>
             </label>
             <fieldset className="agent-field agent-scopes">
               <legend className="field-label">Token scope</legend>

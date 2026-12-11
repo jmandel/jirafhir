@@ -8,10 +8,15 @@
 
 import type { EventPage, KeyDate, KeyDateKind, Lead, Scenario, Track } from "./model";
 import { slug } from "../forms/model";
+import { textToMarkdown } from "./text";
 
 const s = (v: any): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const URL_RE = /https?:\/\/[^\s)]+/i;
 const firstUrl = (v?: string) => v?.match(URL_RE)?.[0];
+/** A free-text field as Markdown (lists recovered, text.ts). */
+const md = (v: any) => { const t = s(v); return t && (textToMarkdown(t) || undefined); };
+/** A scenario step field, without the template's label repeated as its first line ("Action:", "Success Criteria"). */
+const stepMd = (v: any) => md(s(v)?.replace(/^(?:Actions?|Precondition(?:\(s\)|s)?|Success Criteria|Bonus points?|Steps|Test scripts?):?[ \t]*(?:\n|$)/i, ""));
 
 /**
  * What the extraction dropped but the reviewer's notes quote, restored as written on the page: OHIA's
@@ -50,9 +55,9 @@ export function trackFromSource(x: any, templates?: any): Track {
   const platform = s(k.platform);
   const t: Track = {
     title: s(x.title) ?? "",
-    shortDescription: s(x.shortDescription), longDescription: s(x.longDescription), type: s(x.type),
+    shortDescription: md(x.shortDescription), longDescription: md(x.longDescription), type: s(x.type),
     ...(report && /^https?:\/\//.test(report) ? { trackReport: report } : { trackReportText: report }),
-    workGroup: s(x.associatedWorkGroup), relatedTracks: s(x.relatedTracks), callForParticipants: s(x.callForParticipants), prerequisites: s(x.prerequisites),
+    workGroup: md(x.associatedWorkGroup), relatedTracks: md(x.relatedTracks), callForParticipants: md(x.callForParticipants), prerequisites: md(x.prerequisites),
     leads: (x.trackLeads || []).map((l: any): Lead => ({ name: s(l.name) ?? "", email: s(l.email), org: s(l.org), note: s(l.note) })),
     leadEmails: s(x.trackLeadEmailsRaw),
     specifications: (x.specifications || []).map((v: any) => ({ label: s(v.label), url: s(v.url) ?? linkFor(x.links, v.label) })),
@@ -63,16 +68,16 @@ export function trackFromSource(x: any, templates?: any): Track {
       platform: platform === "other" ? "Other" : platform,
       link: s(k.joinLink), meetingId: s(k.meetingId), passcode: s(k.passcode),
       recording: recUrl, recordingText: rec && rec !== recUrl ? rec : undefined,
-      slides: s(k.agendaOrSlides) ?? s(k.slidesLinkAsPosted), asWritten: s(k.raw),
+      slides: s(k.agendaOrSlides) ?? s(k.slidesLinkAsPosted), asWritten: md(k.raw),
     },
-    roles: (x.systemRoles || []).map((r: any) => ({ name: s(r.name) ?? "", description: s(r.description) })),
+    roles: (x.systemRoles || []).map((r: any) => ({ name: s(r.name) ?? "", description: md(r.description) })),
     scenarios: (x.scenarios || []).map((v: any): Scenario => ({
-      name: s(v.name) ?? "", description: s(v.description), roles: [],
-      steps: (v.steps || []).map((st: any) => ({ action: s(st.action), precondition: s(st.precondition), successCriteria: s(st.successCriteria), bonus: s(st.bonusPoint), testScripts: s(st.testScripts) }))
+      name: s(v.name) ?? "", description: md(v.description), roles: [],
+      steps: (v.steps || []).map((st: any) => ({ action: stepMd(st.action), precondition: stepMd(st.precondition), successCriteria: stepMd(st.successCriteria), bonus: stepMd(st.bonusPoint), testScripts: stepMd(st.testScripts) }))
         .filter((st: any) => Object.values(st).some(Boolean)), // a step with nothing in it is not stored by the form
     })),
-    testScripts: s(x.testScripts), testingTools: (x.testingTools || []).map(s).filter(Boolean), security: s(x.securityConsiderations),
-    otherSections: Object.entries(x.otherSections || {}).map(([heading, text]) => ({ heading, text: s(text) })),
+    testScripts: md(x.testScripts), testingTools: (x.testingTools || []).map(s).filter(Boolean), security: md(x.securityConsiderations),
+    otherSections: Object.entries(x.otherSections || {}).map(([heading, text]) => ({ heading, text: md(text) })),
     links: (x.links || []).map((l: any) => ({ label: s(l.label), url: s(l.url) })),
   };
   RESTORE[x.confluencePageId]?.(t, templates);
@@ -123,12 +128,12 @@ export function eventFromSource(e: any): EventPage {
   const leadDates: KeyDate[] = (e.trackLeadKeyDates || []).map((d: any): KeyDate => ({
     kind: keyDateKind(d.event), label: d.event, audience: "track-leads",
     start: d.date ?? d.dateRange?.[0], end: d.dateRange?.[1], asWritten: s(d.asWritten), link: s(d.joinUrl),
-    agenda: d.agenda || [], notes: s(d.instructions), resources: res(d.resources),
+    agenda: d.agenda || [], notes: md(d.instructions), resources: res(d.resources),
   }));
   const partDates: KeyDate[] = (e.participantTimeline || []).map((d: any): KeyDate => ({
     kind: keyDateKind(d.event), label: d.event, audience: "participants",
     start: d.date ?? d.dateRange?.[0], end: d.dateRange?.[1], asWritten: [d.time, d.joinLabel].filter(Boolean).join(" · ") || undefined,
-    link: s(d.joinUrl), agenda: [], notes: s(d.note), resources: res(d.resources),
+    link: s(d.joinUrl), agenda: [], notes: md(d.note), resources: res(d.resources),
   }));
   // The participants' copy of the kickoff window and event dates repeats the leads' rows; keep their own wording as "other".
   for (const d of partDates) if (d.kind === "kickoff-window" || d.kind === "event") d.kind = "other";
@@ -137,7 +142,7 @@ export function eventFromSource(e: any): EventPage {
     name: e.name, shortName: s(e.shortName), number: m ? Number(m[1]) : undefined, status: "confirmed" as const,
     start: e.dates?.start, end: e.dates?.end, datesAsWritten: s(e.dates?.asWritten), format: s(e.format), url: s(e.url),
     administrator: { name: s(e.administrator?.name), role: s(e.administrator?.role), emails: e.administrator?.emails || [] },
-    expectation: s(e.expectation),
+    expectation: md(e.expectation),
     registration: { url: s(e.registration?.url), earlyBird: s(e.registration?.earlyBirdCutoff), earlyBirdAsWritten: s(e.registration?.earlyBirdAsWritten), fees: s(e.registration?.fees) },
     keyDates: [...leadDates, ...partDates].sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "")),
     links: (e.links || []).map((l: any) => ({ label: l.label, url: s(l.url), note: s(l.note) })),
@@ -146,7 +151,8 @@ export function eventFromSource(e: any): EventPage {
 }
 
 // ---------- SMART Imaging Access (candidate standalone event) ----------
-const basisOf = (b?: string): KeyDate["basis"] => (/inferred/i.test(b ?? "") ? "inferred" : /derived/i.test(b ?? "") ? "derived" : "stated");
+// smart-imaging.json tags each value with its basis (stated, derived, inferred) and source page ids. The
+// pages carry the values only; where they came from is in the records' import-source extension.
 
 export function smartImagingEvent(x: any): EventPage {
   const ev = x.event, b = x.ballot;
@@ -157,31 +163,30 @@ export function smartImagingEvent(x: any): EventPage {
     administrator: { name: s(ev.proposedBy?.value), role: "Proposed by", emails: [] },
     registration: {},
     keyDates: [
-      ...blocks.map((bl: any): KeyDate => ({ kind: "event", label: `Testing session ${bl.start}–${bl.end} ${bl.tz}`, audience: "everyone", start: ev.date.value, asWritten: s(ev.schedule?.asWritten), agenda: [], basis: basisOf(ev.schedule?.basis), notes: `Source: ${ev.schedule?.source}`, resources: [] })),
-      { kind: "other", label: "Check in on the candidate event (Dec 17 call)", audience: "everyone", start: "2026-12-17", asWritten: s(ev.nextCheckIn?.value), agenda: [], basis: basisOf(ev.nextCheckIn?.basis), notes: `Source: ${ev.nextCheckIn?.source}`, resources: [] },
-      { kind: "ballot", label: "Requested ballot open (STU)", audience: "everyone", start: b?.requestForm?.requestedOpenDate, agenda: [], basis: "stated", notes: `Out-of-cycle request ${b?.outOfCycleRequest?.decision} ${b?.outOfCycleRequest?.vote} (${b?.outOfCycleRequest?.decisionDate}). Source: ${b?.requestForm?.pageId}, ${b?.outOfCycleRequest?.pageId}`, resources: [] },
-      { kind: "other", label: "Ballot scope lock (proposed)", audience: "everyone", asWritten: s(b?.scopeLock?.value), agenda: [], basis: basisOf(b?.scopeLock?.basis), notes: `Source: ${b?.scopeLock?.source}`, resources: [] },
+      ...blocks.map((bl: any): KeyDate => ({ kind: "event", label: `Testing session ${bl.start}–${bl.end} ${bl.tz}`, audience: "everyone", start: ev.date.value, asWritten: s(ev.schedule?.asWritten), agenda: [], resources: [] })),
+      { kind: "other", label: "Check in on the candidate event (Dec 17 call)", audience: "everyone", start: "2026-12-17", asWritten: s(ev.nextCheckIn?.value), agenda: [], resources: [] },
+      { kind: "ballot", label: "Requested ballot open (STU)", audience: "everyone", start: b?.requestForm?.requestedOpenDate, agenda: [], notes: `Out-of-cycle request ${b?.outOfCycleRequest?.decision} ${b?.outOfCycleRequest?.vote} (${b?.outOfCycleRequest?.decisionDate}).`, resources: [] },
+      { kind: "other", label: "Ballot scope lock (proposed)", audience: "everyone", asWritten: s(b?.scopeLock?.value), agenda: [], resources: [] },
     ],
     links: [], participantChecklist: [], leadChecklist: [],
     notes: [
-      `Status: ${x.status}. ${ev.detailsStatus?.value ?? ""} (source ${ev.detailsStatus?.source})`,
-      `Chat: ${ev.chat?.value ?? ""} (${ev.chat?.basis}; source ${ev.chat?.source})`,
-      `Timing: ${b?.gapBetweenConnectathonAndBallot?.value ?? ""} (${b?.gapBetweenConnectathonAndBallot?.basis})`,
+      `Status: ${x.status}. ${ev.detailsStatus?.value ?? ""}`,
+      `Chat: ${ev.chat?.value ?? ""}`,
+      `Timing: ${b?.gapBetweenConnectathonAndBallot?.value ?? ""}`,
     ].join("\n\n"),
   });
 }
 
-/** The SMART Imaging track page, drafted from the IG proposal and call notes. Derived roles and scenarios are marked proposed. */
+/** The SMART Imaging track page, drafted from the IG proposal and call notes. Its roles and scenarios are marked proposed. */
 export function smartImagingTrack(x: any): Track {
   const sp = x.specification, fm = x.fmm2Requirement, ei = x.expectedImplementers;
   return strip({
     title: "SMART Imaging Access",
     shortDescription: `Test ${sp.title} (${sp.igProposal?.packageId}) across independent implementations ahead of the requested ${x.ballot?.requestForm?.requestedOpenDate} STU ballot, to document FMM 2 evidence.`,
     longDescription: [
-      `${fm.statement} (${fm.basis}; source ${fm.source})`,
+      fm.statement,
       `Coverage areas: ${(fm.coverageAreas || []).join("; ")}.`,
       `Open technical issues: ${x.openTechnicalIssues?.status?.value ?? ""}`,
-      `Drafted by the import from ${(x.legend && "smart-imaging.json") || "sources"}; roles and scenarios are derived and marked proposed until the track confirms them.`,
     ].join("\n\n"),
     type: "Test an Implementation Guide",
     workGroup: sp.pss?.sponsor,
@@ -189,22 +194,23 @@ export function smartImagingTrack(x: any): Track {
     leads: [],
     specifications: [
       { label: `${sp.title} (current build)`, url: sp.currentDraft?.url },
-      { label: `IG canonical ${sp.igProposal?.canonical}`, url: sp.igProposal?.canonical },
       { label: sp.pss?.id, url: sp.pss?.url },
       { label: "Reference implementation (viewer)", url: sp.referenceImplementation?.url },
     ],
-    expectedParticipants: (ei?.pss2803?.orgs || []).map((o: string) => `${o} (expected implementer per ${sp.pss?.id})`),
+    expectedParticipants: ei?.pss2803?.orgs || [],
     zulip: [{ label: x.event?.chat?.value }],
     kickoff: {},
-    roles: (x.systemRoles || []).map((r: any) => ({ name: r.role, description: `${r.description} (${r.basis}; source ${r.source})`, status: "proposed" as const })),
+    roles: (x.systemRoles || []).map((r: any) => ({ name: r.role, description: r.description, status: "proposed" as const })),
     scenarios: (x.candidateScenarios?.items || []).map((c: any): Scenario => ({
-      name: c.name, description: [c.from, `Derived; source ${c.source}`].filter(Boolean).join(". "), roles: [], status: "proposed", steps: [],
+      name: c.name, description: c.from && `${c.from}.`, roles: [], status: "proposed", steps: [],
     })),
-    scenarioNotes: `Scenarios: ${x.candidateScenarios?.basis}. Success criteria are decision D8.`,
+    scenarioNotes: "None of these scenarios is defined for the event yet. Success criteria are decision D8.",
     testingTools: [sp.referenceImplementation?.url && `Reference imaging server and viewer: ${sp.referenceImplementation.url}`].filter(Boolean),
     otherSections: [
       { heading: "Ballot timeline", text: [`Requested ballot open: ${x.ballot?.requestForm?.requestedOpenDate} (${x.ballot?.requestForm?.ballotLevel})`, `Approval: ${x.ballot?.outOfCycleRequest?.decision} ${x.ballot?.outOfCycleRequest?.vote}`, `Scope lock: ${x.ballot?.scopeLock?.value}`].join("\n") },
-      { heading: "Call attendee organizations", text: Object.entries(ei?.callAttendeeOrgs?.bySource || {}).map(([k, v]) => `${k}: ${(v as string[]).join(", ")}`).join("\n") + `\n(${ei?.callAttendeeOrgs?.basis})` },
+      { heading: "Implementation guide", text: `Package ${sp.igProposal?.packageId}, canonical ${sp.igProposal?.canonical}, FHIR ${sp.igProposal?.fhirVersion}.` },
+      // bySource keys are "<page id> (<call date>)": the date is what the page shows.
+      { heading: "Call attendee organizations", text: Object.entries(ei?.callAttendeeOrgs?.bySource || {}).map(([k, v]) => `Call on ${/\d{4}-\d{2}-\d{2}/.exec(k)?.[0] ?? k}: ${(v as string[]).join(", ")}`).join("\n") + "\nAttendance at a call is not a commitment to test." },
     ],
     links: (x.openTechnicalIssues?.github || []).map((g: any) => ({ label: `#${g.number} ${g.title}`, url: g.url })),
   });

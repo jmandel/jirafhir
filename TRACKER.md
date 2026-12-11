@@ -71,3 +71,19 @@ Design: docs/realtime-design.md (decided: stored Subscriptions everywhere; Markd
 Connectathon simplified Dec 11: event page = next date + plain track list; track page = summary, links, roles, scenarios, sign-up; results / report-out / FMM 2 / readiness deleted (code and data). Production cleanup removed 27 result forms, the report-out form, 7 example results and 35 Provenance (backup ~/backups/hapi-20261211-1832.sql.gz).
 
 Decided Dec 11: Connectathon track/event pages become wiki pages (Composition); E4 co-editing targets wiki pages first; kickoff becomes an Appointment in the Calendar round.
+
+# Chrome cleanup (Dec 2026, branch ws-chrome)
+
+Decided Dec 11 (user: header controls are a mess, the agent pivot is unfindable, FHIR traffic / console / Issue|FHIR overlap; less is more).
+
+| Item | Status |
+|---|---|
+| One header row on every object page (`src/views/kit/PageHeader.tsx`): presence, Edit (wiki, event and track pages; a form's Build tab), Agent ▾, ⋯ (View as FHIR, Copy link, History, Delete). Deleted: robot glyph button, Issue/FHIR toggle and FhirView, console/copy-link/trash icons, "Edit track page"/"Edit event page" links, the space tabs' FHIR pill, the forms list FHIR button | done |
+| Agent ▾ one-click onboarding prompt (token of the narrowest scope, 1 year, "Agent (<title>)"); Customize…, Copy token only, Copy curl, Open llms.txt. Prompts gained About JiraFHIR / This page + current state / Access with the token / safety rules / Get told about changes; event and track prompts include their page's draft and publish requests | done |
+| `/fhir` page: Query (old console + Validate and field table for known kinds) and Traffic (this tab's requests). Deleted: bottom inspector drawer and its `i` key, `f` key. `/fhir-console` redirects. Server serves the app at `/fhir` for browser page loads only | done |
+| Top bar: logo, Inbox, Search, Create, account menu (FHIR, How it works, Agent tokens, Keyboard shortcuts, Live updates). Stream notice only while disconnected. Deleted: live, inspector and keyboard icon buttons; sidebar FHIR console and How it works links | done |
+| Connectathon import: page text carries values only (no basis or source-page tags); Links rows labelled by what each link is (`src/connectathon/linkLabels.ts`); Confluence text becomes Markdown with lists recovered (`src/connectathon/text.ts`). Test server re-imported | done |
+
+Production: deploy; then re-run the import over the tunnel (`ssh -N -L 18080:localhost:8080 jirafhir.exe.xyz &`, `bun scripts/import-connectathon.ts http://localhost:18080/fhir --dry-run`, then without `--dry-run`; expect about 30 Compositions and 6 Groups updated, 0 Questionnaires; pages published in the app are kept and listed). No conformance or migration step.
+
+Open: the SIA decision and proposal Tasks (issue descriptions written by the import) still carry "Basis:/Evidence:" and source page ids; `KeyDate.basis` can go once `scripts/migrate-pages.ts` stops reading it.

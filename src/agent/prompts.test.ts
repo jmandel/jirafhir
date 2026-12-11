@@ -10,7 +10,7 @@ import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePr
 const O = "https://jf.test";
 const form = (): Questionnaire => ({ ...igpBugReport(), id: "igp-bug" });
 const withToken = (scope: string): PromptContext => ({ origin: O, token: TOKEN_PLACEHOLDER, scope, ownerName: "Demo User", label: "Claude in VS Code", expires: "2027-12-11T00:00:00Z" });
-const SECTIONS = ["# Goal", "# Pointers", "# Requests", "# Rules", "# Auth", "# Verify"];
+const SECTIONS = ["# About JiraFHIR", "# This page", "# Goal", "# Access", "# Requests", "# Rules", "# Get told about changes", "# Verify"];
 /** Every ```http block's JSON body. */
 const bodies = (p: string) => [...p.matchAll(/```http\n[\s\S]*?\n\n(\{[\s\S]*?\n\})\n```/g)].map((m) => JSON.parse(m[1]));
 /** Leaf string values of a JSON value. */
@@ -20,7 +20,7 @@ describe("form prompt", () => {
   const q = form();
   const p = formPrompt(withToken(`form:${q.url}`), { form: q });
 
-  test("has the six sections in order", () => {
+  test("has the onboarding sections in order", () => {
     const at = SECTIONS.map((s) => p.indexOf(s));
     expect(at.every((x) => x >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -207,7 +207,7 @@ describe("page prompt", () => {
   const raw = pageComposition({ id: "page-x", title: "Track X", space: "grp", sections: markdownToSections("Intro\n\n## Roles\n\n### Client"), author: "u-you" });
   const page = { ...compositionToPage({ ...raw, meta: { versionId: "3" } }) };
   const p = pagePrompt(withToken("space:grp"), { page, draft: { versionId: "2", authors: ["u-you"] } });
-  test("has the six sections; draft, then publish after the person confirms", () => {
+  test("has the onboarding sections; draft, then publish after the person confirms", () => {
     const at = SECTIONS.map((s) => p.indexOf(s));
     expect(at.every((x) => x >= 0)).toBe(true);
     expect(p).toContain("PUT https://jf.test/fhir/Composition/page-x-draft");
@@ -219,5 +219,34 @@ describe("page prompt", () => {
     const d = bodies(p).find((b) => b.id === "page-x-draft");
     expect(d.status).toBe("preliminary");
     expect(d.extension.some((e: any) => e.url.endsWith("/draft-of") && e.valueReference.reference === "Composition/page-x")).toBe(true);
+  });
+});
+
+describe("onboarding prompt", () => {
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, status: "ready", priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
+  const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIG-4", summary: "Fix it" });
+  test("says what JiraFHIR is, links the guide and the section, and describes the page and its state", () => {
+    expect(p).toContain("JiraFHIR is a Jira-style workspace");
+    expect(p).toContain(`${O}/llms.txt`);
+    expect(p).toContain(`${O}/llms-full.txt?section=issues`);
+    expect(p).toContain("The issue SIG-4, “Fix it” in the space SIG");
+    expect(p).toContain("Column todo (Task.status ready), priority High, version 7");
+  });
+  test("carries the token, its scope and what it can't do", () => {
+    expect(p).toContain("Your token: jft_x.secret");
+    expect(p).toContain("Authorization: Bearer jft_x.secret");
+    expect(p).toContain("Scope `issue:t42`");
+    expect(p).toContain("refused with 403");
+  });
+  test("safety rules and subscribing", () => {
+    expect(p).toContain("wait for my OK");
+    expect(p).toContain("POST https://jf.test/fhir/Subscription");
+  });
+  test("a space with a page includes the page's draft and publish requests", () => {
+    const raw = pageComposition({ id: "page-t", title: "Track T", space: "g1", sections: markdownToSections("Intro"), author: "u-you" });
+    const sp = spacePrompt({ origin: O }, { group: { id: "g1" }, key: "T", name: "Track T", kindLabel: "Connectathon track", page: compositionToPage({ ...raw, meta: { versionId: "1" } }), state: ["2 systems signed up"] });
+    expect(sp).toContain("PUT https://jf.test/fhir/Composition/page-t-draft");
+    expect(sp).toContain("2 systems signed up");
+    expect(sp).toContain("subscribe to the topic space-activity");
   });
 });

@@ -53,7 +53,7 @@ export interface Kind<T = any> {
   fhir: {
     /** The field-to-element table of the FHIR view. */
     rows(x: T, r: any): FieldRow[];
-    /** Extra FHIR console shortcuts for this object. */
+    /** Extra FHIR page shortcuts for this object. */
     queries?(x: T, r: any): { label: string; query: string }[];
   };
   activity: {
@@ -73,11 +73,12 @@ export interface Kind<T = any> {
 const registry = new Map<KindId, Kind>();
 export function registerKind<T>(k: Kind<T>) { registry.set(k.id, k as Kind); }
 
-/** The kind a resource belongs to, or a plain fallback so any resource can still be shown and linked. */
-export function kindFor(r: any): Kind {
+/** The registered kind a resource belongs to, if any. */
+export function knownKind(r: any): Kind | undefined {
   for (const k of registry.values()) if (k.resourceType === r?.resourceType && k.matches(r)) return k;
-  return fallbackKind(r?.resourceType ?? "Resource");
 }
+/** The kind a resource belongs to, or a plain fallback so any resource can still be shown and linked. */
+export const kindFor = (r: any): Kind => knownKind(r) ?? fallbackKind(r?.resourceType ?? "Resource");
 
 /** Any other resource: title from title / name / id, no status. */
 export function fallbackKind(resourceType: string): Kind<any> {
@@ -85,7 +86,7 @@ export function fallbackKind(resourceType: string): Kind<any> {
     id: resourceType, name: resourceType, plural: resourceType, resourceType, matches: () => true, parse: (r) => r,
     key: (r) => `${resourceType}/${r.id}`,
     title: (r) => r.title ?? (typeof r.name === "string" ? r.name : r.name?.[0]?.text) ?? r.code?.text ?? `${resourceType}/${r.id}`,
-    href: (r) => `/fhir-console?q=${encodeURIComponent(`${resourceType}/${r.id}`)}`,
+    href: (r) => `/fhir?q=${encodeURIComponent(`${resourceType}/${r.id}`)}`,
     space: () => undefined,
     fhir: { rows: () => [] },
     activity: { comments: true, who: () => undefined, created: (r) => r.meta?.lastUpdated },

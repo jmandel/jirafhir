@@ -1,10 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
-import { fhirRequest, type FhirResponse } from "../fhir";
-import { taskToIssue } from "../model";
+// /fhir: the FHIR page. Query: any read, with the JSON explorer, paging, headers and curl; a
+// resource of a known kind also gets its field-to-element table and Validate. Traffic: every
+// FHIR request this tab has made, with its payloads. (docs/fhir-design.md, "The FHIR page")
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { fhir, fhirLog, fhirRequest, type FhirResponse } from "../fhir";
+import { knownKind, type Kind } from "../kinds";
 import { Link, useLocation, setQuery } from "../router";
-import { Icon } from "../ui";
+import { Icon, Spinner } from "../ui";
 import { JsonView, OutcomeView } from "./JsonView";
-import { AgentMenu, consoleTarget } from "../agent/AgentMenu";
+import { consoleTarget } from "../agent/AgentMenu";
+import { PageHeader, fhirPageUrl } from "./kit/PageHeader";
 
 const EXAMPLES = [
   ["Spaces and their members", "Group?identifier=https://jirafhir.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
@@ -47,7 +51,25 @@ const clean = (p: string) => p.trim().replace(/^(https?:\/\/[^/]+)?\/?(fhir(\/|(
 const SHOW_HEADERS = ["etag", "last-modified", "location", "content-location", "content-type"];
 const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
 
-export function FhirConsole() {
+export function FhirPage() {
+  const { query } = useLocation();
+  const tab = query.get("tab") === "traffic" ? "traffic" : "query";
+  return (
+    <div className="page console-page">
+      <div className="page-head">
+        <PageHeader title={<h1>FHIR</h1>} agent={tab === "query" ? consoleTarget({ path: clean(query.get("q") ?? EXAMPLES[1][1]) }) : undefined} />
+        <p className="muted">The app has no database of its own: everything is a FHIR resource on this server. Query makes any read; Traffic lists every request this tab has made.</p>
+        <nav className="view-tabs" aria-label="FHIR page">
+          <Link to={`/fhir${query.get("q") ? `?q=${encodeURIComponent(query.get("q")!)}` : ""}`} className={`view-tab ${tab === "query" ? "on" : ""}`}>Query</Link>
+          <Link to="/fhir?tab=traffic" className={`view-tab ${tab === "traffic" ? "on" : ""}`}>Traffic</Link>
+        </nav>
+      </div>
+      {tab === "query" ? <Query /> : <Traffic />}
+    </div>
+  );
+}
+
+function Query() {
   const { query } = useLocation();
   // The URL holds the request, so references open with a history entry and Back returns.
   const q = query.get("q") ?? EXAMPLES[1][1];
@@ -71,10 +93,10 @@ export function FhirConsole() {
   const curl = `curl -H 'Accept: application/fhir+json' '${url}'`;
   const body = res?.json;
   const links: any[] = body?.resourceType === "Bundle" ? (body.link || []).filter((l: any) => l.relation !== "self") : [];
-  const task = body?.resourceType === "Task" ? taskToIssue(body) : undefined;
+  const kind = body?.resourceType && body.id && res?.ok ? knownKind(body) : undefined;
+  const item = kind ? kind.parse(body) : undefined;
   return (
-    <div className="page console-page">
-      <div className="page-head"><div className="row"><h1>FHIR console</h1><div className="grow" /><AgentMenu target={consoleTarget({ path: clean(q), resourceType: body?.resourceType, total: body?.total })} /></div><p className="muted">The app has no database of its own. Try the same reads it makes; the proxy is read-only for anything except Task, Communication and Basic.</p></div>
+    <>
       <form className="console-form" onSubmit={(e) => { e.preventDefault(); open(path); }}>
         <span className="mono muted">GET /fhir/</span>
         <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false} aria-label="FHIR request path" />
@@ -93,7 +115,7 @@ export function FhirConsole() {
                 <span className={`console-code ${res.ok ? "ok" : "bad"}`}>{res.status || "network error"} {res.statusText}</span>
                 <span className="muted small">{res.ms} ms · {kb(res.bytes)}{body?.resourceType === "Bundle" && ` · ${body.total != null ? `total ${body.total}` : `${body.entry?.length ?? 0} entries`}`}</span>
                 <span className="grow" />
-                {task && <Link to={`/browse/${task.key}`} className="btn btn-sm">Open {task.key} as issue</Link>}
+                {kind && <Link to={kind.href(item)} className="btn btn-sm">Open as {kind.name.toLowerCase()}</Link>}
                 <a className="btn btn-sm" href={url} target="_blank" rel="noreferrer"><Icon name="external" size={12} /> Raw</a>
                 <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(curl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}><Icon name="copy" size={12} /> {copied ? "Copied" : "Copy curl"}</button>
               </div>
@@ -106,6 +128,7 @@ export function FhirConsole() {
                   {links.map((l) => <button key={l.relation} className="btn btn-sm" onClick={() => open(l.url)} title={l.url}>{l.relation}</button>)}
                 </div>
               )}
+              {kind && <KnownResource kind={kind} item={item} r={body} open={open} />}
               {body?.resourceType === "OperationOutcome" && <OutcomeView outcome={body} />}
               {typeof body === "string" ? <pre className="json tall">{body}</pre> : <JsonView value={body} onOpen={open} className="tall" />}
             </div>
@@ -116,6 +139,100 @@ export function FhirConsole() {
             <tbody>{MAPPING.map(([a, b, c]) => <tr key={a}><td>{a}</td><td className="mono">{b}</td><td className="muted">{c}</td></tr>)}</tbody>
           </table></div>
         </div>
+      </div>
+    </>
+  );
+}
+
+/** "extension: sprint" links to the extension's StructureDefinition, which this server publishes. */
+function extLink(path: string, open: (p: string) => void) {
+  const m = /^extension: ([\w-]+)(.*)$/.exec(path);
+  if (!m) return path;
+  return <>extension: <a href={fhirPageUrl(`StructureDefinition/${m[1]}`)} onClick={(e) => { e.preventDefault(); open(`StructureDefinition/${m[1]}`); }}>{m[1]}</a>{m[2]}</>;
+}
+
+/** A resource of a known kind: related reads, Validate, and where each of its fields lives. */
+function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: any; open: (p: string) => void }) {
+  const ref = `${r.resourceType}/${r.id}`;
+  const [validation, setValidation] = useState<{ profile: boolean; outcome?: any; busy?: boolean } | null>(null);
+  useEffect(() => setValidation(null), [ref, r.meta?.versionId]);
+  const validate = async (profile: boolean) => {
+    setValidation({ profile, busy: true });
+    // $validate answers with an OperationOutcome (with an error status if HAPI finds errors).
+    const outcome = await fhir("POST", `${r.resourceType}/$validate${profile ? `?profile=${encodeURIComponent(kind.profile!)}` : ""}`, r)
+      .catch((e) => e.outcome ?? { issue: [{ severity: "error", diagnostics: e.message }] });
+    setValidation({ profile, outcome });
+  };
+  const profileId = kind.profile?.split("/").pop();
+  const rows = kind.fhir.rows(item, r);
+  const related = [
+    { label: "_history", query: `${ref}/_history` },
+    { label: "Provenance", query: `Provenance?target=${ref}&_include=Provenance:agent&_sort=-recorded` },
+    ...(kind.activity.comments ? [{ label: "Comments", query: `Communication?part-of=${ref}&_include=Communication:sender` }] : []),
+    ...(kind.fhir.queries?.(item, r) ?? []),
+  ];
+  return (
+    <div className="known-resource">
+      <div className="row wrap gap-sm">
+        <span className="muted small">Related</span>
+        {related.map((x) => <button key={x.label} className="btn btn-sm" onClick={() => open(x.query)} title={x.query}>{x.label}</button>)}
+      </div>
+      <div className="row wrap gap-sm">
+        <span className="muted small">Validate</span>
+        {kind.profile && <button className="btn btn-sm" onClick={() => validate(true)} disabled={validation?.busy}>Against the {kind.name.toLowerCase()} profile</button>}
+        <button className="btn btn-sm" onClick={() => validate(false)} disabled={validation?.busy}>As a base R4 {r.resourceType}</button>
+        {kind.profile && <button className="btn btn-sm" onClick={() => open(`StructureDefinition/${profileId}`)}>View the profile</button>}
+      </div>
+      {validation && (
+        <div className="fhir-validate">
+          <p className="muted small"><code>POST {r.resourceType}/$validate{validation.profile ? `?profile=…/StructureDefinition/${profileId}` : ""}</code> with the resource below.
+            {r.resourceType === "Task" && <>{" "}Labels are free text, so a label missing from the label code system is only a warning.</>}</p>
+          {validation.busy ? <Spinner /> : <OutcomeView outcome={validation.outcome} />}
+        </div>
+      )}
+      {rows.length > 0 && (
+        <details className="fhir-map-details" open>
+          <summary>Where each {kind.name.toLowerCase()} field lives</summary>
+          <div className="table-scroll"><table className="issue-table mapping fhir-map">
+            <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>
+            <tbody>{rows.map((x) => <tr key={x.field}><td>{x.field}</td><td className="mono">{extLink(x.element, open)}</td><td className="mono ellipsis-cell" title={x.value}>{x.value}</td></tr>)}</tbody>
+          </table></div>
+        </details>
+      )}
+      <p className="muted small">The app saves changes to it with <code>PATCH</code> or <code>PUT {ref}</code> (with <code>If-Match: W/"{r.meta?.versionId}"</code>); a stale version gets 409 Conflict.</p>
+    </div>
+  );
+}
+
+/** Every FHIR request this tab has made (src/fhir.ts keeps the last 200), newest first. */
+function Traffic() {
+  useSyncExternalStore(fhirLog.subscribe, () => fhirLog.entries()[0]?.id + ":" + fhirLog.entries()[0]?.status);
+  const list = fhirLog.entries();
+  const [sel, setSel] = useState<number | null>(null);
+  const cur = list.find((e) => e.id === sel);
+  return (
+    <div className="traffic">
+      <div className="traffic-list" role="listbox" aria-label="Requests">
+        {list.map((e) => (
+          <button key={e.id} role="option" aria-selected={sel === e.id} className={`req ${sel === e.id ? "sel" : ""}`} onClick={() => setSel(e.id)}>
+            <span className={`method m-${e.method}`}>{e.method}</span>
+            <span className="mono ellipsis">{decodeURIComponent(e.url)}</span>
+            <span className={`status ${e.status && e.status >= 400 ? "bad" : ""}`}>{e.status ?? "…"}</span>
+            <span className="muted small">{e.ms != null ? `${e.ms} ms` : ""}</span>
+          </button>
+        ))}
+        {!list.length && <div className="muted pad">No requests yet.</div>}
+      </div>
+      <div className="traffic-detail">
+        {cur ? (
+          <>
+            <div className="mono small pad-b"><b>{cur.method}</b> /fhir/{decodeURIComponent(cur.url)} → {cur.status} {cur.summary && `· ${cur.summary}`}</div>
+            {cur.method === "GET" && <p><Link to={fhirPageUrl(cur.url)} className="btn btn-sm">Open in Query</Link></p>}
+            {cur.body && <><div className="small muted">Request body</div><JsonView value={cur.body} /></>}
+            <div className="small muted">Response</div>
+            {typeof cur.response === "object" && cur.response ? <JsonView value={cur.response} /> : <pre className="json">{String(cur.response ?? "")}</pre>}
+          </>
+        ) : <div className="muted pad">{list.length ? "Select a request to see its payload." : ""}</div>}
       </div>
     </div>
   );

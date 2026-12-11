@@ -24,7 +24,8 @@ import { authorOf, canonicalOf, findItem, formTitle, isPublic, issueOf, ownerOf,
 import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
-import { AgentMenu, formTarget, responseTarget } from "../agent/AgentMenu";
+import { formTarget, responseTarget } from "../agent/AgentMenu";
+import { PageHeader } from "../views/kit/PageHeader";
 import { useEditing, useHere } from "../live/presenceClient";
 import { EditingMarker } from "../views/kit/Presence";
 
@@ -102,16 +103,14 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     <div className="page forms-page">
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Forms</span></div>
-        <div className="row wrap gap-sm">
-          <h1>Forms</h1>
-          <div className="grow" />
-          <div className="seg" role="group" aria-label="Show forms as">
-            <button className={view === "gallery" ? "on" : ""} aria-pressed={view === "gallery"} onClick={() => pick("gallery")}>Gallery</button>
-            <button className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => pick("list")}>List</button>
-          </div>
-          <Link to={`/fhir-console?q=${encodeURIComponent("Questionnaire?_sort=-_lastUpdated")}`} className="btn btn-sm" title="Forms are Questionnaire resources; a space's forms have useContext → its Group">FHIR</Link>
-          <button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>
-        </div>
+        <PageHeader title={<h1>Forms</h1>} space={space.key} fhir="Questionnaire?_sort=-_lastUpdated"
+          actions={<>
+            <div className="seg" role="group" aria-label="Show forms as">
+              <button className={view === "gallery" ? "on" : ""} aria-pressed={view === "gallery"} onClick={() => pick("gallery")}>Gallery</button>
+              <button className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => pick("list")}>List</button>
+            </div>
+            <button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>
+          </>} />
         <p className="muted small">Questionnaires whose <code>useContext</code> is <code>Group/{space.id}</code>, latest version of each.</p>
       </div>
       {error && <p className="ff-notice error" role="alert">Could not load forms: {error}</p>}
@@ -255,7 +254,7 @@ export function FormPage({ id }: { id: string }) {
   const badge = (qr: QuestionnaireResponse) => {
     const ref = issueOf(qr);
     const i = ref ? issues.get(ref) : undefined;
-    return ref ? <Link to={i ? `/browse/${i.key}` : `/fhir-console?q=${ref}`} className="fr-issue" title="The issue this response created">→ {i?.key ?? ref}</Link> : null;
+    return ref ? <Link to={i ? `/browse/${i.key}` : `/fhir?q=${ref}`} className="fr-issue" title="The issue this response created">→ {i?.key ?? ref}</Link> : null;
   };
   const canDelete = isOwner && qrs !== null && qrs.length === 0;
   const remove = async () => {
@@ -270,11 +269,8 @@ export function FormPage({ id }: { id: string }) {
     {space ? <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spaceFormsUrl(space.key)}>Forms</Link> / </> : <>Forms / </>}
     <span>{formTitle(q)}</span>
   </>;
+  const title = <div className="row wrap gap-sm form-title-row"><h1 className="issue-title form-title">{formTitle(q)}</h1>{formLozenge(q.status)}</div>;
   const main = <>
-    <div className="row wrap gap-sm form-title-row">
-      <h1 className="issue-title form-title">{formTitle(q)}</h1>
-      {formLozenge(q.status)}
-    </div>
     <div className="fb-tabs form-tabs" role="tablist" aria-label="Form">
       {tabs.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} className={`fb-tab ${tab === t.id ? "on" : ""}`} onClick={() => setQuery("tab", t.id)}>{t.name}</button>)}
     </div>
@@ -326,7 +322,8 @@ export function FormPage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
+      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} title={title} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
+        onEdit={isOwner && tab !== "build" ? () => setQuery("tab", "build") : undefined}
         agent={formTarget({ form: q, space: spaceKey ? { key: spaceKey, name: spaces.find((s) => s.key === spaceKey)?.name ?? spaceKey } : undefined })} />
       {asking && <RequestDialog q={q} onClose={() => setAsking(false)} onDone={() => setTick((t) => t + 1)} />}
     </div>
@@ -457,11 +454,9 @@ function FillPageBody({ q, request, response, ask, space }: { q: Questionnaire |
   return (
     <div className="page fill-page">
       <header className="ff-head fill-head">
-        <div className="row gap-sm">
-          <div className="crumbs small grow">{space ? <>{space.name} · </> : null}<Link to={`/forms/${q.id}`}>Form page</Link>{q.version && Number(q.version) > 1 ? ` · version ${q.version}` : ""}</div>
-          <AgentMenu target={formTarget({ form: q, request: request ? { ref: `Task/${request}`, key: ask?.key } : undefined, space: space ? { key: space.key, name: space.name } : undefined })} />
-        </div>
-        <h1 className="ff-title">{formTitle(q)}</h1>
+        <div className="crumbs small">{space ? <>{space.name} · </> : null}<Link to={`/forms/${q.id}`}>Form page</Link>{q.version && Number(q.version) > 1 ? ` · version ${q.version}` : ""}</div>
+        <PageHeader title={<h1 className="ff-title">{formTitle(q)}</h1>} fhir={`Questionnaire/${q.id}`}
+          agent={formTarget({ form: q, request: request ? { ref: `Task/${request}`, key: ask?.key } : undefined, space: space ? { key: space.key, name: space.name } : undefined })} />
         {q.description && <Markdown className="ff-desc" text={q.description} />}
         {ask && <p className="fill-request small"><TypeIcon type="fill-form" /> <UserName id={ask.reporter} /> asked <UserName id={ask.assignee} /> to fill this in ({ask.key}{ask.due ? `, due ${fmtDate(ask.due)}` : ""}).{ask.column === "done" ? " That request is already done." : ""}</p>}
       </header>
@@ -509,7 +504,7 @@ export function ResponsePage({ id }: { id: string }) {
     <span>Response</span>
   </>;
   const main = <>
-    <ResponseView response={qr} questionnaire={form} authorName={responseAuthorName(qr)} />
+    <ResponseView response={qr} questionnaire={form} authorName={responseAuthorName(qr)} showTitle={false} />
     <LinkedItems target={`QuestionnaireResponse/${qr.id}`} writable={writable} title="Linked issues" />
     <Activity kind={FORM_RESPONSE_KIND} target={`QuestionnaireResponse/${qr.id}`} version={qr.meta?.versionId} space={space?.key} writable={writable} />
   </>;
@@ -529,7 +524,7 @@ export function ResponsePage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })}
+      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} title={<h1 className="rv-title">{form ? formTitle(form) : "Response"}</h1>} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })}
         space={space?.key} section={(id) => (form ? `“${findItem(form, id)?.item.text ?? id}”` : id)} />
     </div>
   );

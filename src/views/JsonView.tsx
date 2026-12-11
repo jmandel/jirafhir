@@ -1,6 +1,6 @@
 // Read-only JSON explorer for FHIR resources: syntax colouring, collapsible objects and
 // arrays (Bundle entries start collapsed), and references and canonical URLs that open
-// in the FHIR console.
+// on the FHIR page.
 import React, { createContext, useContext, useState } from "react";
 import { NS } from "../model";
 import { Link } from "../router";
@@ -83,9 +83,9 @@ function Scalar({ k, v }: { k: string; v: any }) {
   const path = fhirPathOf(k, v);
   const text = JSON.stringify(v);
   if (!path) return <span className="jv-str">{text}</span>;
-  const title = `Open ${path} in the FHIR console`;
-  if (ctx.open) return <a className="jv-str jv-ref" href={`/fhir-console?q=${encodeURIComponent(path)}`} title={title} onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); ctx.open!(path); }}>{text}</a>;
-  return <Link className="jv-str jv-ref" to={`/fhir-console?q=${encodeURIComponent(path)}`} title={title}>{text}</Link>;
+  const title = `Open ${path} on the FHIR page`;
+  if (ctx.open) return <a className="jv-str jv-ref" href={`/fhir?q=${encodeURIComponent(path)}`} title={title} onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); ctx.open!(path); }}>{text}</a>;
+  return <Link className="jv-str jv-ref" to={`/fhir?q=${encodeURIComponent(path)}`} title={title}>{text}</Link>;
 }
 
 const SEVERITY = ["fatal", "error", "warning", "information"];

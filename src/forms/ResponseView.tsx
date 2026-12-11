@@ -11,6 +11,8 @@ export interface ResponseViewProps {
   questionnaire?: Questionnaire;
   /** Show the form title and who answered when (default true). */
   showHeader?: boolean;
+  /** With the header, also the title (default true; false when the page shows it). */
+  showTitle?: boolean;
   /** List questions nobody answered, as "Not answered" (default false: they are left out). */
   showUnanswered?: boolean;
   /** Show the form's text blocks (instructions) too (default false). */
@@ -35,7 +37,7 @@ export function ResponseView(p: ResponseViewProps) {
     <article className={`rv ${p.className ?? ""}`}>
       {showHeader && (
         <header className="rv-head">
-          <h1 className="rv-title">{q ? formTitle(q) : "Response"}</h1>
+          {p.showTitle !== false && <h1 className="rv-title">{q ? formTitle(q) : "Response"}</h1>}
           <p className="muted small rv-meta">{STATUS[qr.status] ?? qr.status} by {who}{when ? ` · ${when}` : ""}{q?.version ? ` · form version ${q.version}` : ""}</p>
         </header>
       )}

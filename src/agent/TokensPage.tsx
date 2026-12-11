@@ -6,7 +6,6 @@ import { Link } from "../router";
 import { canWrite, fetchIssueByKey, requireAccount, toast, useStore } from "../store";
 import { Icon, Modal, Spinner, timeAgo } from "../ui";
 import { copyText, createToken, listTokens, revokeAllTokens, revokeToken, type MintedToken, type TokenView } from "./client";
-import { AgentIcon } from "./AgentMenu";
 import { DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, scopeSummary } from "./model";
 
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—");
@@ -35,8 +34,8 @@ export function TokensPage() {
   return (
     <div className="page tokens-page">
       <div className="page-head">
-        <h1 className="row gap-sm"><AgentIcon size={22} /> Agent tokens</h1>
-        <p className="muted">A token lets an LLM agent write as you, within its scope. Its writes show as “you via agent (label)”. Make one from any object's agent menu, or here. What agents read first: <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>.</p>
+        <h1>Agent tokens</h1>
+        <p className="muted">A token lets an LLM agent write as you, within its scope. Its writes show as “you via agent (label)”. Make one from the Agent menu on any page, or here. What agents read first: <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>.</p>
       </div>
       {!signedIn ? (
         <div className="empty-state small"><p>Choose an account to see and manage its agent tokens.</p><button className="btn btn-primary" onClick={() => requireAccount()}><Icon name="user" /> Choose account</button></div>
@@ -57,7 +56,7 @@ export function TokensPage() {
                     <div><dt>Created</dt><dd>{day(t.created)}</dd></div>
                     <div><dt>{t.state === "revoked" ? "Revoked" : "Expires"}</dt><dd>{t.state === "revoked" ? day(t.revoked) : day(t.expires)}</dd></div>
                     <div><dt>Last used</dt><dd>{t.lastUsed ? timeAgo(t.lastUsed) : "never"}</dd></div>
-                    <div><dt>Writes</dt><dd><Link to={`/fhir-console?q=${encodeURIComponent(`Provenance?agent=Device/${t.device}&_sort=-recorded`)}`} title="Provenance records naming this token's Device">{t.writes ?? 0}</Link></dd></div>
+                    <div><dt>Writes</dt><dd><Link to={`/fhir?q=${encodeURIComponent(`Provenance?agent=Device/${t.device}&_sort=-recorded`)}`} title="Provenance records naming this token's Device">{t.writes ?? 0}</Link></dd></div>
                   </dl>
                 </div>
                 {t.state === "active" && <button className="btn btn-sm" onClick={() => revoke(t)} aria-label={`Revoke ${t.label}`}>Revoke</button>}
