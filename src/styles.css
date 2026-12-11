@@ -1017,6 +1017,8 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-footnote a { color: var(--text-subtle); }
 .cat-edit { max-width: 960px; }
 .cat-participants .cat-item-line .link-btn { font-size: 14px; }
+.cat-participant { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; align-items: start; }
+.cat-participant .cat-org { font-weight: 400; color: var(--text-subtle); }
 .side-event { color: var(--text); border-radius: var(--radius); margin-bottom: 4px; }
 .side-event:hover { background: var(--bg-hover); text-decoration: none; }
 .side-event.active { background: var(--blue-subtle); }

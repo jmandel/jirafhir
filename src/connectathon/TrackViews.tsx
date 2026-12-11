@@ -5,7 +5,7 @@ import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
 import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
-import { Icon, Markdown, Modal, Spinner } from "../ui";
+import { Avatar, Icon, Markdown, Modal, Spinner, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
@@ -179,12 +179,17 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
         {list.length > 0 && (
           <ul className="cat-items cat-participants">
             {list.map((p) => (
-              <li key={p.id}>
-                <div className="cat-item-name">
-                  <Link to={`/responses/${p.id}`}>{p.system}</Link>{p.version ? <span className="muted"> {p.version}</span> : null}
-                  {p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}
-                </div>
-                <div className="cat-item-line">{[p.org, p.roles.map((r) => r.label).join(", ")].filter(Boolean).join(" · ")}</div>
+              <li key={p.id} className="cat-participant">
+                <Avatar id={p.author} size={32} />
+                <div className="min0">
+                  <div className="cat-item-name">
+                    <UserName id={p.author} />{p.org ? <span className="cat-org"> · {p.org}</span> : null}
+                    {p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}
+                  </div>
+                  <div className="cat-item-line">
+                    <Link to={`/responses/${p.id}`}>{p.system}{p.version ? ` ${p.version}` : ""}</Link>
+                    {p.roles.length ? ` · ${p.roles.map((r) => r.label).join(", ")}` : ""}
+                  </div>
                 {p.author === me && (
                   <div className="cat-item-line">
                     <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((x) => x.id === p.id) })}>Edit</button>
@@ -192,6 +197,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
                     <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button>
                   </div>
                 )}
+                </div>
               </li>
             ))}
           </ul>
