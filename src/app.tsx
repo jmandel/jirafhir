@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { searchAll } from "./fhir";
 import { PICKABLE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
@@ -87,6 +87,7 @@ function App() {
       if (e.key === "c") { e.preventDefault(); openCreate(); }
       else if (e.key === "/") { e.preventDefault(); setPaletteOpen(true); }
       else if (e.key === "?") setHelp(true);
+      else if (e.key === "[") window.dispatchEvent(new Event("stoke:toggle-sidebar"));
       else if (spaceKey && e.key === "b") navigate(spaceUrl(spaceKey, "board"));
       else if (spaceKey && e.key === "l") navigate(spaceUrl(spaceKey, "backlog"));
     };
@@ -280,19 +281,71 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
   );
 }
 
+const SIDEBAR = { min: 180, max: 480, initial: 240, key: "stoke.sidebar" };
+const loadSidebar = (): { width: number; collapsed: boolean } => {
+  try { const v = JSON.parse(localStorage.getItem(SIDEBAR.key) ?? "{}"); return { width: clampWidth(Number(v.width) || SIDEBAR.initial), collapsed: Boolean(v.collapsed) }; }
+  catch { return { width: SIDEBAR.initial, collapsed: false }; }
+};
+const clampWidth = (w: number) => Math.round(Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, w)));
+
+/**
+ * The desktop sidebar. Drag its edge to resize, double-click the edge to fit the longest name,
+ * collapse with the button or "[". Width and collapsed state are remembered in this browser.
+ */
 function Sidebar({ spaceKey, path }: { spaceKey?: string; path: string }) {
-  const [collapsed, setCollapsed] = useState(false);
-  if (collapsed) return <aside className="sidebar collapsed"><button className="icon-btn" onClick={() => setCollapsed(false)} title="Expand sidebar"><Icon name="right" /></button></aside>;
+  const [state, setState] = useState(loadSidebar);
+  const aside = useRef<HTMLElement>(null);
+  const update = (next: Partial<typeof state>) => setState((s) => { const v = { ...s, ...next }; localStorage.setItem(SIDEBAR.key, JSON.stringify(v)); return v; });
+  useEffect(() => {
+    const toggle = () => setState((s) => { const v = { ...s, collapsed: !s.collapsed }; localStorage.setItem(SIDEBAR.key, JSON.stringify(v)); return v; });
+    window.addEventListener("stoke:toggle-sidebar", toggle);
+    return () => window.removeEventListener("stoke:toggle-sidebar", toggle);
+  }, []);
+  const drag = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX, startW = state.width;
+    const move = (m: PointerEvent) => update({ width: clampWidth(startW + m.clientX - startX) });
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); document.body.classList.remove("resizing-x"); };
+    document.body.classList.add("resizing-x");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  // Fit: the width at which no item wraps (measured unwrapped), within the limits.
+  const fit = () => {
+    const el = aside.current;
+    if (!el) return;
+    el.classList.add("measuring");
+    const w = el.scrollWidth;
+    el.classList.remove("measuring");
+    update({ width: clampWidth(w + 2) });
+  };
+  const key = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 40 : 10;
+    if (e.key === "ArrowLeft") { e.preventDefault(); update({ width: clampWidth(state.width - step) }); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); update({ width: clampWidth(state.width + step) }); }
+    else if (e.key === "Enter") { e.preventDefault(); fit(); }
+  };
+  // One toggle, in the same place either way: on the sidebar's edge near the top.
+  const toggle = (
+    <button className="sidebar-toggle" onClick={() => update({ collapsed: !state.collapsed })} aria-expanded={!state.collapsed}
+      aria-label={state.collapsed ? "Expand sidebar" : "Collapse sidebar"} title={`${state.collapsed ? "Expand" : "Collapse"} sidebar ( [ )`}>
+      <Icon name={state.collapsed ? "right" : "left"} size={14} />
+    </button>
+  );
+  if (state.collapsed) return <div className="sidebar-wrap collapsed"><aside className="sidebar collapsed" />{toggle}</div>;
   return (
-    <aside className="sidebar">
-      <NavLinks spaceKey={spaceKey} path={path} />
-      <div className="grow" />
-      <button className="side-item collapse-btn" onClick={() => setCollapsed(true)}><Icon name="menu" /> Collapse</button>
-    </aside>
+    <div className="sidebar-wrap" style={{ width: state.width }}>
+      <aside className="sidebar" ref={aside}>
+        <NavLinks spaceKey={spaceKey} path={path} />
+      </aside>
+      <div className="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar (double-click to fit)" aria-valuemin={SIDEBAR.min} aria-valuemax={SIDEBAR.max} aria-valuenow={state.width}
+        tabIndex={0} title="Drag to resize · double-click to fit" onPointerDown={drag} onDoubleClick={fit} onKeyDown={key} />
+      {toggle}
+    </div>
   );
 }
 
-/** Phones: the sidebar and the top links in a slide-in drawer (a dialog, so focus stays inside). */
 function NavDrawer({ spaceKey, path, onClose }: { spaceKey?: string; path: string; onClose: () => void }) {
   return (
     <Modal onClose={onClose} label="Navigation" drawer>
@@ -476,7 +529,7 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
             <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
             <label htmlFor="c-desc">Description</label>
-            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} space={space} minRows={5} onSubmit={submit} />
+            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} space={space} minRows={5} onSubmit={submit} imageContext={pr ? `Group/${pr.id}` : undefined} />
             <label>Assignee</label>
             <div className="row gap">
               <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>
@@ -598,7 +651,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
 
 function Shortcuts({ onClose }: { onClose: () => void }) {
   const groups: [string, [string, string][]][] = [
-    ["Global", [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a space)"], ["l", "Backlog (in a space)"], ["?", "This help"], ["Esc", "Close the topmost dialog or menu"], ["⌘↵", "Submit forms / save description"]]],
+    ["Global", [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a space)"], ["l", "Backlog (in a space)"], ["[", "Collapse / expand the sidebar"], ["?", "This help"], ["Esc", "Close the topmost dialog or menu"], ["⌘↵", "Submit forms / save description"]]],
     ["Board, backlog and search results", [["j  /  k", "Next / previous issue (also ↓ ↑)"], ["n  /  p", "Next / previous column on the board (also → ←)"], ["↵", "Open the focused issue"], ["a", "Assign the focused issue to me"], [".", "Actions menu: move, rank, assign, sprint"], ["⇧ ↑ ↓", "Move the focused issue up or down"], ["⇧ ← →", "Board: move the focused card to the previous / next column"], ["x", "Select for bulk change (backlog, search)"], ["⇧-click  ⌘-click", "Select a range / toggle one"]]],
   ];
   return (

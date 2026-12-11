@@ -9,6 +9,7 @@ export const LLMS_SECTIONS = {
   "write-rules": "Write rules (the proxy)",
   issues: "Issues: reading and updating Tasks",
   comments: "Comments",
+  images: "Images: uploading and referencing them in Markdown",
   links: "Links",
   forms: "Forms: filling, validation, requests, form → issue",
   pages: "Wiki pages: reading, drafts, publishing",

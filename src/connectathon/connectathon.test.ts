@@ -101,7 +101,13 @@ describe.skipIf(!hasData)("track and event pages", () => {
     expect(kickoffOf(p)).toBe(pct.t.kickoff.date);
     expect(v.roles.map((r) => r.title)).toEqual(pct.t.roles.map((r) => r.name));
     expect(v.scenarios.length).toBe(pct.t.scenarios.length);
-    expect(v.details?.markdown).toContain("### Kickoff call");
+    // Nothing is collapsed: type and work group are header facts, the rest are visible sections, and
+    // nothing repeats the header (leads, the kickoff date and join link).
+    if (pct.t.type) expect(v.facts).toContainEqual(["Type", pct.t.type.trim().replace(/\s*\n\s*/g, " ")]);
+    const titles = v.others.map((x) => x.title);
+    expect(titles).not.toContain("Track details");
+    expect(titles.some((t) => /as written/i.test(t ?? ""))).toBe(false);
+    expect(v.others.every((x) => !/Emails as written/.test(x.markdown) && !/^\s*(?:-\s*)?TBD\s*$/i.test(x.markdown))).toBe(true);
   });
 
   test("SMART Imaging: the summary says it runs as its own virtual session (as scripts/narrow-to-connectathon.ts writes it)", () => {
@@ -133,7 +139,11 @@ describe.skipIf(!hasData)("track and event pages", () => {
 
   test("the track template has the page's headings and only hints as text", () => {
     const tpl = trackTemplateSections(templates.trackTemplate);
-    expect(tpl.filter((s) => s.title).map((s) => s.title)).toEqual(trackSections(tracks[0].t, { confluenceUrl: "https://x" }).filter((s) => s.title).map((s) => s.title));
+    // The coded sections match a real track page; the template's other headings are fields a track page can have.
+    const page = trackSections(tracks[0].t, { confluenceUrl: "https://x" });
+    expect(tpl.filter((s) => s.code && s.title).map((s) => s.title)).toEqual(page.filter((s) => s.code && s.title).map((s) => s.title));
+    const fieldTitles = new Set(tracks.flatMap((x: any) => trackSections(x.t, {}).filter((s) => s.title && !s.code).map((s) => s.title)));
+    for (const s of tpl.filter((s) => s.title && !s.code)) expect(fieldTitles.has(s.title)).toBe(true);
     expect(stripHints(tpl[0].markdown)).toBe("");
   });
 

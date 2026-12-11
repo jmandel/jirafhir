@@ -356,6 +356,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       ...PATCH_RULES,
       "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
       "Only a comment's author may edit or delete it.",
+      `To show an image in the description or a comment: POST it as a Binary with securityContext Task/${t.id}, then write ![<alt>](/fhir/Binary/<id>) (${sectionUrl(c.origin, "images")}).`,
       `Keep identifier (${x.key}) and groupIdentifier (${t.groupIdentifier?.value ?? "the space key"}) as they are.`,
     ],
     verify: [
@@ -448,6 +449,7 @@ const PAGE_RULES = [
   "A published page changes only by publishing its draft; a PUT or PATCH of the page itself is refused.",
   "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
   "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
+  "To add an image: POST it as a Binary with securityContext Composition/<page id> (the page, not the draft), then write ![<alt>](/fhir/Binary/<id>) in the Markdown.",
 ];
 
 export function pagePrompt(c: PromptContext, x: PagePromptInput): string {

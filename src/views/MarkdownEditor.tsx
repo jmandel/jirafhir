@@ -2,11 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import { useStore } from "../store";
 import { Avatar, TypeIcon } from "../ui";
+import { imageFiles, pasteImages, type ImageTarget } from "../binary/upload";
+import { placeholderInsert, replacePlaceholder } from "../binary/model";
 
-/** Markdown textarea with Write / Preview, a small toolbar, and @person / #issue autocomplete. */
-export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, placeholder = "Markdown supported", minRows = 4, autoFocus, id }: {
+/**
+ * Markdown textarea with Write / Preview, a small toolbar, and @person / #issue autocomplete.
+ * With `imageContext` (what pasted images belong to, e.g. "Task/<id>"), pasting or dropping
+ * images uploads them (src/binary/upload.ts) and inserts ![alt](/fhir/Binary/<id>).
+ */
+export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, placeholder = "Markdown supported", minRows = 4, autoFocus, id, imageContext }: {
   value: string; onChange: (v: string) => void; onSubmit?: () => void; onCancel?: () => void; space?: string;
-  placeholder?: string; minRows?: number; autoFocus?: boolean; id?: string;
+  placeholder?: string; minRows?: number; autoFocus?: boolean; id?: string; imageContext?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [tab, setTab] = useState<"write" | "preview">("write");
@@ -15,6 +21,37 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
   const [dismissed, setDismissed] = useState<number | null>(null);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
+  // Uploads finish after renders: they edit the latest text, not the text they started from.
+  const latest = useRef(value);
+  latest.current = value;
+  const change = useRef(onChange);
+  change.current = onChange;
+  const [uploading, setUploading] = useState<string | null>(null);
+  const images: ImageTarget = {
+    text: () => latest.current,
+    insert: (ph) => {
+      const ta = ref.current, v = latest.current;
+      const [s, e] = ta ? [ta.selectionStart, ta.selectionEnd] : [v.length, v.length];
+      const ins = placeholderInsert(v, s, ph);
+      latest.current = v.slice(0, s) + ins + v.slice(e);
+      change.current(latest.current);
+      requestAnimationFrame(() => { ref.current?.setSelectionRange(s + ins.length, s + ins.length); setCaret(s + ins.length); });
+    },
+    replace: (ph, md) => {
+      const r = replacePlaceholder(latest.current, ph, md);
+      if (!r) return false;
+      latest.current = r.text;
+      change.current(r.text);
+      return true;
+    },
+    status: setUploading,
+  };
+  const takeImages = (e: React.ClipboardEvent | React.DragEvent, dt: DataTransfer, fromClipboard: boolean) => {
+    const files = imageContext ? imageFiles(dt) : [];
+    if (!files.length) return;
+    e.preventDefault();
+    pasteImages(files, fromClipboard, imageContext!, images);
+  };
 
   // The trigger being typed just before the caret: "@jos" or "#sia-2" / "#render".
   const trigger = useMemo(() => {
@@ -96,6 +133,9 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
             rows={Math.min(22, Math.max(minRows, value.split("\n").length + 1))}
             onChange={(e) => { onChange(e.target.value); setCaret(e.target.selectionStart); setDismissed(null); }}
             onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+            onPaste={(e) => takeImages(e, e.clipboardData, true)}
+            onDragOver={(e) => { if (imageContext && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); }}
+            onDrop={(e) => takeImages(e, e.dataTransfer, false)} // at the caret: a textarea has no drop position for files
             onKeyDown={(e) => {
               if (items.length) {
                 if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => (h + 1) % items.length); return; }
@@ -120,7 +160,9 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
       ) : (
         <div className="md-preview">{value.trim() ? <Markdown text={value} space={space} /> : <span className="muted">Nothing to preview</span>}</div>
       )}
-      <div className="md-help muted small">Markdown: **bold**, _italic_, `code`, lists, tables, task lists · <b>#</b> references an issue · <b>@</b> mentions someone</div>
+      {uploading
+        ? <div className="md-help small" role="status">{uploading}</div>
+        : <div className="md-help muted small">Markdown: **bold**, _italic_, `code`, lists, tables, task lists · <b>#</b> references an issue · <b>@</b> mentions someone{imageContext ? " · paste or drop images" : ""}</div>}
     </div>
   );
 }

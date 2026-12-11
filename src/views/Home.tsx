@@ -20,13 +20,15 @@ export function Home() {
   const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
   useEffect(() => {
     spaces.forEach(async (p) => {
-      const [all, open] = await Promise.all([
-        fhir("GET", `Task?group-identifier=${p.key}&_summary=count`),
-        fhir("GET", `Task?group-identifier=${p.key}&status:not=completed,cancelled&_summary=count`),
+      // An event's issues live in its tracks.
+      const keys = [p.key, ...(kindOfSpace(p) === "event" ? tracksOfEvent(all, p).map((t) => t.key) : [])].join(",");
+      const [total, open] = await Promise.all([
+        fhir("GET", `Task?group-identifier=${keys}&_summary=count`),
+        fhir("GET", `Task?group-identifier=${keys}&status:not=completed,cancelled&_summary=count`),
       ]);
-      setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: all.total } }));
+      setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: total.total } }));
     });
-  }, [spaces.length]);
+  }, [all.length]);
   return (
     <div className="page home-page">
       <div className="page-head"><h1>Your work</h1>
@@ -44,7 +46,7 @@ export function Home() {
             <div className="pc-stats">
               {counts[p.key] ? <><span><b>{counts[p.key].open}</b> open</span><span><b>{counts[p.key].total}</b> total</span></> : <span className="muted small">counting…</span>}
               <span className="grow" />
-              <span className="pc-links"><span>Board</span> · <span>Backlog</span></span>
+              {kindOfSpace(p) !== "event" && <span className="pc-links"><span>Board</span> · <span>Backlog</span></span>}
             </div>
           </Link>
         ))}

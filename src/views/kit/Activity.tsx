@@ -96,7 +96,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
           <Avatar id={me} size={32} />
           <div className="grow">
             {focused
-              ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} space={space} minRows={3} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
+              ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} space={space} minRows={3} imageContext={target} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
               : <textarea className="input" rows={1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} readOnly />}
             {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim() || busy}>{busy ? "Saving…" : "Save"}</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
           </div>
@@ -111,7 +111,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
             </div>
             {edit?.id === c.id ? (
               <div>
-                <MarkdownEditor autoFocus value={edit.text} onChange={(text) => setEdit({ ...edit, text })} space={space} minRows={3} onCancel={() => setEdit(null)} />
+                <MarkdownEditor autoFocus value={edit.text} onChange={(text) => setEdit({ ...edit, text })} space={space} minRows={3} imageContext={`Communication/${c.id}`} onCancel={() => setEdit(null)} />
                 <div className="row gap-sm">
                   <button className="btn btn-primary btn-sm" onClick={() => saveEdit(c, edit.text)}>Save</button>
                   <button className="btn btn-sm" onClick={() => setEdit(null)}>Cancel</button>

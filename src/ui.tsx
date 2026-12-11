@@ -63,6 +63,7 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }) {
     close: "M4 4l8 8M12 4l-8 8",
     chevron: "M4 6l4 4 4-4",
     right: "M6 4l4 4-4 4",
+    left: "M10 4 6 8l4 4",
     link: "M6.5 9.5l3-3M5 8l-1.5 1.5a2.1 2.1 0 0 0 3 3L8 11M11 8l1.5-1.5a2.1 2.1 0 0 0-3-3L8 5",
     external: "M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3.5h-9v-9H6",
     trash: "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9",

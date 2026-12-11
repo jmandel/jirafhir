@@ -5,12 +5,12 @@ import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
 import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
-import { Icon, Markdown, Modal, Spinner } from "../ui";
+import { Avatar, Icon, Markdown, Modal, Spinner, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
 import type { QuestionnaireResponse } from "../forms/model";
 import { useTrack, type TrackBundle } from "./data";
-import { splitFirstSentence } from "./model";
+import { groupPeople, participantCount, type PersonEntry } from "./model";
 import { trackPageView } from "./pages";
 import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
 import { stripHints, type Section } from "../wiki/model";
@@ -50,35 +50,18 @@ export function TrackOverview({ space }: { space: Space }) {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** Text as its first sentence, with an inline "More" that shows the whole text. */
+/** A role or similar description, shown in full. */
 function Brief({ text, space }: { text?: string; space: string }) {
-  const [open, setOpen] = useState(false);
-  const [first, rest] = splitFirstSentence(text);
-  if (!first) return null;
-  if (open || !rest) return <Markdown text={text!.trim()} space={space} />;
-  return (
-    <div className="cat-brief">
-      <Markdown text={first} space={space} />{" "}
-      <button className="link-btn" onClick={() => setOpen(true)} aria-expanded={false}>More</button>
-    </div>
-  );
+  return text?.trim() ? <Markdown text={text.trim()} space={space} /> : null;
 }
 
-/** A scenario: its first sentence, and the rest (roles, steps) behind Details. */
+/** A scenario: its name, then everything about it (description, roles, steps). */
 function ScenarioItem({ s, space }: { s: Section; space: string }) {
   const body = stripHints(s.markdown);
-  // A body that starts with a field ("Roles: …", "**Action:** …") has no description to show first.
-  const [first, rest] = /^(?:\*\*[^*\n]+:\*\*|Roles:)/.test(body) ? ["", body] : splitFirstSentence(body);
   return (
     <li>
       <div className="cat-item-name">{s.title || "Unnamed scenario"}</div>
-      {first && <Markdown text={first} space={space} />}
-      {rest && (
-        <details className="cat-disclosure">
-          <summary>Details</summary>
-          <Markdown text={rest} space={space} />
-        </details>
-      )}
+      {body && <Markdown text={body} space={space} />}
     </li>
   );
 }
@@ -95,27 +78,37 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const page = t.page;
   const v = page ? trackPageView(page) : undefined;
   const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
-  const signedUp = t.participants.length;
+  const signedUp = participantCount(t.participants);
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;
   const links = v?.links ?? [];
+  const facts = v?.facts ?? [];
   return (
     <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
-        {leads.length > 0 && (
-          <p className="cat-meta">Led by {leads.map((l, i) => (
-            <React.Fragment key={l.id}>{i > 0 && (i === leads.length - 1 ? " and " : ", ")}{l.email ? <a href={`mailto:${l.email}`}>{l.name}</a> : l.name}</React.Fragment>
-          ))}</p>
+        {(leads.length > 0 || links.length > 0 || facts.length > 0) && (
+          <dl className="cat-facts">
+            {leads.length > 0 && <>
+              <dt>{leads.length === 1 ? "Lead" : "Leads"}</dt>
+              <dd>{leads.map((l) => l.name).join(", ")}
+                {leads.some((l) => l.email) && <> <span className="cat-sep" aria-hidden>·</span> <a href={`mailto:${leads.filter((l) => l.email).map((l) => l.email).join(",")}`}>Email {leads.length === 1 ? "the lead" : "the leads"}</a></>}
+              </dd>
+            </>}
+            {facts.map(([k, val]) => <React.Fragment key={k}><dt>{k}</dt><dd>{val}</dd></React.Fragment>)}
+            {links.length > 0 && <>
+              <dt>Links</dt>
+              <dd>{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</dd>
+            </>}
+          </dl>
         )}
-        {links.length > 0 && <p className="cat-meta cat-links-row">{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</p>}
         {t.draft && <p className="cat-meta cat-draft-note">Unpublished changes by {names(t.draft.authors)} · <Link to={editHref(page!, spaceHome(space.key))}>Open the draft</Link></p>}
       </TrackHead>
 
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-          <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "system")} signed up` : "No systems signed up yet"}</Link>
+          <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "participant")} signed up` : "No one has signed up yet"}</Link>
         </div>
         {openDecisions > 0 && <p><Link to={`/issues?q=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
 
@@ -134,12 +127,6 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
 
         {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><Markdown text={stripHints(s.markdown)} space={space.key} /></React.Fragment>)}
 
-        {v?.details && (
-          <details className="cat-disclosure cat-details">
-            <summary>{v.details.title || "Track details"}</summary>
-            <Markdown text={stripHints(v.details.markdown)} space={space.key} />
-          </details>
-        )}
 
         {page && (
           <p className="cat-footnote">
@@ -158,9 +145,16 @@ export function TrackParticipants({ space }: { space: Space }) {
   return <WithTrack space={space}>{(t, reload) => <Participants space={space} t={t} reload={reload} />}</WithTrack>;
 }
 
+/**
+ * Who is coming and what they bring, for finding test partners: one row per person (their systems
+ * and the roles each plays underneath), people from the same organization grouped under it, and
+ * a "Testing as" filter ("who brings an Imaging FHIR Server?").
+ */
 function Participants({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
   const me = useStore((s) => s.me);
+  const users = useStore((s) => s.users);
   const [dialog, setDialog] = useState<{ response?: QuestionnaireResponse } | null>(null);
+  const [role, setRole] = useState<string>("");
   const list = t.participants;
   const withdraw = async (id: string) => {
     if (!confirm("Withdraw this sign-up?")) return;
@@ -168,32 +162,52 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     if (qr && (await attempt("Could not withdraw the sign-up", () => deleteResponse(qr).then(() => true)))) { toast("Sign-up withdrawn", "success"); reload(); }
   };
   const signUp = async () => { if (await requireAccount()) setDialog({}); };
+
+  const roleCounts = new Map<string, number>();
+  for (const p of list) for (const r of new Set(p.roles.map((x) => x.label))) roleCounts.set(r, (roleCounts.get(r) ?? 0) + 1);
+  const shown = role ? list.filter((p) => p.roles.some((r) => r.label === role)) : list;
+  const people = groupPeople(shown, (id) => users.get(id ?? "")?.name ?? "");
+  const nPeople = participantCount(list);
+
+  const person = (x: PersonEntry, showOrg: boolean) => (
+    <li key={x.key} className="cat-person">
+      <Avatar id={x.author} size={32} />
+      <div className="min0">
+        <div className="cat-person-name"><UserName id={x.author} />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
+          {x.systems.every((p) => p.example) && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}</div>
+        {x.systems.map((p) => (
+          <div key={p.id} className="cat-system">
+            <Link to={`/responses/${p.id}`} title="Open the sign-up">{p.system}{p.version ? ` ${p.version}` : ""}</Link>
+            {p.roles.length > 0 && <span className="muted"> — {p.roles.map((r) => r.label).join(", ")}</span>}
+            {p.author === me && <> <span aria-hidden>·</span> <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((q) => q.id === p.id) })}>Edit</button> <span aria-hidden>·</span> <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button></>}
+          </div>
+        ))}
+      </div>
+    </li>
+  );
+
   return (
     <div className="page cat-page-simple">
       <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
-          <span>{list.length ? `${plural(list.length, "system")} signed up` : "No systems signed up yet"}</span>
+          <span>{list.length ? `${plural(nPeople, "participant")} signed up` : "No one has signed up yet"}</span>
         </div>
-        {list.length > 0 && (
-          <ul className="cat-items cat-participants">
-            {list.map((p) => (
-              <li key={p.id}>
-                <div className="cat-item-name">
-                  <Link to={`/responses/${p.id}`}>{p.system}</Link>{p.version ? <span className="muted"> {p.version}</span> : null}
-                  {p.example && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}
-                </div>
-                <div className="cat-item-line">{[p.org, p.roles.map((r) => r.label).join(", ")].filter(Boolean).join(" · ")}</div>
-                {p.author === me && (
-                  <div className="cat-item-line">
-                    <button className="link-btn" onClick={() => setDialog({ response: t.participationQrs.find((x) => x.id === p.id) })}>Edit</button>
-                    <span aria-hidden> · </span>
-                    <button className="link-btn" onClick={() => withdraw(p.id)}>Withdraw</button>
-                  </div>
-                )}
-              </li>
+        {roleCounts.size > 1 && (
+          <p className="cat-role-filter"><span className="muted">Testing as: </span>
+            {[["", "Any role", list.length] as const, ...[...roleCounts].sort((x, y) => x[0].localeCompare(y[0])).map(([r, n]) => [r, r, n] as const)].map(([value, label, n], i) => (
+              <React.Fragment key={value}>{i > 0 && <span aria-hidden> · </span>}
+                <button className={`link-btn ${role === value ? "on" : ""}`} aria-pressed={role === value} onClick={() => setRole(value)}>{label} ({n})</button>
+              </React.Fragment>
             ))}
+          </p>
+        )}
+        {people.length > 0 && (
+          <ul className="cat-people">
+            {people.map((g) => g.kind === "org"
+              ? <li key={g.org} className="cat-org-group"><div className="cat-org-h">{g.org} <span className="muted">· {plural(g.people.length, "person")}</span></div><ul className="cat-people">{g.people.map((x) => person(x, false))}</ul></li>
+              : person(g.person, true))}
           </ul>
         )}
       </div>
@@ -201,3 +215,4 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     </div>
   );
 }
+

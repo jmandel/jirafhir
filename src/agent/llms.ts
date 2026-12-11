@@ -18,6 +18,7 @@ import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
 import { CS_PRESENCE, PRESENCE_STATES, PRESENCE_TTL, TTL_MAX, TTL_MIN } from "../live/presence";
 import { CS_DOC, DOC_BURST, DOC_REFILL_MS } from "../live/doc";
+import { MAX_IMAGE_BYTES } from "../binary/model";
 export { LLMS_SECTIONS, sectionUrl, type LlmsSection } from "./llms-sections";
 
 export interface LlmsContext {
@@ -121,7 +122,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
-- Issue = Task (identifier = key like SIA-3, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Audit = Provenance.
+- Issue = Task (identifier = key like SIA-3, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
 - Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIA-3
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
@@ -191,6 +192,15 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - List: GET ${f}/Communication?part-of=Task/<id>&_sort=sent&_include=Communication:sender
 - Post: POST ${f}/Communication. The proxy sets \`sender\` (you) and \`sent\` (now).
 - Edit your own: PUT ${f}/Communication/<id> with If-Match. Only the sender may edit or delete a comment.`,
+
+    images: `Images in Markdown (issue descriptions, comments, wiki pages) are FHIR Binary resources on this server.
+1. Upload: POST ${f}/Binary (Content-Type: application/fhir+json) with {"resourceType": "Binary", "contentType": "image/png", "securityContext": {"reference": "<what it belongs to>"}, "data": "<base64 of the image>"}. The answer (201) has its \`id\` (the bytes are left out of the answer).
+   - contentType: image/png, image/jpeg, image/gif or image/webp (no SVG); the bytes must really be that type. At most ${MAX_IMAGE_BYTES / 1024 / 1024} MB decoded (413 over that).
+   - securityContext: Task/<id> for an issue, Composition/<page id> for a wiki page (the page, not its -draft), Communication/<id> or the Task for a comment, Group/<id> (the space) otherwise. It must exist, and your token's scope must cover it (issue: that Task or a comment on it; space: something in the space; a form token can't upload).
+   - One at a time (not in a transaction, no conditional create); uploads are rate-limited per token (429: wait and retry). Strip EXIF/GPS metadata before uploading a photo.
+2. Reference it in the Markdown: ![<alt text>](/fhir/Binary/<id>) (a site-relative URL), then write the Markdown as usual (PATCH the Task's description, post the comment, PUT the page's draft).
+- Binaries are immutable (no PUT or PATCH). You may delete your own upload within a day (DELETE ${f}/Binary/<id>). Images that no current resource refers to are deleted automatically after a day, so reference an image soon after uploading it.
+- Read: GET ${f}/Binary/<id> with Accept: application/fhir+json gives the Binary (data in base64); any other Accept gives the image bytes.`,
 
     links: `Links are stored once, on the issue they were made from, as the complex extension ${EXT.link} with parts \`type\` (blocks, is blocked by, relates to, duplicates) and \`target\` (a Reference to any resource).
 - Add one: PATCH the source Task (Content-Type: application/json-patch+json): [{"op": "add", "path": "/extension/-", "value": {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "relates to"}, {"url": "target", "valueReference": {"reference": "Task/<other id>"}}]}}]

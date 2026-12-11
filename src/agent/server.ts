@@ -122,6 +122,22 @@ export function agentAuth(d: Deps) {
     if (w.method === "PUT" && !w.ifMatch && w.current) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
     const s = a.scope;
     if (s.kind === "account") return;
+    // Images: held to the scope of what they belong to (securityContext); a form token uploads none.
+    if (w.type === "Binary") {
+      if (s.kind === "form") throw refuse("it may not upload or delete images");
+      const key = s.kind === "space" ? (await d.read(`Group/${s.id}`))?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value : undefined;
+      for (const r of [w.resource, w.current]) {
+        const ref: string = r?.securityContext?.reference ?? "";
+        if (!r) continue;
+        const [t, id] = ref.split("/");
+        const target = /^[A-Za-z]+\/[A-Za-z0-9.-]{1,64}$/.test(ref) ? await d.read(`${t}/${id}`) : undefined;
+        const ok = s.kind === "issue"
+          ? ref === `Task/${s.id}` || (t === "Communication" && target?.partOf?.[0]?.reference === `Task/${s.id}`)
+          : Boolean(key && target && (await inSpace(t, target, all, s.id, key)));
+        if (!ok) throw refuse(`the image belongs to ${ref || "nothing"} (securityContext), which is outside its scope`);
+      }
+      return;
+    }
     if (s.kind === "form") {
       if (w.type !== "QuestionnaireResponse" || w.method === "DELETE") throw refuse("it may only create and amend responses to its form");
       for (const r of [w.resource, w.current]) if (r && (r.questionnaire ?? "").split("|")[0] !== s.url) throw refuse(`the response is to ${r.questionnaire ?? "no form"}, not ${s.url}`);

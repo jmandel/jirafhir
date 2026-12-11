@@ -8,6 +8,7 @@ import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { navigate, setQuery } from "./router";
 import { findIssueByKey, getState, useStore } from "./store";
+import { isPlaceholderImage } from "./binary/model";
 
 // External links open in a new tab; internal ones are handled by the click delegate below.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -24,6 +25,14 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 function makeMarked(ctx: RefContext) {
   const m = new Marked({ gfm: true, breaks: true });
   m.use({
+    renderer: {
+      // Images (uploads are /fhir/Binary/<id>): lazy, alt text kept; an upload still running
+      // (![Uploading <name>…]()) shows as a status instead of a broken image.
+      image({ href, title, text }: { href: string | null; title?: string | null; text: string }) {
+        if (isPlaceholderImage(href, text)) return `<span class="md-uploading">${esc(text)}</span>`;
+        return `<img src="${esc(href ?? "")}" alt="${esc(text ?? "")}"${title ? ` title="${esc(title)}"` : ""} loading="lazy">`;
+      },
+    },
     extensions: [
       {
         name: "issueRef",
@@ -89,7 +98,7 @@ export function Markdown({ text, className = "", space }: { text: string; classN
   const ctx = useRefContext(space);
   const data = useStore((s) => s.data);
   const ref = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target"] }), [text, ctx]);
+  const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target", "loading"] }), [text, ctx]);
 
   // Decorate references with live issue state (summary tooltip, struck through when done).
   useEffect(() => {

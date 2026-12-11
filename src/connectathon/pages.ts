@@ -8,10 +8,11 @@
 //   ## Roles              ### <role name> + description   -> the sign-up form's role choices
 //   ## Scenarios          ### <scenario name> + description, roles and steps -> scenario choices
 //   ## Prerequisites, ## Call for participants
-//   ## Track details      everything else on the Confluence page (### per field), shown collapsed
+//   ## Facts              a list of "Label: value" (type, work group), shown in the header
+//   ## <title>            everything else on the Confluence page, one visible section per field
 // An event page: intro = dates and format; ## Links; ## Key dates (a list, each item
 // "YYYY-MM-DD[ – YYYY-MM-DD]: what happens", or "Not dated: …", details indented under it);
-// ## Event details.
+// ## Facts; one visible section per remaining field.
 import { entryNames, listItems, pageComposition, sectionOf, stripHints, type NewPage, type Page, type Section } from "../wiki/model";
 import { splitFirstSentence, type EventPage, type KeyDate, type LinkRef, type Track } from "./model";
 import { participationQuestionnaire } from "./questionnaires";
@@ -43,11 +44,18 @@ export function kickoffTime(time?: string) {
 
 // ---------- writing ----------
 const has = (s?: string) => Boolean(s && s.trim());
+/** Not a placeholder left on the Confluence page ("TBD", "N/A", "-"). */
+const real = (s?: string) => has(s) && !/^\s*(?:tbd|tba|n\/?a|none|-+|—|\?+)\s*\.?\s*$/i.test(s!) && !isTemplateText(s);
 const esc = (s: string) => s.replace(/([\[\]])/g, "\\$1");
 const link = (label: string, url: string, title?: string) => `[${esc(label)}](${url.replace(/ /g, "%20")}${title && title !== label ? ` "${title.replace(/"/g, "'")}"` : ""})`;
 const bullets = (xs: string[]) => xs.filter(has).map((x) => `- ${x.trim().replace(/\n/g, "\n  ")}`).join("\n");
-/** A field as `### Label` + text, inside a details section. */
-const field = (label: string, text?: string) => (has(text) ? `### ${label}\n\n${text!.trim()}` : "");
+/** A visible section for one Confluence field, or nothing when it is empty or a placeholder. */
+const field = (title: string, text?: string): Section[] => (real(text) ? [{ title, markdown: text!.trim() }] : []);
+/** The Facts section: short "Label: value" lines shown in the page header. */
+const facts = (rows: [string, string | undefined][]): Section[] => {
+  const xs = rows.filter(([, v]) => real(v)).map(([k, v]) => `- ${k}: ${v!.trim().replace(/\s*\n\s*/g, " ")}`);
+  return xs.length ? [{ title: "Facts", code: "facts", markdown: xs.join("\n") }] : [];
+};
 const join = (...parts: (string | undefined)[]) => parts.filter(has).join("\n\n");
 /** A link in running text: the page's own words, or what the link is when the page only has the URL. */
 const refLink = (x: LinkRef) => (x.url ? link(ownText(x.label) ?? linkLabel(x.url, x.label), fullUrl(x.url), x.label) : x.label ?? "");
@@ -61,12 +69,12 @@ const TEMPLATE_TEXT: RegExp[] = [
   /^\s*Scenario Step \d+ Name:?\s*$/i,
   /^\s*(?:Action|Precondition|Success Criteria|Bonus point):?\s*$/i,
 ];
-const isTemplateText = (s?: string) => Boolean(s && TEMPLATE_TEXT.some((re) => re.test(s)));
+function isTemplateText(s?: string) { return Boolean(s && TEMPLATE_TEXT.some((re) => re.test(s))); }
 const hint = (s: string) => `<!-- ${s.replace(/--/g, "—").trim()} -->`;
 
 function stepText(st: Track["scenarios"][number]["steps"][number]) {
   // A field of several paragraphs or a list starts on the line after its label.
-  const f = (name: string, v?: string) => (has(v) ? `**${name}:**${/\n/.test(v!.trim()) ? "\n\n" : " "}${v!.trim()}` : "");
+  const f = (name: string, v?: string) => (real(v) ? `**${name}:**${/\n/.test(v!.trim()) ? "\n\n" : " "}${v!.trim()}` : "");
   return [f("Action", st.action), f("Precondition", st.precondition), f("Success criteria", st.successCriteria), f("Bonus", st.bonus), f("Test scripts", st.testScripts)].filter(Boolean);
 }
 
@@ -96,41 +104,36 @@ export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): 
     ...t.roles.filter((r) => has(r.name) && placeholderRole(r)).map((r) => hint(`Template row left unfilled on the Confluence page: ${r.name}`)),
   ];
   const scenarioPlaceholders = t.scenarios.filter((s) => has(s.name) && placeholderScenario(s)).map((s) => hint(`Template row left unfilled on the Confluence page: ${s.name} ${s.steps.map((st) => [st.action, st.successCriteria].filter(Boolean).join(" ")).join(" ")}`));
+  // The kickoff's date, time and join link are in the Links row; details keep only what isn't there.
   const kick = join(
-    k.date ? `**Date:** ${dayText(k.date)}` : "", has(k.time) ? `**Time:** ${k.time}` : "", has(k.platform) ? `**Platform:** ${k.platform}` : "",
-    k.link ? `**Join:** ${k.link}` : "", has(k.meetingId) ? `**Meeting ID:** ${k.meetingId}` : "", has(k.passcode) ? `**Passcode:** ${k.passcode}` : "",
-    k.recording ? `**Recording:** ${k.recording}` : has(k.recordingText) ? `**Recording:** ${k.recordingText}` : "",
-    has(k.slides) ? `**Agenda / slides:** ${k.slides}` : "", has(k.asWritten) ? `**As written on the page:**\n\n${k.asWritten}` : "",
+    has(k.platform) ? `**Platform:** ${k.platform}` : "", has(k.meetingId) ? `**Meeting ID:** ${k.meetingId}` : "", has(k.passcode) ? `**Passcode:** ${k.passcode}` : "",
+    k.recording ? `**Recording:** ${k.recording}` : "", has(k.slides) ? `**Agenda / slides:** ${k.slides}` : "",
   );
-  const leadsAsWritten = bullets(t.leads.filter((l) => has(l.name) || has(l.email)).map((l) => [l.name, l.email && `<${l.email}>`, l.org && `(${l.org})`, l.note && `— ${l.note}`].filter(Boolean).join(" ")));
-  const details = join(
-    field("Type", t.type),
-    field("Track report", t.trackReport ? refLink({ url: t.trackReport }) : t.trackReportText),
-    field("Associated work group", t.workGroup),
-    field("Related tracks", t.relatedTracks),
-    field("Justification and objectives", t.justification),
-    field("Clinical input requested", t.clinicalInput),
-    field("Expected participants", bullets(t.expectedParticipants)),
-    field("Track leads (as written)", join(leadsAsWritten, has(t.leadEmails) ? `Emails as written: ${t.leadEmails}` : "")),
-    field("Specifications without a link", refList(t.specifications.filter((x) => !x.url))),
-    field("Zulip", refList(t.zulip.filter((x) => !x.url))),
-    field("Kickoff call", kick),
-    field("Notes on the scenarios", t.scenarioNotes),
-    field("Test scripts", t.testScripts),
-    field("Testing tools", bullets(t.testingTools)),
-    field("Security and privacy considerations", t.security),
-    ...t.otherSections.map((o) => field(o.heading || "Other", o.text)),
-    field("Links on the page", refList(t.links)),
-  );
+  const rest: Section[] = [
+    ...field("Kickoff call", kick),
+    ...field("Justification and objectives", t.justification),
+    ...field("Clinical input requested", t.clinicalInput),
+    ...field("Expected participants", bullets(t.expectedParticipants.filter(real))),
+    ...field("Notes on the scenarios", t.scenarioNotes),
+    ...field("Test scripts", t.testScripts),
+    ...field("Testing tools", bullets(t.testingTools)),
+    ...field("Security and privacy considerations", t.security),
+    ...field("Related tracks", t.relatedTracks),
+    ...field("Track report", t.trackReport ? refLink({ url: t.trackReport }) : t.trackReportText),
+    ...field("Specifications without a link", refList(t.specifications.filter((x) => !x.url))),
+    ...field("Zulip", refList(t.zulip.filter((x) => !x.url))),
+    ...t.otherSections.flatMap((o) => field(o.heading || "Other", o.text)),
+  ];
   return [
     ...(has(t.shortDescription) ? [{ code: "summary", markdown: t.shortDescription!.trim() }] : []),
     { title: "Links", code: "links", markdown: bullets(links) },
+    ...facts([["Type", t.type], ["Work group", t.workGroup]]),
     { title: "Description", code: "description", markdown: t.longDescription?.trim() ?? "" },
     { title: "Roles", code: "roles", markdown: placeholders.join("\n"), sections: roles },
     { title: "Scenarios", code: "scenarios", markdown: scenarioPlaceholders.join("\n"), sections: scenarios },
     ...(has(t.prerequisites) ? [{ title: "Prerequisites", markdown: t.prerequisites!.trim() }] : []),
     ...(has(t.callForParticipants) ? [{ title: "Call for participants", markdown: t.callForParticipants!.trim() }] : []),
-    ...(details ? [{ title: "Track details", code: "details", markdown: details }] : []),
+    ...rest,
   ];
 }
 
@@ -143,19 +146,15 @@ export function trackTemplateSections(template: any): Section[] {
   return [
     { code: "summary", markdown: hint("Short description: one or two sentences on what the track tests. It is shown under the title.") },
     { title: "Links", code: "links", markdown: [hint("One link per line; they are shown in a row under the summary. Kickoff: write the date as Mon D, YYYY so the event page can list it."), "- [IG (CI build)](https://build.fhir.org/ig/…)", "- [Zulip](https://chat.fhir.org/…)", "- Kickoff Jan 5, 2027, 11:00 AM ET ([Join](https://…))"].join("\n") },
+    { title: "Facts", code: "facts", markdown: [hint("Short facts shown in the header, one per line as Label: value."), help("type", "- Type: e.g. Test an Implementation Guide"), help("workGroup", "- Work group: the HL7 work group")].join("\n") },
     { title: "Description", code: "description", markdown: help("longDescription", "What the track tests and why.") },
     { title: "Roles", code: "roles", markdown: help("roles", "One ### heading per system role (its name), then what that system does. The names are the sign-up choices."), sections: [{ title: "Role name", code: "role", markdown: hint("What a system in this role does.") }] },
     { title: "Scenarios", code: "scenarios", markdown: help("scenarios", "One ### heading per scenario, then its description (first sentence shown), the roles involved and the steps (action, precondition, success criteria)."), sections: [{ title: "Scenario name", code: "scenario", markdown: [hint("One sentence on the scenario."), "Roles: …", "**Action:** …", "**Success criteria:** …"].join("\n\n") }] },
     { title: "Prerequisites", markdown: help("prerequisites", "What participants need before the event.") },
     { title: "Call for participants", markdown: help("callForParticipants", "Who should come.") },
-    { title: "Track details", code: "details", markdown: [
-      "### Type", help("type", "e.g. Test an Implementation Guide."),
-      "### Associated work group", help("workGroup", "The HL7 work group."),
-      "### Related tracks", help("relatedTracks", "Other tracks to sit near."),
-      "### Expected participants", help("expectedParticipants", "Who you expect, and how many."),
-      "### Kickoff call", hint("Date, time with time zone, join link, meeting ID; post the recording afterwards."),
-      "### Security and privacy considerations", help("security", "Anything participants must know about data and credentials. Never put credentials on the page."),
-    ].join("\n\n") },
+    { title: "Kickoff call", markdown: hint("Meeting ID, passcode, recording and slides (the date and join link go in Links).") },
+    { title: "Expected participants", markdown: help("expectedParticipants", "Who you expect, and how many.") },
+    { title: "Security and privacy considerations", markdown: help("security", "Anything participants must know about data and credentials. Never put credentials on the page.") },
   ];
 }
 
@@ -175,18 +174,19 @@ export function eventSections(e: EventPage): Section[] {
   const dates = e.datesAsWritten ?? [dayText(e.start), e.end && e.end !== e.start ? dayText(e.end) : ""].filter(Boolean).join(" – ");
   const admin = join(e.administrator.name, e.administrator.role, e.administrator.emails.join(", "));
   const reg = join(e.registration.url ? link("Register", e.registration.url) : "", e.registration.earlyBird ? `Early-bird cut-off: ${dayText(e.registration.earlyBird)}` : "", e.registration.earlyBirdAsWritten, e.registration.fees);
-  const details = join(
-    field("Short name", e.shortName), field("Connectathon number", e.number != null ? String(e.number) : undefined), field("Status", e.status),
-    field("Administrator", admin), field("Expectation of participants", e.expectation), field("Registration", reg),
-    field("Quick links", bullets(e.links.map((l) => [refLink(l), l.note && `— ${l.note}`].filter(Boolean).join(" ")))),
-    field("Participant checklist", bullets(e.participantChecklist)), field("Track-lead checklist", bullets(e.leadChecklist)), field("Notes", e.notes),
-  );
+  const rest: Section[] = [
+    ...field("Registration", reg), ...field("Expectation of participants", e.expectation),
+    ...field("Participant checklist", bullets(e.participantChecklist)), ...field("Track-lead checklist", bullets(e.leadChecklist)),
+    ...field("Administrator", admin), ...field("Notes", e.notes),
+    ...field("Quick links", bullets(e.links.map((l) => [refLink(l), l.note && `— ${l.note}`].filter(Boolean).join(" ")))),
+  ];
   const keyDates = [...e.keyDates].sort((a, b) => (a.start ?? "9999").localeCompare(b.start ?? "9999"));
   return [
     ...(has(dates) || has(e.format) ? [{ code: "summary", markdown: [dates, e.format].filter(has).join(" · ") }] : []),
     { title: "Links", code: "links", markdown: e.url ? bullets([link("Confluence page", e.url)]) : "" },
+    ...facts([["Short name", e.shortName], ["Connectathon number", e.number != null ? String(e.number) : undefined], ["Status", e.status]]),
     { title: "Key dates", code: "key-dates", markdown: keyDates.map(keyDateItem).join("\n") },
-    ...(details ? [{ title: "Event details", code: "details", markdown: details }] : []),
+    ...rest,
   ];
 }
 
@@ -200,7 +200,9 @@ export interface TrackPageView {
   summary?: string; links: string[]; description?: string;
   roles: Section[]; scenarios: Section[];
   /** Sections without a code, in page order (Prerequisites, Call for participants, anything a lead adds). */
-  others: Section[]; details?: Section;
+  others: Section[];
+  /** Short "Label: value" facts for the header. */
+  facts: [string, string][];
 }
 export function trackPageView(p: Page): TrackPageView {
   const md = (s?: Section) => (s ? stripHints(s.markdown) || undefined : undefined);
@@ -210,7 +212,7 @@ export function trackPageView(p: Page): TrackPageView {
     description: md(sectionOf(p, "description")),
     roles: named(sectionOf(p, "roles")), scenarios: named(sectionOf(p, "scenarios")),
     others: p.sections.filter((s) => !s.code && s.title && stripHints(s.markdown)),
-    details: sectionOf(p, "details") && stripHints(sectionOf(p, "details")!.markdown) ? sectionOf(p, "details") : undefined,
+    facts: listItems(stripHints(sectionOf(p, "facts")?.markdown ?? "")).map((x) => /^([^:]{1,40}):\s*(.+)$/.exec(x.text)).filter((m): m is RegExpExecArray => Boolean(m)).map((m) => [m[1], m[2]] as [string, string]),
   };
 }
 /** The kickoff date (ISO day) from the page's Links ("Kickoff Dec 9, 2026, …"). */

@@ -4,6 +4,7 @@ import { PageHeader } from "../views/kit/PageHeader";
 import { participationId, participationUrl } from "./questionnaires";
 import React from "react";
 import type { Space } from "../model";
+import { participantCount } from "./model";
 import { Link, navigate } from "../router";
 import { requireAccount } from "../store";
 import { editHref, pageHref } from "../wiki/api";
@@ -44,17 +45,17 @@ export function TrackHead({ space, event, current, t, title, children }: { space
 // What an agent is asked to do from each track page, with the track's forms, page and state.
 const TRACK_GOALS: Record<TrackPage, string> = {
   overview: "Review this Connectathon track's page and suggest or make fixes",
-  participants: "Help sign a system up for this track (participation form), or review who has signed up",
+  participants: "Help sign up for this track (participation form), or review who has signed up",
 };
 function trackAgentTarget(space: Space, current: TrackPage, t: TrackData) {
   const id = space.id;
-  const n = t.participants.length;
+  const n = participantCount(t.participants);
   return spaceTarget({
     group: space.raw ?? { id }, key: space.key, name: space.name, kindLabel: "Connectathon track", goal: TRACK_GOALS[current],
     page: t.page,
     state: [
       t.leads.length ? `Led by ${t.leads.map((l) => l.name).join(", ")}` : "No leads listed",
-      `${n} system${n === 1 ? "" : "s"} signed up${n ? `: ${t.participants.map((p) => p.system).join(", ")}` : ""}`,
+      `${n} participant${n === 1 ? "" : "s"} signed up${n ? `, bringing ${t.participants.map((p) => p.system).join(", ")}` : ""}`,
       t.kickoff ? `Kickoff ${t.kickoff}` : "No kickoff date yet",
       ...(t.draft ? ["The track page has unpublished changes in its draft"] : []),
     ],
