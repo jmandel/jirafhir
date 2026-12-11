@@ -12,6 +12,10 @@ import { homePageId } from "../src/connectathon/pages";
 import { CS_WIKI, EXT_PAGE, compositionToPage, draftComposition, draftIdOf, markdownToSections, pageComposition } from "../src/wiki/model";
 import { extensionParts, fhirPathPatch, fpOp } from "../src/patch";
 import { CS_PRESENCE, presenceBundle, readPresence } from "../src/live/presence";
+import { CS_DOC, docBundle, docParams, fromBase64, readDoc } from "../src/live/doc";
+import * as Y from "yjs";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -1163,6 +1167,131 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const wrote = TYPES.filter((t) => changed[t] !== 0 && !(t === "Basic" || t === "Device"));
   assert("nothing was written to HAPI (no resource changed since the presence checks began, apart from the test tokens' Basic and Device)", wrote.length === 0 && changed.Basic <= 2 && changed.Device <= 2,
     TYPES.map((t) => `${t} ${changed[t]}`).join(", "));
+}
+// ======================================================================================
+{
+  console.log("# Co-editing (doc messages through $process-message)");
+  const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  const BPX = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition";
+  const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  const pm = (as: string | null, body: any, headers: Record<string, string> = {}) => req(as, "POST", "$process-message", body, headers);
+  const waitFor = async (pred: () => boolean, ms = 3000) => { for (let t = 0; t < ms && !pred(); t += 50) await new Promise((res) => setTimeout(res, 50)); return pred(); };
+  // A fresh page to co-edit.
+  r = await req(A, "POST", "Composition", pageComposition({ title: `Co-edit test ${Date.now()}`, space: "proj-sig", sections: markdownToSections("Intro"), author: A }));
+  expect("a page to co-edit", r.status, 201, r.json);
+  const pg = r.json;
+  const doc = `Composition/${draftIdOf(pg.id)}`;
+  const LIN = "test-proxy-lineage";
+  const ydoc = new Y.Doc();
+  ydoc.getMap("meta").set("title", pg.title);
+  ydoc.getText("markdown").insert(0, "Intro");
+  const dm = (code: any, x: any = {}) => docBundle({ code, doc, session: "test-proxy-doc", lineage: LIN, base: `Composition/${pg.id}/_history/1`, ...x });
+  const typed = (s: string) => { const before = Y.encodeStateVector(ydoc); ydoc.getText("markdown").insert(ydoc.getText("markdown").length, s); return Y.encodeStateAsUpdate(ydoc, before); };
+  const awareness = (name: string) => { const e = encoding.createEncoder(); encoding.writeVarUint(e, 1); encoding.writeVarUint(e, 4242); encoding.writeVarUint(e, 1); encoding.writeVarString(e, JSON.stringify({ user: { name, color: "#333" }, editor: true, session: "test-proxy-doc" })); return encoding.toUint8Array(e); };
+  const TYPES = ["Composition", "Provenance", "Task", "Communication", "Group", "MessageHeader", "Bundle"];
+  await new Promise((res) => setTimeout(res, 1100));
+  const since = new Date().toISOString();
+  const changedSince = async () => Object.fromEntries(await Promise.all(TYPES.map(async (t) => [t, (await req(null, "GET", `${t}?_lastUpdated=gt${encodeURIComponent(since)}&_summary=count`, undefined, { "cache-control": "no-cache" })).json?.total])));
+
+  // A doc stream, as another account, to see what co-editors receive.
+  const ds = await req(B, "POST", "Subscription", { resourceType: "Subscription", status: "requested", reason: "test-proxy doc", criteria: `${NS}/SubscriptionTopic/doc-update`,
+    _criteria: { extension: [{ url: `${BPX}/backport-filter-criteria`, valueString: `doc=${doc}` }] },
+    channel: { type: "rest-hook", _type: { extension: [{ url: `${BPX}/backport-channel-type`, valueCoding: { system: `${NS}/CodeSystem/subscription-channel-type`, code: "sse" } }] } } });
+  expect("an account may subscribe to a doc's updates", ds.status, 201, ds.json);
+  const frames: any[] = [];
+  const ac = new AbortController();
+  const reading = (async () => {
+    const res = await fetch(`${FHIR}/$stream?subscription=${ds.json.id}`, { signal: ac.signal, headers: { "x-jirafhir-acting-as": B } });
+    const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) return;
+      buf += value;
+      let i: number;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const f = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (/^event: doc-update$/m.test(f)) frames.push(JSON.parse(/^data: (.*)$/m.exec(f)![1]));
+      }
+    }
+  })().catch(() => {});
+  await new Promise((res) => setTimeout(res, 300));
+
+  expect("anonymous visitors cannot co-edit", (await pm(null, dm("join", { update: Y.encodeStateAsUpdate(ydoc), state: Y.encodeStateVector(ydoc) }))).status, 401);
+  expect("an update before anyone joined (no session)", (await pm(A, dm("update", { update: Y.encodeStateAsUpdate(new Y.Doc()) }))).status, 409);
+  r = await pm(A, dm("join", { update: Y.encodeStateAsUpdate(ydoc), state: Y.encodeStateVector(ydoc) }));
+  expect("join (the first editor starts the session)", r.status, 200, r.json);
+  assert("…answered with fresh = true and the session's lineage", docParams(r.json).get("fresh")?.valueBoolean === true && docParams(r.json).get("lineage")?.valueString === LIN && r.json.entry?.[0]?.resource?.eventCoding?.system === CS_DOC);
+  const forged = dm("update", { update: typed(" typed by A") });
+  forged.entry[1].resource.parameter.push({ name: "who", valueReference: { reference: `Practitioner/${B}` } });
+  expect("an update", (await pm(A, forged)).status, 200);
+  assert("co-editors get event: doc-update, stamped with the real sender", await waitFor(() => frames.some((f) => readDoc(f.data)?.code === "update")) && readDoc(frames.find((f) => readDoc(f.data)?.code === "update")?.data)?.who === A,
+    String(readDoc(frames.at(-1)?.data)?.who));
+  expect("awareness", (await pm(A, dm("awareness", { update: awareness("Someone Else") }))).status, 200);
+  await waitFor(() => frames.some((f) => readDoc(f.data)?.code === "awareness"));
+  const aw = readDoc(frames.find((f) => readDoc(f.data)?.code === "awareness")?.data);
+  const awState = (() => { try { const d = decoding.createDecoder(aw!.update!); decoding.readVarUint(d); decoding.readVarUint(d); decoding.readVarUint(d); return JSON.parse(decoding.readVarString(d)); } catch { return undefined; } })();
+  assert("…the name on a cursor is stamped (a forged name is replaced)", awState?.user?.who === A && awState?.user?.name !== "Someone Else" && awState?.user?.color === "#333", JSON.stringify(awState?.user));
+  expect("an update from another lineage", (await pm(A, dm("update", { update: typed(" y"), lineage: "another-lineage-x" }))).status, 409);
+  expect("an update that is not a Yjs update", (await pm(A, dm("update", { update: new Uint8Array([255, 255, 255, 255, 1, 2, 3]) }))).status, 422);
+  expect("a doc that is not a draft id", (await pm(A, dm("join", { doc: `Composition/${pg.id}`, update: Y.encodeStateAsUpdate(ydoc) }))).status, 422);
+  expect("a draft of a page that does not exist", (await pm(A, dm("join", { doc: "Composition/no-such-page-xyz-draft", base: undefined, update: Y.encodeStateAsUpdate(ydoc) }))).status, 403);
+  expect("an oversize message", (await pm(A, dm("update", { update: new Uint8Array(600_000) }))).status, 413);
+  const unknown = dm("update", { update: typed("!") }); unknown.entry[1].resource.parameter.push({ name: "html", valueString: "x" });
+  expect("an unknown parameter", (await pm(A, unknown)).status, 422);
+
+  // A late joiner (a new copy, another lineage) gets the saved text plus everything typed since.
+  r = await pm(B, docBundle({ code: "join", doc, session: "test-proxy-late", lineage: "test-proxy-late-lineage", update: Y.encodeStateAsUpdate(new Y.Doc()), state: Y.encodeStateVector(new Y.Doc()) }));
+  const lateDoc = new Y.Doc();
+  Y.applyUpdate(lateDoc, fromBase64(docParams(r.json).get("update")?.valueBase64Binary ?? ""));
+  assert("a late joiner gets the session's text (saved text + unsaved typing) and the others' cursors", r.status === 200 && lateDoc.getText("markdown").toString() === "Intro typed by A" && docParams(r.json).get("lineage")?.valueString === LIN && docParams(r.json).all("awareness").length === 1,
+    `${r.status} ${JSON.stringify(lateDoc.getText("markdown").toString())}`);
+
+  // Token scope: a token must cover the page (same rules as writing its draft).
+  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label: "Doc test", expiresInDays: 1 }) })).json());
+  const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
+  const tS = await mint("space:proj-sig"), tO = await mint("space:proj-igp"), tI = await mint(`issue:${sigTask.id}`);
+  expect("space token of the page's space: may co-edit", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tS.token))).status, 200);
+  expect("space token of another space: refused", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tO.token))).status, 403);
+  expect("issue token: refused", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tI.token))).status, 403);
+  for (const t of [tS, tO, tI]) await fetch(`${ORIGIN}/auth/agent-tokens/${t.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+
+  // Rate: a typing allowance of its own, separate from presence's.
+  const X = "u-lloydbot";
+  expect("…join as another account", (await pm(X, dm("join", { session: "test-proxy-rate", update: Y.encodeStateAsUpdate(ydoc), state: Y.encodeStateVector(ydoc) }))).status, 200);
+  let limited = 0;
+  for (let i = 0; i < 260 && !limited; i++) { const x = await pm(X, dm("awareness", { session: "test-proxy-rate", update: awareness("x") })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
+  assert("doc messages are rate limited per account (a burst of 200 for typing)", limited > 150 && limited <= 202, `number ${limited} in a burst was refused`);
+  const sigT = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
+  expect("…while presence from the same account still goes through (its own allowance)", (await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "viewing" }))).status, 200);
+  let pLimited = 0;
+  for (let i = 0; i < 45 && !pLimited; i++) { const x = await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "viewing" })); if (x.status === 429) pLimited = i + 1; }
+  assert("…and presence floods hit presence's own limit", pLimited > 0 && pLimited <= 31, `number ${pLimited} refused`);
+  await new Promise((res) => setTimeout(res, 200)); // the doc allowance refills 25 a second
+  expect("…while typing goes on", (await pm(X, dm("awareness", { session: "test-proxy-rate", update: awareness("x") }))).status, 200);
+  await pm(X, presenceBundle({ subject: `Task/${sigT.id}`, session: "test-proxy-rate", state: "left" }));
+
+  ac.abort();
+  await reading;
+  await req(B, "DELETE", `Subscription/${ds.json.id}`);
+  const changed = await changedSince();
+  assert("nothing was written to HAPI by doc messages", TYPES.every((t) => changed[t] === 0), TYPES.map((t) => `${t} ${changed[t]}`).join(", "));
+
+  // Checkpoints: the session's co-editors are the draft's contributors; the lineage is stamped from the header only.
+  const draft = draftComposition(pg, { title: pg.title, sections: markdownToSections(ydoc.getText("markdown").toString()) });
+  r = await req(X, "PUT", doc, draft, { "x-jirafhir-doc-lineage": LIN });
+  expect("a checkpoint (PUT of the draft with the session's lineage)", r.status, 201, r.json);
+  const authors = (r.json.author || []).map((a: any) => a.reference).sort();
+  assert("…lists everyone who typed in the session as the draft's authors", [A, X].every((x) => authors.includes(`Practitioner/${x}`)), authors.join(", "));
+  assert("…stamps the lineage on the draft", r.json.extension?.some((e: any) => e.url === EXT_PAGE.lineage && e.valueString === LIN));
+  const cp = (await provFor(doc))[0];
+  assert("…and its Provenance names the co-editors as authors", [A, X].every((x) => cp?.agent?.some((a: any) => a.who?.reference === `Practitioner/${x}`)), JSON.stringify(cp?.agent?.map((a: any) => a.who?.reference)));
+  r = await req(B, "PATCH", doc, [{ op: "replace", path: "/title", value: "Patched by an agent" }], { "content-type": "application/json-patch+json", "if-match": `W/"${r.json.meta.versionId}"` });
+  expect("an outside PATCH of the draft", r.status, 200, r.json);
+  assert("…drops the lineage (it did not come from the session)", !r.json.extension?.some((e: any) => e.url === EXT_PAGE.lineage));
+  expect("a lineage header on anything but a PUT", (await req(A, "PATCH", doc, [{ op: "replace", path: "/title", value: "x" }], { "content-type": "application/json-patch+json", "x-jirafhir-doc-lineage": LIN })).status, 400);
+  expect("delete the draft", (await req(A, "DELETE", doc)).status, 200);
+  expect("delete the page", (await req(A, "DELETE", `Composition/${pg.id}`)).status, 200);
 }
 // ======================================================================================
 

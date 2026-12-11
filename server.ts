@@ -709,13 +709,13 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
   } else {
     if (!["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) throw new Denied(405, `${req.method} is not supported`);
     const ifMatch = req.headers.get("if-match") ?? undefined;
+    const lineage = req.headers.get("x-jirafhir-doc-lineage") ?? undefined;
+    if (lineage && (req.method !== "PUT" || !LINEAGE_RE.test(lineage))) throw new Denied(400, "X-JiraFHIR-Doc-Lineage: <lineage> goes with PUT Composition/<page id>-draft (8-64 letters, digits, - or _)", "invalid");
     if (req.method === "PATCH") writes = [{ method: "PUT", ...parseUrl("PATCH", path), patch: patchOf(json, req.headers.get("content-type") ?? undefined), ifMatch }];
     else {
       const method = req.method as Write["method"];
       const restoreFrom = req.headers.get("x-jirafhir-restore-from") ?? undefined;
       if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-JiraFHIR-Restore-From: <versionId> goes with PUT Type/id", "invalid");
-      const lineage = req.headers.get("x-jirafhir-doc-lineage") ?? undefined;
-      if (lineage && (method !== "PUT" || !LINEAGE_RE.test(lineage))) throw new Denied(400, "X-JiraFHIR-Doc-Lineage: <lineage> goes with PUT Composition/<page id>-draft (8-64 letters, digits, - or _)", "invalid");
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
   }

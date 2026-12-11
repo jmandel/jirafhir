@@ -295,14 +295,18 @@ export class CoSession {
   }
 
   // ---------- leader, saves and outside changes ----------
-  private editorSessions(): string[] {
-    const out = new Set([this.session]);
-    for (const s of this.awareness.getStates().values()) if (s?.editor && typeof s.session === "string") out.add(s.session);
-    return [...out];
+  /** Who has the editor open: their sessions (for the leader) and how many people. */
+  private editorsNow() {
+    const sessions = new Set([this.session]), people = new Set([this.me.id]);
+    for (const [id, s] of this.awareness.getStates()) {
+      if (id === this.ydoc.clientID || !s?.editor || typeof s.session !== "string") continue;
+      sessions.add(s.session); people.add(s.user?.who ?? s.session);
+    }
+    return { sessions, people };
   }
   private leaderCheck() {
-    const sessions = this.editorSessions();
-    this.set({ leader: leaderOf(sessions) === this.session, editors: sessions.length });
+    const { sessions, people } = this.editorsNow();
+    this.set({ leader: leaderOf(sessions) === this.session, editors: people.size });
   }
   private isDirty() { return hashText(this.title, this.text.toString()) !== this.baseHash; }
 

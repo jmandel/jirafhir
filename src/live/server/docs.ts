@@ -30,12 +30,13 @@ export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
 export const EDITOR_TTL_MS = 45_000;
 export const SESSION_IDLE_MS = 90_000;
+const REPLAY_AWARENESS_MS = 20_000;
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 
 export interface DocPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
 export class DocError extends Error { constructor(public status: number, message: string, public code = "invalid") { super(message); } }
 
-interface Editor { who: string; expires: number; awareness?: Uint8Array }
+interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array }
 interface Session { doc: string; lineage: string; ydoc: Y.Doc; approx: number; base?: string; hash?: string; editors: Map<string, Editor>; active: number }
 
 interface Deps {
@@ -207,8 +208,8 @@ export function docService(d: Deps) {
     const out: any[] = [];
     let s = sessions.get(m.doc);
     const editor = () => {
-      const e = s!.editors.get(m.session) ?? { who, expires: 0 };
-      e.who = who; e.expires = t + EDITOR_TTL_MS;
+      const e = s!.editors.get(m.session) ?? { who, expires: 0, seen: 0 };
+      e.who = who; e.expires = t + EDITOR_TTL_MS; e.seen = t;
       s!.editors.set(m.session, e);
       s!.active = t;
       return e;
@@ -245,7 +246,8 @@ export function docService(d: Deps) {
         ...(s.hash ? [{ name: "hash", valueString: s.hash }] : []),
         { name: "update", valueBase64Binary: toBase64(sv ? Y.encodeStateAsUpdate(s.ydoc, sv) : Y.encodeStateAsUpdate(s.ydoc)) },
         { name: "state", valueBase64Binary: toBase64(Y.encodeStateVector(s.ydoc)) },
-        ...[...s.editors].filter(([k, e]) => k !== m.session && e.awareness).map(([, e]) => ({ name: "awareness", valueBase64Binary: toBase64(e.awareness!) })),
+        // Others' cursors, from editors heard from lately (a tab renews its awareness every 15 s).
+        ...[...s.editors].filter(([k, e]) => k !== m.session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS).map(([, e]) => ({ name: "awareness", valueBase64Binary: toBase64(e.awareness!) })),
       );
     } else {
       if (!s) throw new DocError(409, `No one is editing ${m.doc} on this server now (it may have restarted): join first`, "conflict");
