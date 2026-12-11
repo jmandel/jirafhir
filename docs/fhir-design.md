@@ -18,7 +18,16 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
   - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to Done and (2) for a form with the `form-creates-issue` mapping, the counter bump and the new issue (below).
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
-- **Browser:** all reads and writes are FHIR REST calls. The in-app FHIR traffic inspector (key `i`) shows each one.
+- **Browser:** all reads and writes are FHIR REST calls. The FHIR page's Traffic tab shows each one the tab made.
+
+## The FHIR page
+
+`/fhir` (in the account menu) is the one place the app shows raw FHIR:
+- **Query:** type any read (or pick an example); the response opens in a JSON explorer whose references are links, with status, timing, headers, paging links, Raw and Copy curl. `?q=<path>` holds the request, so every reference and "View as FHIR" (the ⋯ menu on any page) is a plain link: `/fhir?q=Task/sig-23`.
+- A resource of a known kind (issue, space, form, response, page) also gets related reads (`_history`, Provenance, comments, the kind's own searches), **Validate** (against its profile or base R4) and the field-to-element table.
+- **Traffic:** every FHIR request this tab has made (the last 200), newest first, with the request and response payloads.
+
+The server serves the app at `/fhir` only for a browser page load (GET asking for HTML, not FHIR); everything else at `/fhir` (transactions, `?_getpages=` paging links) goes to the proxy as before.
 
 Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 36 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
 
@@ -75,7 +84,7 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type` (including `fill-form`, a form request), `issue-field` (what a form answer can fill), `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
 - A StructureDefinition for each extension, with its context (Task, Basic, Group, Practitioner, Questionnaire or QuestionnaireResponse), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource). `form-creates-issue` is complex too: `space`, then `field` (`target`, `linkId`, `template`, `value`, `map` with `from`/`to`), `label` and `appendAnswers`.
 - An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
-- The FHIR view of an issue has **Validate** buttons that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
+- The FHIR page has **Validate** buttons for an issue that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 
 **Custom SearchParameters** (`scripts/search-params.ts`, created over REST before loading data):
 - `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`) and `Task.resolution` (`statusReason`)

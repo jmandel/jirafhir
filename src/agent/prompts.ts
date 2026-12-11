@@ -66,7 +66,7 @@ function assemble(c: PromptContext, p: Parts): string {
   ] : c.token ? [
     `Your token: ${c.token}`,
     `Send \`${hAuth(c)}\` on every write (reads need no token; a token in a URL is refused).`,
-    ...(c.scope ? [`Scope \`${c.scope}\`: you may ${scopeSummary(c.scope)}. Anything outside that is refused with 403, and a token can never create tokens.`] : []),
+    ...(c.scope ? [`Scope \`${c.scope}\` allows: ${scopeSummary(c.scope)}. Anything outside that is refused with 403, and a token can never create tokens.`] : []),
     `Your writes are made as ${c.ownerName ?? "the person who gave you this token"} and show on the site as "${c.ownerName ?? "<them>"} via agent (${c.label ?? "<label>"})".${c.expires ? ` The token works until ${c.expires.slice(0, 10)} unless it is revoked (then every request gets 401).` : ""}`,
     "Keep the token secret: do not print it back, commit it or put it in a URL.",
   ] : [

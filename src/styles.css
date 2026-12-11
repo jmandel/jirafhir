@@ -1046,6 +1046,7 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .agent-check { display: flex; align-items: center; gap: 6px; font-size: 14px; }
 /* wiki pages (src/wiki) */
 .issue-cols.single { grid-template-columns: minmax(0, 1fr); }
+.issue-cols.single .issue-main { max-width: 72ch; }
 .wiki-page { max-width: 72ch; }
 .wiki-title { font-size: 24px; line-height: 30px; font-weight: 600; margin: 4px 0 0; overflow-wrap: anywhere; min-width: 0; }
 .wiki-meta { color: var(--text-subtle); font-size: 13px; margin: 6px 0 0; }
@@ -1102,7 +1103,11 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .stream-notice { font-size: 13px; color: var(--text-subtle); white-space: nowrap; }
 @media (max-width: 640px) {
   .title-row { flex-wrap: wrap; }
-  .title-row-title { flex-basis: 100%; }
+  .title-row-title { flex: 1 1 auto; }
   .title-actions { margin-left: auto; }
   .stream-notice { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 }
+/* Event and track pages: the header row is as wide as the page text under it. */
+.cat-page-simple .title-row { font-size: 16px; max-width: 70ch; }
+.title-actions .btn { height: 28px; padding: 0 10px; font-size: 13px; }
+.title-row .overview-title { flex-wrap: nowrap; align-items: center; }

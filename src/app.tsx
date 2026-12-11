@@ -332,8 +332,8 @@ function AccountMenu({ onHelp }: { onHelp: () => void }) {
     { label: "FHIR", hint: "Query the server; this tab's requests", run: () => navigate("/fhir") },
     { label: "How it works", run: () => navigate("/about") },
     { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") },
-    { label: "Keyboard shortcuts", hint: "?", run: onHelp },
-    { label: `Live updates: ${live ? "on" : "off"}`, hint: live ? "Turn off" : "Turn on", run: () => setLive(!live) },
+    { label: "Keyboard shortcuts", run: onHelp },
+    { label: `Live updates: ${live ? "on" : "off"}`, run: () => setLive(!live) },
     ...(auth.user ? [{ label: "Sign out", run: () => { location.href = "/auth/logout"; } }]
       : me ? [{ label: "Switch account…", run: () => { setMe(""); requireAccount(); } }, { label: `Stop acting as ${name}`, run: () => { setMe(""); toast("Signed out of this browser"); } }] : []),
   ];

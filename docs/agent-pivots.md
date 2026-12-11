@@ -8,28 +8,29 @@ From any object on the site, one control hands it to an agent: the agent gets a 
 
 ## Visual language
 
-- One **agent icon** (a distinct glyph used only for this), always top right of an object's header, next to the existing Issue | FHIR toggle and in the same orange FHIR accent. The FHIR view and the agent menu read as one family: ways to step outside the UI.
-- The icon opens a **menu**:
-  - **Copy prompt** (first)
-  - Copy token
-  - Copy curl
-  - Open the relevant `/llms.txt` section
-- On desktop, **Copy prompt** first shows an **editable preview**. It shows the prompt text, the token's scope and lifetime, and Copy. On phones, it copies directly and toasts what it contains.
+- Every object's header row has a labeled **Agent ▾** button, between Edit and the ⋯ menu (`src/views/kit/PageHeader.tsx`). No icon-only control.
+- The menu:
+  - **Copy agent onboarding prompt** (first; one click). It mints a token of the narrowest scope for the page (form, issue or space; a wiki, event or track page uses its space), valid 1 year, labeled "Agent (<page title>)", and copies the complete prompt with the token in it. Toast: "Copied onboarding prompt with a token for <scope> (valid 1 year)" with **Manage tokens**. Without an account it copies the prompt without a token and says to choose an account for write access; a page with no scope of its own (search without a space, the FHIR page, How it works) copies it without a token.
+  - **Customize…**: the preview (scope, lifetime, label, subscription channel, presence, editable text), then Create token and copy.
+  - Copy token only · Copy curl · Open llms.txt.
+  - Keyboard: Enter or Space opens it with the first item focused; ↑ ↓ Home End move; Esc closes.
 - **Where it appears:**
-  - forms, form responses and issues, including decisions and form requests
-  - spaces, and Connectathon events and tracks
+  - forms (and the fill page), form responses and issues, including decisions and form requests
+  - wiki pages, spaces and their boards, backlog, list and reports, and Connectathon events and tracks
   - search results (the compiled FHIR query)
-  - the FHIR console (the current request)
+  - the FHIR page (the current request)
   - the How it works page
 
-## Prompt structure (same skeleton everywhere)
+## Prompt structure (the onboarding prompt; same skeleton everywhere)
 
-1. **Goal**, phrased for the object, e.g. "Fill in the form '…' using the context I give you".
-2. **Pointers:** the object's FHIR URL, `/llms.txt` and the relevant section.
-3. **Exact requests:** method, URL, headers and a body skeleton built from the real resource (e.g. an empty QuestionnaireResponse for this form version with every linkId). No invented example values.
-4. **Rules that apply:** If-Match for updates, who may edit, what the server stamps, and limits (e.g. anonymous only on public forms).
-5. **Auth:** `Authorization: Bearer <token>` with its scope.
-6. **How to verify:** re-read, `$validate`, or check the link or issue that should appear.
+1. **About JiraFHIR:** one paragraph on what it is, then `/llms.txt` and the `/llms-full.txt` section for the object.
+2. **This page:** what it is, its FHIR URL(s), related resources (e.g. a track's page Composition), and **Current state** (status, version, sign-ups, leads, open issue count…).
+3. **Goal**, phrased for the object, e.g. "Fill in the form '…' using the context I give you".
+4. **Access:** the token itself, `Authorization: Bearer <token>`, its scope and what that allows, that anything else is refused (403), attribution and expiry. Without a token: read-only, ask for one before writing.
+5. **Requests:** method, URL, headers and a body skeleton built from the real resource (e.g. an empty QuestionnaireResponse for this form version with every linkId). No invented example values.
+6. **Rules:** the object's rules (PATCH with `test`, If-Match, who may edit, what the server stamps) and two safety rules on every prompt: validate before writing; show the user what will be sent and wait for their OK before submitting, publishing, deleting or changing anything.
+7. **Get told about changes:** the Subscription for the object (the one-click prompt uses the SSE channel) and how to read and delete it; objects without a topic link the subscriptions section.
+8. **Verify:** re-read, `$validate`, or check the link or issue that should appear.
 
 Per object:
 - **Form:** fill from the user's context.
@@ -91,8 +92,8 @@ Per object:
 
 ## Implementation (where things are)
 
-- `src/agent/AgentMenu.tsx`: `<AgentMenu target={…} />` (icon, menu, desktop preview), `<ViaAgent via={…} />`, `AgentIcon`. It re-exports the target builders, so a page needs one import and one line, e.g. `<AgentMenu target={spaceTarget({ group, key, name, kindLabel: "Connectathon track", forms })} />`.
-- `src/agent/targets.ts`: `formTarget`, `responseTarget`, `issueTarget` / `issueTargetFor` (form requests and decisions), `spaceTarget` (spaces, Connectathon events and tracks), `searchTarget`, `consoleTarget`, `aboutTarget`. Each gives the prompt builder, the scopes narrowest first, the curl and the `/llms-full.txt` section.
+- `src/agent/AgentMenu.tsx`: `<AgentMenu target={…} />` (the Agent ▾ menu, one-click onboarding, Customize…), `<ViaAgent via={…} />`. It re-exports the target builders. Pages pass a target to the shared header: `<PageHeader title={…} agent={spaceTarget({ group, key, name, kindLabel: "Connectathon track", page, state, forms })} />`.
+- `src/agent/targets.ts`: `formTarget`, `responseTarget`, `issueTarget` / `issueTargetFor` (form requests and decisions), `spaceTarget` (spaces, Connectathon events and tracks), `searchTarget`, `consoleTarget`, `aboutTarget`. Each gives the page title (for the token label), the prompt builder, the scopes narrowest first (each with a name for the toast), the curl and the `/llms-full.txt` section.
 - `src/agent/prompts.ts`: the prompt builders (pure, unit-tested in `prompts.test.ts`).
 - `src/agent/TokensPage.tsx`: `/settings/agent-tokens`. `src/agent/client.ts`: the `/auth/agent-tokens` calls.
 - `src/agent/server.ts`, `src/agent/model.ts`, `src/agent/llms.ts`: tokens, scope checks and Provenance on the proxy; the shared vocabulary; `/llms.txt` and `/llms-full.txt`.
