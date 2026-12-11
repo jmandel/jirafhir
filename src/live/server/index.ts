@@ -7,13 +7,15 @@
 //   - the `/fhir/$stream` route (`stream`);
 //   - RULES.Subscription, which refuses Subscriptions inside transaction Bundles.
 //
-// API for streams E3 (presence) and E4 (co-editing):
+// API for presence (E3) and co-editing (E4):
 //   live.publishMessage({ topic: "presence", event: "presence", attrs: { subject: "Task/x", space: "SIG" }, data, actor })
 //     sends `event: presence` to every SSE connection whose Subscriptions are on that topic and
 //     whose filters accept the attrs (subject=…, space=…, doc=…). It is kept for Last-Event-ID
 //     replay unless replay: false. Returns the numbered event.
-//   live.presence (presence.ts): POST /fhir/$process-message is answered in `route`; its buffer
-//     replays to presence Subscriptions when a stream attaches or their filters change.
+//   live.presence (presence.ts) and live.docs (docs.ts): POST /fhir/$process-message is answered
+//     in `route`, by the MessageHeader's event system (CodeSystem/doc: co-editing; else presence).
+//     The presence buffer replays to presence Subscriptions when a stream attaches or their
+//     filters change; a co-editor gets the doc's session state in the answer to its join.
 //   live.bus.listen(fn) sees every event (changes, computed, messages) once it is numbered.
 //   live.computed.register(def) adds a computed event (see computed.ts).
 //   live.subs.matching(e) / live.subs.get(id) / live.subs.owns(sub, principal) for custom fan-out.

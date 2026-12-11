@@ -27,7 +27,7 @@ export const BURST = 30;
 export const REFILL_MS = 2_000;
 export const MAX_PER_WHO = 50;
 export const MAX_ENTRIES = 20_000;
-const MAX_SECTION = 200, MAX_CURSOR = 1_000, MAX_SOURCE = 100;
+const MAX_SECTION = 200, MAX_SOURCE = 100;
 
 export interface PresencePrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
 interface Entry { subject: string; space?: string; who: string; session: string; bundle: any; actor: Actor; arrived: number; expires: number }
@@ -133,10 +133,8 @@ export function presenceService(d: Deps) {
     if (!Number.isInteger(ttl) || ttl < TTL_MIN || ttl > TTL_MAX) bad(`ttl must be an integer from ${TTL_MIN} to ${TTL_MAX} seconds`);
     const section = get("section")?.valueString;
     if (get("section") && (typeof section !== "string" || !section || section.length > MAX_SECTION)) bad(`section must be a valueString of at most ${MAX_SECTION} characters`);
-    const cursor = get("cursor")?.valueString;
-    if (get("cursor") && (typeof cursor !== "string" || cursor.length > MAX_CURSOR)) bad(`cursor must be a valueString of at most ${MAX_CURSOR} characters`);
     const source = String(h.source?.name ?? "").slice(0, MAX_SOURCE).replace(/[\u0000-\u001f]/g, "");
-    return { subject: subject as string, session: session as string, state, ttl: ttl as number, section, cursor, source };
+    return { subject: subject as string, session: session as string, state, ttl: ttl as number, section, source };
   }
 
   /** Does the token's scope cover this subject? Returns why not. */
@@ -201,7 +199,6 @@ export function presenceService(d: Deps) {
       { name: "state", valueCode: m.state },
       { name: "ttl", valueInteger: m.ttl },
       ...(m.section ? [{ name: "section", valueString: m.section }] : []),
-      ...(m.cursor ? [{ name: "cursor", valueString: m.cursor }] : []),
     ];
     const header = {
       resourceType: "MessageHeader", id: hid,

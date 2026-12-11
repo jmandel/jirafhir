@@ -19,13 +19,11 @@ import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { BASE_RE, CS_DOC, DOC_CODES, DOC_DISPLAY, DOC_MAX_BYTES, DOC_PARAMS, DOC_RE, LINEAGE_RE, fromBase64, toBase64, type DocCode } from "../doc";
+import { BASE_RE, CS_DOC, DOC_BURST, DOC_CODES, DOC_REFILL_MS, DOC_DISPLAY, DOC_MAX_BYTES, DOC_PARAMS, DOC_RE, LINEAGE_RE, fromBase64, toBase64, type DocCode } from "../doc";
 import { SESSION_RE } from "../presence";
 import type { Actor, MessageEvent } from "./bus";
 import type { factsBuilder } from "./facts";
 
-export const DOC_BURST = 200;
-export const DOC_REFILL_MS = 40;
 export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
 export const EDITOR_TTL_MS = 45_000;

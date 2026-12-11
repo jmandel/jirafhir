@@ -50,6 +50,8 @@ export const DOC_PARAMS = ["doc", "session", "lineage", "base", "update", "state
 export const DOC_RE = /^Composition\/[A-Za-z0-9.-]{1,58}-draft$/;
 export const BASE_RE = /^Composition\/[A-Za-z0-9.-]{1,64}\/_history\/[0-9]{1,9}$/;
 export const LINEAGE_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Typing allowance per account or token: a burst, then one message per DOC_REFILL_MS (separate from presence's). */
+export const DOC_BURST = 200, DOC_REFILL_MS = 40;
 /** Bytes per message (a join carries the whole state, so a long page fits). */
 export const DOC_MAX_BYTES = 512_000;
 

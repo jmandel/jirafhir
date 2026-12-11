@@ -123,8 +123,18 @@ Rules in `src/live/server/presence.ts`; checks in `scripts/test-proxy.ts` ("Pres
 - **`POST /fhir/$process-message`** takes presence messages only (a message Bundle whose MessageHeader event is from `CodeSystem/presence`); nothing is forwarded to HAPI or stored. The message is published on the presence topic and kept in an in-memory replay buffer.
 - **Who.** An account (picked or GitHub) or an agent token may send; anonymous requests get 401 (they may still subscribe to presence and see it). The proxy stamps `who`, `via` (the token's Device), `space`, `MessageHeader.sender` and the timestamp; values sent for them are replaced, so presence cannot be forged.
 - **Subject.** Must be an existing Task, Group, Questionnaire, QuestionnaireResponse, Composition or Basic. A token's scope must cover it: `issue:<id>` that Task; `space:<Group id>` the Group and anything in its space; `form:<url>` that form and its responses; `account` anything (else 403).
-- **Shape and size.** Exactly a MessageHeader and a Parameters entry (urn:uuid fullUrl, the header's focus); only the known parameters; session 8–64 safe characters; ttl 5–300 s; section ≤ 200 and cursor ≤ 1000 characters; at most 16 kB (413).
+- **Shape and size.** Exactly a MessageHeader and a Parameters entry (urn:uuid fullUrl, the header's focus); only the known parameters; session 8–64 safe characters; ttl 5–300 s; section ≤ 200 characters; at most 16 kB (413).
 - **Rate and memory.** 30 messages at once per account or token, then one every 2 s (429). At most 50 buffered entries per person and 20,000 in all (oldest dropped). A `left` only removes the sender's own (who, session) entry.
+
+## 5d. Co-editing
+
+Rules in `src/live/server/docs.ts` and `mayWriteDoc` in `server.ts`; checks in `scripts/test-proxy.ts` ("Co-editing").
+- **`POST /fhir/$process-message`** with a message whose MessageHeader event is from `CodeSystem/doc` (`join`, `update`, `awareness`, `checkpoint`). Nothing is forwarded to HAPI; the session's Yjs state lives in memory only.
+- **Who.** An account or agent token that may write the doc's resource: the proxy runs the same checks as a PUT of the page's draft (write rules and token scope, nothing written); allowed answers are cached for 30 s. Anonymous: 401. Only wiki page drafts (`Composition/<page id>-draft`) are docs so far.
+- **Stamping.** `who`, `via` and `MessageHeader.sender` are stamped on every message fanned out; the name in an awareness state (the label on a cursor) is replaced with the sender's name, so a cursor cannot be labelled as someone else.
+- **Shape and size.** Exactly a MessageHeader and a Parameters entry; only the known parameters; updates must be valid Yjs updates (a malformed one is refused before it reaches anyone); an awareness update carries exactly one client; at most 512 kB per message, 2 MB of state per doc, 300 docs at once. An update from another lineage, or with no session, is 409 (join first).
+- **Rate.** A typing allowance per account or token, separate from presence's: 200 at once, then 25 a second (429).
+- **Saves.** Only through the normal draft PUT (If-Match, rules, Provenance). `X-JiraFHIR-Doc-Lineage` on that PUT is stamped on the draft as extension `co-edit-lineage`; the extension is removed from every other write and the header is refused on anything but a PUT. Co-editors who sent updates are added to the draft's `author[]` and named in that save's Provenance.
 
 ## 6. Reads
 
