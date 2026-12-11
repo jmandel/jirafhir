@@ -1,14 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { fhirLog, searchAll } from "./fhir";
+import { searchAll } from "./fhir";
 import { PICKABLE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
   closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
 } from "./store";
-import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus, type LiveStatus } from "./live/client";
+import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus } from "./live/client";
 import { setPresenceIdentity, useHere } from "./live/presenceClient";
-import { Avatar, Icon, Label, Modal, Picker, Popover, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
+import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
+import { MenuButton, type MenuItem } from "./views/kit/Menu";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
@@ -16,7 +17,7 @@ import { IssueModal, IssuePage } from "./views/Issue";
 import { Reports } from "./views/Reports";
 import { Home, Inbox } from "./views/Home";
 import { SPACE_VIEWS, spaceHome, spaceUrl, type SpaceView } from "./views/common";
-import { FhirConsole } from "./views/FhirConsole";
+import { FhirPage } from "./views/FhirPage";
 import { About } from "./views/About";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
@@ -34,14 +35,12 @@ function App() {
   const loaded = useStore((s) => s.spacesLoaded);
   const [createOpen, setCreateOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [inspector, setInspector] = useState(() => localStorage.getItem("jirafhir.inspector") === "1");
   const [help, setHelp] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const accountPrompt = useStore((s) => s.accountPrompt);
   const openCreate = () => { requireAccount().then((ok) => ok && setCreateOpen(true)); };
 
   useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach FHIR server: ${e.message}`, "error")); }, []);
-  useEffect(() => localStorage.setItem("jirafhir.inspector", inspector ? "1" : "0"), [inspector]);
 
   // Space pages: /s/<KEY> (overview), /s/<KEY>/issues/<board|backlog|list> and /s/<KEY>/reports.
   const issuesView = match("/s/:key/issues/:view", path);
@@ -87,7 +86,6 @@ function App() {
       if (e.key === "c") { e.preventDefault(); openCreate(); }
       else if (e.key === "/") { e.preventDefault(); setPaletteOpen(true); }
       else if (e.key === "?") setHelp(true);
-      else if (e.key === "i") setInspector((x) => !x);
       else if (spaceKey && e.key === "b") navigate(spaceUrl(spaceKey, "board"));
       else if (spaceKey && e.key === "l") navigate(spaceUrl(spaceKey, "backlog"));
     };
@@ -106,7 +104,7 @@ function App() {
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
-  else if (path === "/fhir-console") page = <FhirConsole />;
+  else if (path === "/fhir") page = <FhirPage />;
   else if (path === "/about") page = <About />;
   else if (path === "/settings/agent-tokens") page = <TokensPage />;
   else if (fillPage) page = <FormFillPage id={fillPage.id} />;
@@ -125,14 +123,13 @@ function App() {
   } else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
 
   return (
-    <div className={`app ${inspector ? "with-inspector" : ""}`}>
-      <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
+    <div className="app">
+      <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
         {!fillPage && <Sidebar spaceKey={sideKey} path={path} />}
         <main className="main">{page}{!fillPage && <SiteFooter />}</main>
       </div>
-      {inspector && <Inspector onClose={() => setInspector(false)} />}
-      {navOpen && <NavDrawer spaceKey={sideKey} path={path} onClose={() => setNavOpen(false)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} />}
+      {navOpen && <NavDrawer spaceKey={sideKey} path={path} onClose={() => setNavOpen(false)} />}
       {selected && <IssueModal issueKey={selected} />}
       {createOpen && <CreateIssue defaultSpace={spaceKey} onClose={() => setCreateOpen(false)} />}
       {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate(); }} />}
@@ -143,18 +140,7 @@ function App() {
   );
 }
 
-function liveTitle(on: boolean, s: LiveStatus) {
-  if (!on) return "Live updates paused (click to resume)";
-  if (s === "live") return "Live updates on: streaming changes from the server (click to pause)";
-  if (s === "polling") return "Live updates on: the stream is down, polling every 7 s until it reconnects (click to pause)";
-  return "Live updates on (click to pause)";
-}
-
-function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu }: { onCreate: () => void; onSearch: () => void; inspector: boolean; toggleInspector: () => void; onHelp: () => void; onMenu: () => void }) {
-  const me = useStore((s) => s.me);
-  const auth = useStore((s) => s.auth);
-  const live = useStore((s) => s.live);
-  const stream = useLiveStatus();
+function TopBar({ onCreate, onSearch, onHelp, onMenu }: { onCreate: () => void; onSearch: () => void; onHelp: () => void; onMenu: () => void }) {
   return (
     <header className="topbar">
       <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Open navigation" aria-haspopup="dialog"><Icon name="menu" size={20} /></button>
@@ -166,37 +152,38 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp, onMenu
         </svg>
         <span>Jira<b>FHIR</b></span>
       </Link>
-      <nav className="topnav">
-        <Link to="/inbox">Inbox</Link>
-        <Link to="/issues">Search</Link>
-        <Link to="/fhir-console">FHIR console</Link>
-        <Link to="/about">How it works</Link>
-      </nav>
+      <nav className="topnav"><Link to="/inbox">Inbox</Link></nav>
+      <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search</span><kbd>⌘K</kbd></button>
       <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> <span>Create</span></button>
       <div className="grow" />
-      <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search issues</span><kbd>⌘K</kbd></button>
-      <button className={`icon-btn hide-sm live-btn ${live ? "live-on" : ""}`} data-stream={live ? stream : "off"} onClick={() => setLive(!live)} title={liveTitle(live, stream)} aria-label={liveTitle(live, stream)}><Icon name="live" /></button>
-      <button className={`icon-btn hide-sm ${inspector ? "active" : ""}`} onClick={toggleInspector} title="FHIR traffic inspector (i)"><Icon name="fhir" /></button>
-      <button className="icon-btn hide-sm" onClick={onHelp} title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
-      {auth.user ? (
-        <div className="me">
-          <Avatar id={me} size={28} />
-          <a className="link-btn" href="/auth/logout">Sign out</a>
-        </div>
-      ) : me ? (
-        <AccountMenu />
-      ) : (
-        <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>
-      )}
+      <StreamNotice />
+      <AccountMenu onHelp={onHelp} />
     </header>
   );
+}
+
+/** Online or offline, as the browser sees it. */
+function useOnline() {
+  return useSyncExternalStore((f) => { addEventListener("online", f); addEventListener("offline", f); return () => { removeEventListener("online", f); removeEventListener("offline", f); }; }, () => navigator.onLine);
+}
+
+/** Shown only when live updates are on but the stream is down; quiet otherwise. */
+function StreamNotice() {
+  const live = useStore((s) => s.live);
+  const stream = useLiveStatus();
+  const online = useOnline();
+  if (!live) return null;
+  if (!online) return <span className="stream-notice" role="status">Offline — changes may be stale</span>;
+  if (stream === "polling") return <span className="stream-notice" role="status" title="The live stream is down; the page checks for changes every 7 s until it reconnects">Reconnecting…</span>;
+  return null;
 }
 export const GithubMark = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" /></svg>
 );
 
-/** Where an old or partial URL should go: /p/<KEY>/<view> (before spaces) and /s/<KEY>/issues. */
+/** Where an old or partial URL should go: /p/<KEY>/<view> (before spaces), /s/<KEY>/issues, /fhir-console. */
 function canonicalUrl(path: string): string | undefined {
+  if (path === "/fhir-console") return "/fhir";
   const old = match("/p/:key/:view", path) ?? match("/p/:key", path);
   if (old) return spaceUrl(old.key, ({ backlog: "backlog", issues: "list", reports: "reports" } as Record<string, SpaceView>)[old.view] ?? "board");
   const issues = match("/s/:key/issues", path);
@@ -237,8 +224,6 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
       {item("/", "home", "Home")}
       {item("/inbox", "inbox", "Inbox")}
       {item("/issues", "search", "Search")}
-      {item("/fhir-console", "fhir", "FHIR console")}
-      {item("/about", "list", "How it works")}
     </>
   );
   // Inside a Connectathon track: the event and its tracks (the current one highlighted). On the
@@ -309,9 +294,7 @@ function Sidebar({ spaceKey, path }: { spaceKey?: string; path: string }) {
 }
 
 /** Phones: the sidebar and the top links in a slide-in drawer (a dialog, so focus stays inside). */
-function NavDrawer({ spaceKey, path, onClose, inspector, toggleInspector }: { spaceKey?: string; path: string; onClose: () => void; inspector: boolean; toggleInspector: () => void }) {
-  const live = useStore((s) => s.live);
-  const stream = useLiveStatus();
+function NavDrawer({ spaceKey, path, onClose }: { spaceKey?: string; path: string; onClose: () => void }) {
   return (
     <Modal onClose={onClose} label="Navigation" drawer>
       <div className="drawer-head">
@@ -321,9 +304,6 @@ function NavDrawer({ spaceKey, path, onClose, inspector, toggleInspector }: { sp
       </div>
       <nav className="drawer-nav" aria-label="Main">
         <NavLinks spaceKey={spaceKey} path={path} both />
-        <div className="side-section">Tools</div>
-        <button className="side-item" aria-pressed={live} onClick={() => setLive(!live)}><Icon name="live" /> Live updates: {live ? (stream === "live" ? "on (streaming)" : stream === "polling" ? "on (reconnecting, polling meanwhile)" : "on") : "paused"}</button>
-        <button className="side-item" aria-pressed={inspector} onClick={() => { toggleInspector(); onClose(); }}><Icon name="fhir" /> {inspector ? "Hide" : "Show"} FHIR traffic inspector</button>
       </nav>
     </Modal>
   );
@@ -340,24 +320,28 @@ function SiteFooter() {
 }
 
 // ---------- accounts (Practitioner resources, no passwords) ----------
-function AccountMenu() {
+/** The account menu: who you are, and the site's own pages and settings. */
+function AccountMenu({ onHelp }: { onHelp: () => void }) {
   const me = useStore((s) => s.me);
+  const auth = useStore((s) => s.auth);
   const user = useStore((s) => s.users.get(s.me));
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
+  const live = useStore((s) => s.live);
+  const name = user?.name ?? me;
+  const items: MenuItem[] = [
+    ...(me ? [{ label: "My open issues", run: () => navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) }] : [{ label: "Choose account…", run: () => { requireAccount(); } }]),
+    { label: "FHIR", hint: "Query the server; this tab's requests", run: () => navigate("/fhir") },
+    { label: "How it works", run: () => navigate("/about") },
+    { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") },
+    { label: "Keyboard shortcuts", hint: "?", run: onHelp },
+    { label: `Live updates: ${live ? "on" : "off"}`, hint: live ? "Turn off" : "Turn on", run: () => setLive(!live) },
+    ...(auth.user ? [{ label: "Sign out", run: () => { location.href = "/auth/logout"; } }]
+      : me ? [{ label: "Switch account…", run: () => { setMe(""); requireAccount(); } }, { label: `Stop acting as ${name}`, run: () => { setMe(""); toast("Signed out of this browser"); } }] : []),
+  ];
+  const head = me ? <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{name}</b><div className="muted small mono">Practitioner/{me}</div></div></div> : undefined;
   return (
-    <>
-      <button ref={ref} className="me-picker" onClick={() => setOpen(!open)} title={`Acting as ${user?.name ?? me}`} aria-haspopup="menu"><Avatar id={me} size={28} title={false} /></button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)} width={260} align="right">
-          <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{user?.name ?? me}</b><div className="muted small mono">Practitioner/{me}</div></div></div>
-          <button className="menu-item" onClick={() => { setOpen(false); navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`); }}>My open issues</button>
-          <button className="menu-item" onClick={() => { setOpen(false); navigate("/settings/agent-tokens"); }}>Agent tokens</button>
-          <button className="menu-item" onClick={() => { setOpen(false); setMe(""); requireAccount(); }}>Switch account…</button>
-          <button className="menu-item" onClick={() => { setOpen(false); setMe(""); toast("Signed out of this browser"); }}>Stop acting as {user?.name ?? me}</button>
-        </Popover>
-      )}
-    </>
+    <MenuButton label={me ? `Account: ${name}` : "Account"} items={items} head={head} width={260} className={me ? "me-picker" : "btn btn-primary-subtle"}>
+      {me ? <Avatar id={me} size={28} title={false} /> : <><Icon name="user" /> <span>Choose account</span></>}
+    </MenuButton>
   );
 }
 
@@ -569,7 +553,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
     const nav: Item[] = [
       { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
       { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
-      { id: "console", group: "Actions", label: <><Icon name="fhir" /> FHIR console</>, run: () => navigate("/fhir-console") },
+      { id: "fhir", group: "Actions", label: <><Icon name="fhir" /> FHIR</>, run: () => navigate("/fhir") },
       ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },
         { id: `l-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(spaceUrl(p.key, "backlog")) },
@@ -612,9 +596,8 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
 
 function Shortcuts({ onClose }: { onClose: () => void }) {
   const groups: [string, [string, string][]][] = [
-    ["Global", [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a space)"], ["l", "Backlog (in a space)"], ["i", "Toggle FHIR inspector"], ["?", "This help"], ["Esc", "Close the topmost dialog or menu"], ["⌘↵", "Submit forms / save description"]]],
+    ["Global", [["c", "Create issue"], ["/  or  ⌘K", "Search"], ["b", "Board (in a space)"], ["l", "Backlog (in a space)"], ["?", "This help"], ["Esc", "Close the topmost dialog or menu"], ["⌘↵", "Submit forms / save description"]]],
     ["Board, backlog and search results", [["j  /  k", "Next / previous issue (also ↓ ↑)"], ["n  /  p", "Next / previous column on the board (also → ←)"], ["↵", "Open the focused issue"], ["a", "Assign the focused issue to me"], [".", "Actions menu: move, rank, assign, sprint"], ["⇧ ↑ ↓", "Move the focused issue up or down"], ["⇧ ← →", "Board: move the focused card to the previous / next column"], ["x", "Select for bulk change (backlog, search)"], ["⇧-click  ⌘-click", "Select a range / toggle one"]]],
-    ["Issue", [["f", "Switch between Issue and FHIR view"]]],
   ];
   return (
     <Modal onClose={onClose} label="Keyboard shortcuts" width={560}>
@@ -626,48 +609,6 @@ function Shortcuts({ onClose }: { onClose: () => void }) {
         </React.Fragment>
       ))}</div>
     </Modal>
-  );
-}
-
-// ---------- FHIR inspector ----------
-function Inspector({ onClose }: { onClose: () => void }) {
-  const entries = useSyncExternalStore(fhirLog.subscribe, () => fhirLog.entries()[0]?.id + ":" + fhirLog.entries()[0]?.status);
-  const [open, setOpen] = useState<number | null>(null);
-  void entries;
-  const list = fhirLog.entries();
-  const cur = list.find((e) => e.id === open);
-  return (
-    <section className="inspector" aria-label="FHIR traffic">
-      <div className="inspector-head">
-        <Icon name="fhir" /> <b>FHIR traffic</b> <span className="muted small">every read and write this UI makes against the FHIR server</span>
-        <div className="grow" />
-        <Link to="/fhir-console" className="link-btn">Open console</Link>
-        <button className="icon-btn" onClick={onClose} aria-label="Close inspector"><Icon name="close" /></button>
-      </div>
-      <div className="inspector-body">
-        <div className="inspector-list">
-          {list.map((e) => (
-            <div key={e.id} className={`req ${open === e.id ? "sel" : ""}`} onClick={() => setOpen(e.id)}>
-              <span className={`method m-${e.method}`}>{e.method}</span>
-              <span className="mono ellipsis">{decodeURIComponent(e.url)}</span>
-              <span className={`status ${e.status && e.status >= 400 ? "bad" : ""}`}>{e.status ?? "…"}</span>
-              <span className="muted small">{e.ms != null ? `${e.ms} ms` : ""}</span>
-            </div>
-          ))}
-          {!list.length && <div className="muted pad">No requests yet.</div>}
-        </div>
-        <div className="inspector-detail">
-          {cur ? (
-            <>
-              <div className="mono small pad-b"><b>{cur.method}</b> /fhir/{decodeURIComponent(cur.url)} → {cur.status} {cur.summary && `· ${cur.summary}`}</div>
-              {cur.body && <><div className="small muted">Request body</div><pre className="json">{JSON.stringify(cur.body, null, 2).slice(0, 20000)}</pre></>}
-              <div className="small muted">Response</div>
-              <pre className="json">{JSON.stringify(cur.response, null, 2)?.slice(0, 40000)}</pre>
-            </>
-          ) : <div className="muted pad">Select a request to see the FHIR payload.</div>}
-        </div>
-      </div>
-    </section>
   );
 }
 

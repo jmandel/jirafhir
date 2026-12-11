@@ -203,11 +203,6 @@ export function PageView({ id }: { id: string }) {
   </>;
   const main = (
     <article className="wiki-page">
-      <div className="row wrap wiki-title-row">
-        <h1 className="wiki-title">{page.title}</h1>
-        <div className="grow" />
-        <button className="btn btn-sm" onClick={edit}><Icon name="edit" size={14} /> Edit</button>
-      </div>
       <p className="wiki-meta">
         {template && <>Template · </>}
         {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
@@ -228,7 +223,7 @@ export function PageView({ id }: { id: string }) {
   );
   return (
     <div className="page issue-page">
-      <DetailLayout kind={PAGE_KIND} item={page} crumbs={crumbs} main={main} onDelete={writable && !page.home && !children.length ? remove : undefined}
+      <DetailLayout kind={PAGE_KIND} item={page} crumbs={crumbs} title={<h1 className="wiki-title">{page.title}</h1>} main={main} onEdit={edit} onDelete={writable && !page.home && !children.length ? remove : undefined}
         agent={pageTarget({ page, draft, space: space ? { key: space.key, name: space.name } : undefined })} />
       {newFrom && space && <NewPageDialog space={space} template={page} onClose={() => setNewFrom(false)} />}
     </div>

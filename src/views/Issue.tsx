@@ -85,8 +85,8 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span></React.Fragment>)}
     {" / "}<span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
+  const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   const main = <>
-          {writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>}
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
           {writable && (
             <div className="row gap-sm issue-actions">
@@ -196,7 +196,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   </>;
 
   return (
-    <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
+    <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
       space={i.space} section={(s) => (s === "description" ? "the description" : s)}
       agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (

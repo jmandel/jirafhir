@@ -145,7 +145,7 @@ export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string>
   const sections: Record<LlmsSection, string> = {
     overview: `JiraFHIR is a Jira-style workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, JQL search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
 - The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
-- The FHIR console: ${o}/fhir-console?q=<FHIR query> shows any read.
+- The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
 
     auth: `Reads need nothing. For writes, the proxy decides who you are:

@@ -2,7 +2,8 @@ import React from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
 import { useStore } from "../store";
-import { PresenceAvatars } from "./kit/Presence";
+import { spaceTarget } from "../agent/targets";
+import { PageHeader } from "./kit/PageHeader";
 
 export function useSpaceData(key: string) {
   const space = useStore((s) => s.spaces.find((p) => p.key === key));
@@ -22,14 +23,13 @@ export const SPACE_VIEWS: { id: SpaceView; name: string; icon: string }[] = [
 export const spaceHome = (key: string) => `/s/${key}`;
 export const spaceUrl = (key: string, view: SpaceView = "board") => (view === "reports" ? `/s/${key}/reports` : `/s/${key}/issues/${view}`);
 
-/** Board / Backlog / List / Reports switcher, plus a jump to the same data as raw FHIR. */
+/** Board / Backlog / List / Reports switcher. */
 export function SpaceTabs({ space, current }: { space: Space; current: SpaceView }) {
   return (
     <nav className="view-tabs" aria-label="Issue views">
       {SPACE_VIEWS.map((v) => (
         <Link key={v.id} to={spaceUrl(space.key, v.id)} className={`view-tab ${current === v.id ? "on" : ""}`}>{v.name}</Link>
       ))}
-      <Link to={`/fhir-console?q=${encodeURIComponent(`Task?group-identifier=${space.key}&_sort=-_lastUpdated`)}`} className="view-tab fhir-tab" title="See this space's issues as FHIR Tasks">FHIR</Link>
     </nav>
   );
 }
@@ -39,12 +39,8 @@ export function SpaceHeader({ space, view, title, actions, children }: { space: 
   return (
     <div className="page-head">
       <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / {view !== "reports" && <>Issues / </>}<span>{name}</span></div>
-      <div className="row">
-        <h1>{title}</h1>
-        <div className="grow" />
-        <PresenceAvatars space={space.key} />
-        {actions}
-      </div>
+      <PageHeader title={<h1>{title}</h1>} space={space.key} actions={actions} agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })}
+        fhir={`Task?group-identifier=${space.key}&_sort=-_lastUpdated`} />
       {children}
       <SpaceTabs space={space} current={view} />
     </div>

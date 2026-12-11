@@ -7,8 +7,8 @@ import { fhir } from "../fhir";
 import { Link } from "../router";
 import { Avatar, Icon, Markdown, UserName } from "../ui";
 import { SPACE_VIEWS, spaceUrl, useSpaceData } from "./common";
-import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
-import { PresenceAvatars } from "./kit/Presence";
+import { spaceTarget } from "../agent/AgentMenu";
+import { PageHeader } from "./kit/PageHeader";
 import { kindOfSpace } from "../connectathon/data";
 import { EventOverview } from "../connectathon/EventView";
 import { TrackOverview } from "../connectathon/TrackViews";
@@ -36,14 +36,10 @@ function PlainOverview({ spaceKey }: { spaceKey: string }) {
     <div className="page overview-page">
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
-        <div className="row gap-sm overview-title">
-          <span className="proj-avatar lg" style={{ background: space.color }}>{space.key.slice(0, 2)}</span>
-          <h1 className="grow">{space.name}</h1>
-          <PresenceAvatars space={space.key} />
-          <AgentMenu target={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })} />
-        </div>
-        <p className="muted">Space {space.key} · <Link to={`/fhir-console?q=${encodeURIComponent(`Group/${space.id}`)}`}>Group/{space.id}</Link>
-          {space.source && <> · <a href={space.source} target="_blank" rel="noreferrer">Source <Icon name="external" size={12} /></a></>}</p>
+        <PageHeader title={<div className="row gap-sm overview-title"><span className="proj-avatar lg" style={{ background: space.color }}>{space.key.slice(0, 2)}</span><h1>{space.name}</h1></div>}
+          space={space.key} fhir={`Group/${space.id}`}
+          agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, state: counts ? [`${counts.open} open issues of ${counts.total}`] : undefined })} />
+        <p className="muted">Space {space.key}{space.source && <> · <a href={space.source} target="_blank" rel="noreferrer">Source <Icon name="external" size={12} /></a></>}</p>
       </div>
       <div className="overview-cols">
         <div className="overview-main">

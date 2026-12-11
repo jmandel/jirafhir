@@ -938,6 +938,19 @@ async function streamRoute(req: Request, srv: Bun.Server<unknown>): Promise<Resp
   return live.stream(req, p, clientIp(req));
 }
 
+/**
+ * /fhir is both the FHIR base (transactions, paging links like ?_getpages=…) and the app's FHIR
+ * page. A browser opening it as a page (GET asking for HTML, not FHIR) gets the app; everything
+ * else goes to the proxy.
+ */
+async function fhirBaseRoute(req: Request): Promise<Response> {
+  const accept = req.headers.get("accept") ?? "";
+  const page = req.method === "GET" && (req.headers.get("sec-fetch-dest") === "document" || /text\/html/.test(accept)) && !/fhir/.test(accept);
+  if (!page) return proxy(req);
+  const r = await fetch(`http://127.0.0.1:${PORT}/`, { headers: { accept: "text/html" } });
+  return new Response(await r.text(), { status: r.status, headers: { "content-type": "text/html; charset=utf-8" } });
+}
+
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
 const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
 
@@ -945,7 +958,7 @@ const server = Bun.serve({
   port: PORT,
   development: process.env.NODE_ENV !== "production",
   routes: {
-    "/fhir": proxy,
+    "/fhir": fhirBaseRoute,
     "/fhir/$stream": streamRoute,
     "/fhir/*": proxy,
     "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),

@@ -1,11 +1,11 @@
 // An event space's landing page (/s/<EVENT KEY>): what the event is, the next key date, and the
 // event's tracks as a plain searchable list.
-import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
-import { PresenceAvatars } from "../views/kit/Presence";
+import { spaceTarget } from "../agent/AgentMenu";
+import { PageHeader } from "../views/kit/PageHeader";
 import React, { useMemo, useState } from "react";
 import type { Space } from "../model";
-import { Link } from "../router";
-import { localDay, useStore } from "../store";
+import { Link, navigate } from "../router";
+import { localDay, requireAccount } from "../store";
 import { Markdown, Spinner } from "../ui";
 import { useEvent } from "./data";
 import { keyDatesOf, trackPageView, type PageKeyDate } from "./pages";
@@ -30,7 +30,6 @@ function nextDate(dates: PageKeyDate[], today: string) {
 export function EventOverview({ space }: { space: Space }) {
   const { data, error, reload } = useEvent(space);
   const [text, setText] = useState("");
-  const writable = useStore((s) => Boolean(s.me || s.auth.user));
   const today = localDay();
   const tracks = useMemo(() => [...(data?.tracks ?? [])].sort((a, b) => a.space.name.localeCompare(b.space.name)), [data]);
   if (error && !data) return <div className="empty-state"><h2>Could not load {space.name}</h2><p className="muted">{error}</p><button className="btn" onClick={reload}>Try again</button></div>;
@@ -43,17 +42,17 @@ export function EventOverview({ space }: { space: Space }) {
   const q = text.trim().toLowerCase();
   const shown = tracks.filter(({ space: s, data: d }) => !q || `${s.name} ${s.key} ${d.leads.map((l) => l.name).join(" ")}`.toLowerCase().includes(q));
   const users = getState().users;
+  const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
     <div className="page cat-page-simple">
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
-        <div className="row wrap cat-head-row">
-          <h1>{page?.title || space.name}</h1>
-          <div className="grow" />
-          <PresenceAvatars space={space.key} />
-          {page && writable && <Link className="cat-quiet-link" to={editHref(page, spaceHome(space.key))}>Edit event page</Link>}
-          <AgentMenu target={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, kindLabel: "Connectathon event", goal: "Summarize this Connectathon event's tracks and propose follow-ups" })} />
-        </div>
+        <PageHeader title={<h1>{page?.title || space.name}</h1>} space={space.key}
+          onEdit={page ? edit : undefined}
+          agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, kindLabel: "Connectathon event", goal: "Summarize this Connectathon event's tracks and propose follow-ups", page,
+            state: [`${tracks.length} track${tracks.length === 1 ? "" : "s"}`, ...(next ? [`Next key date: ${next.start!.slice(0, 10)} ${next.text}`] : [])] })}
+          fhir={page ? `Composition/${page.id}` : `Group/${space.id}`} link={spaceHome(space.key)}
+          history={page ? `${pageHref(page)}?activity=history` : undefined} />
         {meta.length > 0 && <p className="cat-meta">{meta.map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<InlineLinks text={x} /></React.Fragment>)}</p>}
         {data.draft && <p className="cat-meta cat-draft-note">Unpublished changes by {data.draft.authors.map((id) => users.get(id)?.name ?? id).join(", ")} · <Link to={editHref(page!, spaceHome(space.key))}>Open the draft</Link></p>}
       </div>
@@ -109,7 +108,7 @@ export function EventOverview({ space }: { space: Space }) {
               <Markdown text={stripHints(v.details.markdown)} space={space.key} />
             </details>
           )}
-          <p className="cat-footnote"><Link to={pageHref(page)}>Page history</Link></p>
+          <p className="cat-footnote"><Link to={`${pageHref(page)}?activity=history`}>Page history</Link></p>
         </section>
       )}
     </div>

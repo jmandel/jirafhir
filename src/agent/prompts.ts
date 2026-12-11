@@ -37,36 +37,59 @@ const H_JSON = "Accept: application/fhir+json";
 const H_BODY = "Content-Type: application/fhir+json";
 const hAuth = (c: PromptContext) => `Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}`;
 
-interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean; subscribe?: SubscribeTo; here?: string }
+interface Parts {
+  /** What the page is, in one sentence ("The issue SIG-4 in the space Signatures."). */
+  about: string;
+  goal: string;
+  /** The object's FHIR URL(s), its page on the site, related resources. */
+  pointers: string[];
+  /** Its current state, a fact per line (status, version, counts). */
+  state?: string[];
+  requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean; subscribe?: SubscribeTo; here?: string;
+}
 /** What "subscribe to changes" means for an object: a topic and its filters. */
 interface SubscribeTo { topic: string; filters: string[]; what: string }
 
-/** Assemble the six sections. */
+/** One paragraph on what JiraFHIR is, the opening of every prompt. */
+export const ABOUT_JIRAFHIR = "JiraFHIR is a Jira-style workspace (spaces, issues and boards, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
+
+/** The safety rules every prompt ends its rules with. */
+const SAFETY = [
+  "Validate before you write: $validate a form response, re-read an issue and `test` the values you change.",
+  "Before you submit, publish, delete or change anything, show me exactly what you will send and wait for my OK.",
+];
+
+/** Assemble the sections: about, this page, goal, access, requests, rules, changes, verify. */
 function assemble(c: PromptContext, p: Parts): string {
-  const auth = !p.writes ? [
-    "Nothing here needs a token: every request above is a read, open to anyone.",
+  const access = !p.writes ? [
+    "Nothing here needs a token: every request below is a read, open to anyone.",
   ] : c.token ? [
+    `Your token: ${c.token}`,
     `Send \`${hAuth(c)}\` on every write (reads need no token; a token in a URL is refused).`,
-    ...(c.scope ? [`Its scope is \`${c.scope}\`: ${scopeSummary(c.scope)}. Anything else is refused with 403.`] : []),
+    ...(c.scope ? [`Scope \`${c.scope}\`: you may ${scopeSummary(c.scope)}. Anything outside that is refused with 403, and a token can never create tokens.`] : []),
     `Your writes are made as ${c.ownerName ?? "the person who gave you this token"} and show on the site as "${c.ownerName ?? "<them>"} via agent (${c.label ?? "<label>"})".${c.expires ? ` The token works until ${c.expires.slice(0, 10)} unless it is revoked (then every request gets 401).` : ""}`,
     "Keep the token secret: do not print it back, commit it or put it in a URL.",
   ] : [
-    "You have no token, so you can read everything but not write. If a write is needed, stop and ask the user for a token (agent menu on the page → Copy prompt with a scope).",
+    "You have no token, so you can read everything but not write. If a write is needed, stop and ask me for a token (the Agent menu on the page copies a prompt with one).",
   ];
   const list = (xs: string[]) => xs.map((x) => `- ${x}`).join("\n");
-  if (c.subscribe && p.subscribe) {
-    const sub = subscribeParts(c, p.subscribe);
-    p = { ...p, requests: [...p.requests, ...sub.requests], rules: [...p.rules, ...sub.rules] };
+  let changes = [`To be told when something changes, create a Subscription: topics, filters and examples are in ${sectionUrl(c.origin, "subscriptions")}.`];
+  if (p.subscribe) {
+    const sub = subscribeParts(c, p.subscribe, c.subscribe ?? "sse");
+    changes = c.subscribe ? [...sub.requests, list(sub.rules)] : [`To be told when ${p.subscribe.what}: subscribe to the topic ${p.subscribe.topic} with ${p.subscribe.filters.join(", ")} (how: ${sectionUrl(c.origin, "subscriptions")}).`];
   }
+  const rules = [...p.rules];
   if (c.presence && c.token && p.here) {
-    p = { ...p, rules: [...p.rules, `Optional, so people on the page see you there: while you work, POST a presence message about ${p.here} (state viewing, or editing with a section) to ${fhirBase(c)}/$process-message about every 20 s, and state left when done. Message shape and a curl example: ${sectionUrl(c.origin, "presence")}`] };
+    rules.push(`Optional, so people on the page see you there: while you work, POST a presence message about ${p.here} (state viewing, or editing with a section) to ${fhirBase(c)}/$process-message about every 20 s, and state left when done. Message shape and a curl example: ${sectionUrl(c.origin, "presence")}`);
   }
   return [
+    `# About JiraFHIR\n${ABOUT_JIRAFHIR}\n\nStart with the guide for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)}).`,
+    `# This page\n${p.about}\n${list(p.pointers)}${p.state?.length ? `\n\nCurrent state:\n${list(p.state)}` : ""}`,
     `# Goal\n${p.goal}`,
-    `# Pointers\n${list([...p.pointers, `How JiraFHIR works for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)})`])}`,
+    `# Access\n${list(access)}`,
     `# Requests\n${p.requests.join("\n\n")}`,
-    `# Rules\n${list(p.rules)}`,
-    `# Auth\n${list(auth)}`,
+    `# Rules\n${list([...rules, ...SAFETY])}`,
+    `# Get told about changes\n${changes.join("\n\n")}`,
     `# Verify\n${list(p.verify)}`,
   ].join("\n\n") + "\n";
 }
@@ -83,8 +106,8 @@ function request(c: PromptContext, method: string, url: string, opts: { body?: a
 
 // ---------- subscribing to changes ----------
 /** The Subscription and how to receive its notifications (llms-full.txt, section subscriptions). */
-function subscribeParts(c: PromptContext, x: SubscribeTo): { requests: string[]; rules: string[] } {
-  const f = fhirBase(c), sse = c.subscribe === "sse";
+function subscribeParts(c: PromptContext, x: SubscribeTo, channel: "sse" | "rest-hook"): { requests: string[]; rules: string[] } {
+  const f = fhirBase(c), sse = channel === "sse";
   const body = {
     resourceType: "Subscription", status: "requested", reason: `Tell me when ${x.what} changes`,
     criteria: topicUrl(x.topic),
@@ -170,6 +193,8 @@ export function formQuestionNotes(q: Questionnaire): string[] {
   return out;
 }
 
+const countQuestions = (q: Questionnaire) => { let n = 0; walkItems(q.item, (i) => { if (i.type !== "display" && i.type !== "group") n++; }); return n; };
+
 export interface FormPromptInput {
   form: Questionnaire;
   /** "Task/<id>" of the form request this fill answers, with its key. */
@@ -183,6 +208,12 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
   const body = responseSkeleton(q, { request: x.request?.ref });
   return assemble(c, {
     section: "forms", writes: true,
+    about: `A form: “${title}”${x.space ? ` in the space ${x.space.name} (${x.space.key})` : ""}. Forms are Questionnaires; each answer set is a QuestionnaireResponse.`,
+    state: [
+      `Status ${q.status}, version ${q.version ?? "1"}${isPublic(q) ? ", public (anyone may submit)" : ""}`,
+      `${countQuestions(q)} questions, ${required.length} required`,
+      ...(x.request ? [`This fill answers the form request ${x.request.key ?? x.request.ref}`] : []),
+    ],
     subscribe: { topic: "form-response-submitted", filters: [`QuestionnaireResponse?form=${q.url}`], what: `a response to “${title}” is submitted` },
     here: `Questionnaire/${q.id}`,
     goal: `Fill in the form “${title}” (version ${q.version ?? "1"}) using the context I give you. Draft the answers, validate them, then show me every answer and submit only after I confirm.${x.request ? ` This answers the form request ${x.request.key ?? x.request.ref}.` : ""}`,
@@ -225,6 +256,8 @@ export function responsePrompt(c: PromptContext, x: { response: QuestionnaireRes
   const title = x.form ? formTitle(x.form) : qr.questionnaire;
   return assemble(c, {
     section: "forms", writes: true,
+    about: `A response to the form “${title}”, stored as a QuestionnaireResponse.`,
+    state: [`Status ${qr.status}, version ${qr.meta?.versionId ?? "?"}`, ...(qr.authored ? [`Authored ${qr.authored}`] : [])],
     goal: `Review this response to “${title}” using the context I give you. If something needs changing, draft the amended answers, validate them, show me every change and save only after I confirm.`,
     pointers: [
       `The response: ${f}/QuestionnaireResponse/${qr.id} (status ${qr.status}, version ${qr.meta?.versionId ?? "?"})`,
@@ -275,6 +308,12 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: "issues", writes: true,
+    about: `The issue ${x.key}, “${x.summary}”${t.groupIdentifier?.value ? ` in the space ${t.groupIdentifier.value}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task.`,
+    state: [
+      `Column ${column ?? "?"} (Task.status ${t.status ?? "?"}), priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"}, version ${v}`,
+      `Assignee ${t.owner?.reference ?? "none"}; reporter ${t.requester?.reference ?? "unknown"}`,
+      ...(t.lastModified ? [`Last changed ${t.lastModified}`] : []),
+    ],
     subscribe: { topic: "object-activity", filters: [`focus=Task/${t.id}`], what: `the issue ${x.key} or its comments` },
     here: `Task/${t.id}`,
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
@@ -340,6 +379,10 @@ export interface SpacePromptInput {
   goal?: string;
   /** The space's forms (for a track: participation). */
   forms?: { title: string; id: string; url?: string; version?: string; purpose?: string }[];
+  /** Its current state, a fact per line (for a track: leads, sign-ups, kickoff). */
+  state?: string[];
+  /** Its home page (a Connectathon event or track page), with the requests to edit it. */
+  page?: PagePromptInput["page"];
   /** Extra requests the caller knows about (e.g. a track's page response). */
   extraRequests?: { note: string; method: "GET" | "POST" | "PUT"; url: string; body?: any }[];
 }
@@ -349,14 +392,18 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: cat ? "connectathon" : "spaces", writes: true,
+    about: `The ${kind} “${x.name}” (${x.key}). A space is a Group; its issues are Tasks whose groupIdentifier is ${x.key}.`,
+    state: x.state,
     subscribe: { topic: "space-activity", filters: [`space=${x.key}`], what: `anything in the ${kind} ${x.key}` },
     here: `Group/${g.id}`,
     goal: x.goal ?? `Summarize or triage the ${kind} “${x.name}” (${x.key}) as I ask: what is open, what is stuck, what needs a decision. Read with the searches below; change things only when I ask.`,
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
       `On the site: ${c.origin}/s/${x.key}`,
+      ...(x.page ? [`Its page “${x.page.title}”: ${f}/Composition/${x.page.id} (version ${x.page.versionId ?? "?"}; edit on the site: ${c.origin}/pages/${x.page.id}/edit)`] : []),
     ],
     requests: [
+      ...(x.page ? pageRequests(c, { page: x.page }) : []),
       request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
       request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_summary=count`, { note: "How many issues in all:" }),
       request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
@@ -371,6 +418,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     rules: [
       ...PATCH_RULES,
       `The space's own record (Group/${g.id}) is read-only apart from its issue counter and members.`,
+      ...(x.page ? PAGE_RULES : []),
       ...(cat ? ["Filling one of these forms follows the form rules: validate with $validate, show me the answers, submit only after I confirm."] : []),
       "Summaries should cite issue keys so I can open them.",
     ],
@@ -380,7 +428,8 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
 
 // ---------- wiki pages ----------
 export interface PagePromptInput { page: { id: string; title: string; space?: string; versionId?: string; raw: any }; draft?: { versionId?: string; authors: string[] }; space?: { key: string; name: string } }
-export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
+/** Reading, drafting and publishing a page: shared by the page prompt and a Connectathon event or track's. */
+function pageRequests(c: PromptContext, x: PagePromptInput): string[] {
   const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
   const draftBody = {
     ...Object.fromEntries(Object.entries(p.raw).filter(([k]) => !["meta", "text", "attester"].includes(k))),
@@ -388,8 +437,25 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
     extension: [...(p.raw.extension || []), { url: EXT_PAGE.draftOf, valueReference: { reference: `Composition/${p.id}` } }],
     section: "<the sections: title, code, extension section-markdown with the Markdown; copy the page's and change what you edit>",
   };
+  return [
+    request(c, "GET", `${f}/Composition/${p.id}`, { note: "Read the page (sections: title, code, Markdown in the section-markdown extension):" }),
+    request(c, "GET", `${f}/Composition?_id=${draftId}`, { note: "Read its draft (an empty Bundle: none yet):" }),
+    request(c, "PUT", `${f}/Composition/${draftId}`, { body: draftBody, auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId}"` : undefined, note: `Save your edit as the draft (the whole Composition; ${x.draft ? "If-Match: the draft version you read" : "no If-Match when creating it"}):` }),
+    request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" }),
+  ];
+}
+const PAGE_RULES = [
+  "A published page changes only by publishing its draft; a PUT or PATCH of the page itself is refused.",
+  "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
+  "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
+];
+
+export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
+  const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
   return assemble(c, {
     section: "pages", writes: true,
+    about: `The wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}. Pages are Compositions: one section per "##" heading, the Markdown in the section-markdown extension. Edits go into a shared draft Composition, then are published.`,
+    state: [`Version ${p.versionId ?? "?"}`, x.draft ? `Has unpublished changes (draft version ${x.draft.versionId})` : "No unpublished changes"],
     subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
     goal: `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
     pointers: [
@@ -398,18 +464,10 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
       x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "It has no draft yet: your first PUT creates it.",
     ],
     requests: [
-      request(c, "GET", `${f}/Composition/${p.id}`, { note: "Read the page (sections: title, code, Markdown in the section-markdown extension):" }),
-      request(c, "GET", `${f}/Composition?_id=${draftId}`, { note: "Read its draft (an empty Bundle: none yet):" }),
-      request(c, "PUT", `${f}/Composition/${draftId}`, { body: draftBody, auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId}"` : undefined, note: `Save your edit as the draft (the whole Composition; ${x.draft ? "If-Match: the draft version you read" : "no If-Match when creating it"}):` }),
-      request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" }),
+      ...pageRequests(c, x),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
     ],
-    rules: [
-      "A published page changes only by publishing its draft; a PUT or PATCH of the page itself is refused.",
-      "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
-      "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
-      "Show me a summary of your change (or the diff) before publishing.",
-    ],
+    rules: [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
     verify: [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and ${f}/Composition?_id=${draftId} is empty.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
   });
 }
@@ -423,6 +481,8 @@ export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compi
     : [request(c, "GET", `${f}/${comp.query}`, { note: "The query (follow the Bundle's next link for more pages):" })];
   return assemble(c, {
     section: "jql", writes: true,
+    about: `A search for issues, written in JQL and run as FHIR searches on Task.`,
+    state: x.total != null ? [`${x.total} issue${x.total === 1 ? "" : "s"} matched when this was copied`] : undefined,
     goal: `Here is a JiraFHIR search as FHIR. For each issue it returns: <describe what to do with each result>. Report back with the issue keys.`,
     pointers: [
       `The search as JQL: ${x.jql}`,
@@ -443,15 +503,16 @@ export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compi
   });
 }
 
-// ---------- FHIR console ----------
+// ---------- FHIR page ----------
 export function consolePrompt(c: PromptContext, x: { path: string; resourceType?: string; total?: number }): string {
   const f = fhirBase(c);
   return assemble(c, {
     section: "overview", writes: Boolean(c.token),
+    about: "The FHIR page: one FHIR read against JiraFHIR's server, as the site shows it.",
     goal: `Use this FHIR request against JiraFHIR as the starting point for what I ask: <describe the task>.`,
     pointers: [
       `The request: GET ${f}/${x.path}${x.resourceType ? ` (returns a ${x.resourceType}${x.total != null ? `, total ${x.total}` : ""})` : ""}`,
-      `In the FHIR console: ${c.origin}/fhir-console?q=${encodeURIComponent(x.path)}`,
+      `On the FHIR page: ${c.origin}/fhir?q=${encodeURIComponent(x.path)}`,
       `The full guide, with every search parameter and write rule: ${c.origin}/llms-full.txt`,
     ],
     requests: [
@@ -462,7 +523,7 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
       "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id; change fields with PATCH (JSON Patch with `test`), whole resources with PUT and If-Match.",
       "Follow a Bundle's next link for more pages.",
     ],
-    verify: ["Compare with the same request in the FHIR console."],
+    verify: ["Compare with the same request on the FHIR page."],
   });
 }
 
@@ -471,6 +532,7 @@ export function aboutPrompt(c: PromptContext): string {
   const f = fhirBase(c);
   return assemble(c, {
     section: "overview", writes: Boolean(c.token),
+    about: "How it works: the design write-up for the whole site.",
     goal: "Learn how JiraFHIR stores a Jira-style workspace on a plain FHIR server, then help me with: <describe the task>.",
     pointers: [`FHIR API: ${f}`, `How it works (for people): ${c.origin}/about`, `Full guide for agents: ${c.origin}/llms-full.txt`],
     requests: [

@@ -1,10 +1,10 @@
 // Comments, History and "All" for any resource: comments are Communications whose partOf is
 // the resource, history is its `_history` diffed by its kind, and each version links to the
 // Provenance the proxy wrote for it.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Change, Kind } from "../../kinds";
 import type { Comment } from "../../model";
-import { Link } from "../../router";
+import { Link, useLocation } from "../../router";
 import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore, type ProvInfo } from "../../store";
 import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
 import { MarkdownEditor } from "../MarkdownEditor";
@@ -12,17 +12,28 @@ import { ViaAgent } from "../../agent/AgentMenu";
 import { useLive } from "../../live/client";
 import { viaOf } from "../../agent/model";
 
+export const SHOW_HISTORY = "jirafhir:show-history";
+
 /**
  * The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x").
  * `onRestore` offers "Restore this version" in History (the page refreshes itself from what it returns);
- * `lastSeen` marks versions saved by others since the person last looked.
+ * `lastSeen` marks versions saved by others since the person last looked. The header's ⋯ → History
+ * (the SHOW_HISTORY event), or `?activity=history` in the URL, opens History and scrolls to it.
  */
 export function Activity<T>({ kind, target, version, space, writable, onRestore, lastSeen }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean; onRestore?: (versionId: string) => Promise<unknown>; lastSeen?: string }) {
   const [tab, setTab] = useState<"all" | "comments" | "history">(kind.activity.comments ? "comments" : "history");
   const tabs = kind.activity.comments ? (["all", "comments", "history"] as const) : (["history"] as const);
+  const wantHistory = useLocation().query.get("activity") === "history";
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const show = () => { setTab("history"); requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start" })); };
+    if (wantHistory) show();
+    window.addEventListener(SHOW_HISTORY, show);
+    return () => window.removeEventListener(SHOW_HISTORY, show);
+  }, [wantHistory, target]);
   return (
     <>
-      <div className="tabs" role="tablist">
+      <div className="tabs" role="tablist" ref={top}>
         {tabs.map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={`tab ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}>
             {t === "all" ? "All" : t === "comments" ? "Comments" : "History"}
@@ -96,7 +107,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
             <div className="comment-head"><span><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /></span> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
-              {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir-console?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
+              {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
             </div>
             {edit?.id === c.id ? (
               <div>
@@ -140,7 +151,7 @@ export function useHistory<T>(kind: Kind<T>, target: string, version?: string, e
   return { versions, items };
 }
 
-const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir-console?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
+const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
 
 /** A list of field changes: "Status: To Do → Done", label chips, a description diff. */
 export function ChangeList({ changes }: { changes: Change[] }) {

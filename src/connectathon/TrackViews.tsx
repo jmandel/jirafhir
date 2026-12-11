@@ -3,7 +3,7 @@
 // docs/connectathon-design.md, "Features and FHIR model".
 import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
-import { Link, navigate } from "../router";
+import { Link } from "../router";
 import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
 import { Icon, Markdown, Modal, Spinner } from "../ui";
 import { FormFill } from "../forms/Fill";
@@ -96,14 +96,12 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const v = page ? trackPageView(page) : undefined;
   const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
   const signedUp = t.participants.length;
-  const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;
   const links = v?.links ?? [];
   return (
     <div className="page cat-page-simple">
-      <TrackHead space={space} event={t.event} current="overview" title={space.name}
-        actions={page ? <button className="link-btn cat-quiet-link" onClick={edit}>Edit track page</button> : undefined}>
+      <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
         {leads.length > 0 && (
           <p className="cat-meta">Led by {leads.map((l, i) => (
@@ -146,7 +144,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
         {page && (
           <p className="cat-footnote">
             {t.source && <>{t.source.url ? <ExtLink href={t.source.url}>Imported from Confluence</ExtLink> : "Imported from Confluence"}{t.source.imported ? ` on ${fmtDay(t.source.imported)}` : ""}. </>}
-            <Link to={pageHref(page)}>Page history</Link>
+            <Link to={`${pageHref(page)}?activity=history`}>Page history</Link>
           </p>
         )}
       </div>
@@ -172,7 +170,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
   const signUp = async () => { if (await requireAccount()) setDialog({}); };
   return (
     <div className="page cat-page-simple">
-      <TrackHead space={space} event={t.event} current="participants" title={space.name} />
+      <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>

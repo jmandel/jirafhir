@@ -3,10 +3,21 @@
 import React from "react";
 import { useStore } from "../../store";
 import { Icon } from "../../ui";
-import { AgentIcon } from "../../agent/AgentMenu";
 import { usePeople, type Person } from "../../live/presenceClient";
 
 const MAX_SHOWN = 4;
+
+/** A small robot head on an avatar: this person is here through an agent. */
+function AgentIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden className="icon">
+      <path d="M5 5.5h6A1.5 1.5 0 0 1 12.5 7v4a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 11V7A1.5 1.5 0 0 1 5 5.5zM8 5.5V3.25M1.75 8.5v1.5M14.25 8.5v1.5" />
+      <circle cx="8" cy="2.6" r=".9" fill="currentColor" stroke="none" />
+      <circle cx="6.25" cy="9" r="1" fill="currentColor" stroke="none" />
+      <circle cx="9.75" cy="9" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 const AV_COLORS = ["#0052CC", "#00875A", "#5243AA", "#DE350B", "#FF8B00", "#00A3BF", "#6554C0", "#172B4D"];
 
 /** "Ada" or "Ada via agent (Claude)" (the ViaAgent wording). */

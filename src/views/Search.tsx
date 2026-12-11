@@ -9,8 +9,8 @@ import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue
 import { Link, setQuery, useLocation } from "../router";
 import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
-import { AgentMenu, searchTarget } from "../agent/AgentMenu";
-import { PresenceAvatars } from "./kit/Presence";
+import { searchTarget } from "../agent/AgentMenu";
+import { PageHeader } from "./kit/PageHeader";
 
 function jqlContext() {
   const s = getState();
@@ -117,11 +117,10 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
       {naming && <NameFilter jql={jql} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
         <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
-        <div className="row"><h1>{spaceKey ? "Issues" : "Search issues"}</h1><div className="grow" />
-          {spaceKey && <PresenceAvatars space={spaceKey} />}
-          {writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
-          {compiled && <AgentMenu target={searchTarget({ jql, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id })} />}
-        </div>
+        <PageHeader title={<h1>{spaceKey ? "Issues" : "Search issues"}</h1>} space={spaceKey}
+          actions={writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
+          agent={compiled ? searchTarget({ jql, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id }) : undefined}
+          fhir={compiled ? compiled.branches?.[0] ?? compiled.query : undefined} />
         {space && <SpaceTabs space={space} current="list" />}
       </div>
       <div className="search-layout">

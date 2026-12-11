@@ -1,10 +1,13 @@
 // Shared pieces of the connectathon screens: the track header and tabs, text trimming and dates.
-import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
-import { PresenceAvatars } from "../views/kit/Presence";
+import { spaceTarget } from "../agent/AgentMenu";
+import { PageHeader } from "../views/kit/PageHeader";
 import { participationId, participationUrl } from "./questionnaires";
 import React from "react";
 import type { Space } from "../model";
-import { Link } from "../router";
+import { Link, navigate } from "../router";
+import { requireAccount } from "../store";
+import { editHref, pageHref } from "../wiki/api";
+import type { TrackData } from "./data";
 import { Icon, fmtDate, parseDate } from "../ui";
 import { spaceHome } from "../views/common";
 
@@ -18,18 +21,18 @@ export const trackUrl = (key: string, page: TrackPage = "overview") => (page ===
 /** Pages under /s/<KEY>/<app> that belong to a track space. */
 export const isTrackApp = (app: string) => TRACK_PAGES.some((p) => p.id === app && p.id !== "overview");
 
-export function TrackHead({ space, event, current, title, actions, children }: { space: Space; event?: Space; current: TrackPage; title?: React.ReactNode; actions?: React.ReactNode; children?: React.ReactNode }) {
+/** The track pages' header: crumbs, the shared title row (Edit opens the track page's editor), extra lines and the tabs. */
+export function TrackHead({ space, event, current, t, title, children }: { space: Space; event?: Space; current: TrackPage; t: TrackData; title?: React.ReactNode; children?: React.ReactNode }) {
   const name = TRACK_PAGES.find((p) => p.id === current)!.name;
+  const page = t.page;
+  const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
     <div className="page-head">
       <div className="crumbs"><Link to="/">Spaces</Link>{event && <> / <Link to={spaceHome(event.key)}>{event.name}</Link></>}{current !== "overview" && <> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>{name}</span></>}</div>
-      <div className="row wrap cat-head-row">
-        <h1>{title ?? (current === "overview" ? space.name : name)}</h1>
-        <div className="grow" />
-        {actions}
-        <PresenceAvatars space={space.key} />
-        <AgentMenu target={trackAgentTarget(space, current)} />
-      </div>
+      <PageHeader title={<h1>{title ?? (current === "overview" ? space.name : name)}</h1>} space={space.key}
+        onEdit={page ? edit : undefined} agent={trackAgentTarget(space, current, t)}
+        fhir={page ? `Composition/${page.id}` : `Group/${space.id}`} link={trackUrl(space.key, current)}
+        history={page ? `${pageHref(page)}?activity=history` : undefined} />
       {children}
       <nav className="view-tabs" aria-label="Track pages">
         {TRACK_PAGES.map((p) => <Link key={p.id} to={trackUrl(space.key, p.id)} className={`view-tab ${current === p.id ? "on" : ""}`}>{p.name}</Link>)}
@@ -38,15 +41,23 @@ export function TrackHead({ space, event, current, title, actions, children }: {
   );
 }
 
-// What an agent is asked to do from each track page, with the track's forms.
+// What an agent is asked to do from each track page, with the track's forms, page and state.
 const TRACK_GOALS: Record<TrackPage, string> = {
   overview: "Review this Connectathon track's page and suggest or make fixes",
   participants: "Help sign a system up for this track (participation form), or review who has signed up",
 };
-function trackAgentTarget(space: Space, current: TrackPage) {
+function trackAgentTarget(space: Space, current: TrackPage, t: TrackData) {
   const id = space.id;
+  const n = t.participants.length;
   return spaceTarget({
     group: space.raw ?? { id }, key: space.key, name: space.name, kindLabel: "Connectathon track", goal: TRACK_GOALS[current],
+    page: t.page,
+    state: [
+      t.leads.length ? `Led by ${t.leads.map((l) => l.name).join(", ")}` : "No leads listed",
+      `${n} system${n === 1 ? "" : "s"} signed up${n ? `: ${t.participants.map((p) => p.system).join(", ")}` : ""}`,
+      t.kickoff ? `Kickoff ${t.kickoff}` : "No kickoff date yet",
+      ...(t.draft ? ["The track page has unpublished changes in its draft"] : []),
+    ],
     forms: [
       { title: "Track participation", id: participationId(id), url: participationUrl(id), purpose: "sign a system up (subject = this track's Group)" },
     ],
