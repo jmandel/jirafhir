@@ -100,7 +100,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     { id: "updated", label: "Changed", name: "Changed", cell: (f) => <td className="nowrap muted">{timeAgo(f.meta?.lastUpdated)}</td> },
   ];
   return (
-    <div className="page forms-page">
+    <div className="page w-list forms-page">
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Forms</span></div>
         <PageHeader title={<h1>Forms</h1>} space={space.key} fhir="Questionnaire?_sort=-_lastUpdated"

@@ -85,7 +85,7 @@ export function SpacePages({ spaceKey }: { spaceKey: string }) {
     </ul>
   );
   return (
-    <div className="page wiki-index">
+    <div className="page w-list wiki-index">
       <div className="page-head">
         <div className="crumbs"><Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Pages</span></div>
         <div className="row wrap"><h1>Pages</h1><div className="grow" /><button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button></div>

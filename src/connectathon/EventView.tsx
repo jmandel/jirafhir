@@ -45,7 +45,7 @@ export function EventOverview({ space }: { space: Space }) {
   const users = getState().users;
   const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
-    <div className="page cat-page-simple">
+    <div className="page w-prose cat-page-simple">
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
         <PageHeader title={<h1>{page?.title || space.name}</h1>} space={space.key}

@@ -30,7 +30,7 @@ export function Home() {
     });
   }, [all.length]);
   return (
-    <div className="page home-page">
+    <div className="page w-list home-page">
       <div className="page-head"><h1>Your work</h1>
         <p className="muted">Hi {auth.user ? auth.user.name : me ? <UserName id={me} /> : "there"}. Every space, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
       </div>
@@ -62,7 +62,7 @@ export function Home() {
  */
 export function Inbox() {
   return (
-    <div className="page home-page">
+    <div className="page w-list home-page">
       <div className="page-head"><h1>Inbox</h1><p className="muted">Issues assigned to you, forms you were asked to fill in, recent activity, and where you were mentioned, across every space.</p></div>
       <YourWork />
     </div>

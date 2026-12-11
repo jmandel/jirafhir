@@ -365,9 +365,8 @@ function NavDrawer({ spaceKey, path, onClose }: { spaceKey?: string; path: strin
 function SiteFooter() {
   return (
     <footer className="site-footer small muted">
-      <span>For agents:</span> <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="/fhir/metadata">FHIR CapabilityStatement</a>
-      <span aria-hidden> | </span> <Link to="/fhir">FHIR</Link> · <Link to="/about">How it works</Link> · <Link to="/settings/agent-tokens">Agent tokens</Link>
-      <span aria-hidden> | </span> Press <kbd>?</kbd> for keyboard shortcuts
+      <span>For agents:</span> <a href="/llms.txt">llms.txt</a> <span aria-hidden>·</span> <a href="/fhir/metadata">FHIR CapabilityStatement</a>
+      <span aria-hidden>·</span> <Link to="/about">How it works</Link> <span aria-hidden>·</span> Press <kbd>?</kbd> for keyboard shortcuts
     </footer>
   );
 }
