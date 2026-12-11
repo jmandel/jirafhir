@@ -32,7 +32,7 @@ export function TokensPage() {
   const active = (tokens ?? []).filter((t) => t.state === "active");
 
   return (
-    <div className="page tokens-page">
+    <div className="page w-list tokens-page">
       <div className="page-head">
         <h1>Agent tokens</h1>
         <p className="muted">A token lets an LLM agent write as you, within its scope. Its writes show as “you via agent (label)”. Make one from the Agent menu on any page, or here. What agents read first: <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>.</p>

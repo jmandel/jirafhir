@@ -163,3 +163,27 @@ describe("FHIRPath Patch", () => {
     expect(deepEqual(t, task())).toBe(true);
   });
 });
+
+describe("object machinery is not an element", () => {
+  // `/__proto__/x` once walked into Object.prototype and changed every object in the server.
+  test("JSON Patch paths through __proto__, constructor or prototype are refused", () => {
+    for (const path of ["/__proto__/polluted", "/constructor/prototype/polluted", "/meta/__proto__/polluted", "/__proto__"]) {
+      expect(() => applyJsonPatch(task(), [{ op: "add", path, value: "yes" }])).toThrow(PatchError);
+    }
+    expect(() => applyJsonPatch(task(), [{ op: "remove", path: "/__proto__/hasOwnProperty" }])).toThrow(PatchError);
+    expect(() => applyJsonPatch(task(), [{ op: "copy", from: "/__proto__", path: "/x" }])).toThrow(PatchError);
+    expect(({} as any).polluted).toBeUndefined();
+    expect(typeof Object.prototype.hasOwnProperty).toBe("function");
+  });
+  test("an inherited name is not a parent to walk into", () => {
+    expect(() => applyJsonPatch(task(), [{ op: "add", path: "/toString/x", value: 1 }])).toThrow(PatchError);
+    expect((Object.prototype.toString as any).x).toBeUndefined();
+  });
+  test("FHIRPath Patch names and paths with them are refused", () => {
+    const P = (...ops: any[]) => fhirPathPatch(ops);
+    expect(() => applyFhirPathPatch(task(), P(fpOp("add", "Task", { name: "__proto__", value: ["String", "x"] })))).toThrow(PatchError);
+    expect(() => applyFhirPathPatch(task(), P(fpOp("replace", "Task.constructor", { value: ["String", "x"] })))).toThrow(PatchError);
+    expect(() => applyFhirPathPatch(task(), P(fpOp("add", "Task", { name: "x", parts: [{ name: "__proto__", valueString: "y" }] })))).toThrow(PatchError);
+    expect(({} as any).y).toBeUndefined();
+  });
+});

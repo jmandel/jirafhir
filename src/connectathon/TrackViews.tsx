@@ -49,6 +49,8 @@ export function TrackOverview({ space }: { space: Space }) {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** A summary that only repeats the title ("Oral Health Interoperability Alliance-") says nothing. */
+const sameText = (a: string, b: string) => { const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ""); return n(a) === n(b); };
 
 /** A role or similar description, shown in full. */
 function Brief({ text, space }: { text?: string; space: string }) {
@@ -84,9 +86,9 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const links = v?.links ?? [];
   const facts = v?.facts ?? [];
   return (
-    <div className="page cat-page-simple">
+    <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
-        {v?.summary && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
+        {v?.summary && !sameText(v.summary, space.name) && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
         {(leads.length > 0 || links.length > 0 || facts.length > 0) && (
           <dl className="cat-facts">
             {leads.length > 0 && <>
@@ -109,8 +111,8 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
           <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "participant")} signed up` : "No one has signed up yet"}</Link>
+          {openDecisions > 0 && <><span className="cat-sep" aria-hidden>·</span><Link to={`/issues?q=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>{plural(openDecisions, "open decision")}</Link></>}
         </div>
-        {openDecisions > 0 && <p><Link to={`/issues?q=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>Open decisions ({openDecisions})</Link></p>}
 
         {!page && <p className="muted">This track has no track page yet.</p>}
         {v?.description && <Markdown text={v.description} space={space.key} className="cat-body" />}
@@ -164,7 +166,10 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
   const signUp = async () => { if (await requireAccount()) setDialog({}); };
 
   const roleCounts = new Map<string, number>();
-  for (const p of list) for (const r of new Set(p.roles.map((x) => x.label))) roleCounts.set(r, (roleCounts.get(r) ?? 0) + 1);
+  // How many people (not systems) bring each role.
+  const roleAuthors = new Map<string, Set<string>>();
+  for (const p of list) for (const r of p.roles) roleAuthors.set(r.label, (roleAuthors.get(r.label) ?? new Set()).add(p.author ?? p.id));
+  for (const [r, who] of roleAuthors) roleCounts.set(r, who.size);
   const shown = role ? list.filter((p) => p.roles.some((r) => r.label === role)) : list;
   const people = groupPeople(shown, (id) => users.get(id ?? "")?.name ?? "");
   const nPeople = participantCount(list);
@@ -187,26 +192,26 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
   );
 
   return (
-    <div className="page cat-page-simple">
+    <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
           <span>{list.length ? `${plural(nPeople, "participant")} signed up` : "No one has signed up yet"}</span>
+          {roleCounts.size > 1 && (
+            <label className="cat-role-filter">Testing as
+              <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
+                <option value="">Any role ({nPeople})</option>
+                {[...roleCounts].sort((x, y) => x[0].localeCompare(y[0])).map(([r, n]) => <option key={r} value={r}>{r} ({n})</option>)}
+              </select>
+            </label>
+          )}
         </div>
-        {roleCounts.size > 1 && (
-          <p className="cat-role-filter"><span className="muted">Testing as: </span>
-            {[["", "Any role", list.length] as const, ...[...roleCounts].sort((x, y) => x[0].localeCompare(y[0])).map(([r, n]) => [r, r, n] as const)].map(([value, label, n], i) => (
-              <React.Fragment key={value}>{i > 0 && <span aria-hidden> · </span>}
-                <button className={`link-btn ${role === value ? "on" : ""}`} aria-pressed={role === value} onClick={() => setRole(value)}>{label} ({n})</button>
-              </React.Fragment>
-            ))}
-          </p>
-        )}
+        {role && !people.length && <p className="muted">Nobody is testing as {role}.</p>}
         {people.length > 0 && (
           <ul className="cat-people">
             {people.map((g) => g.kind === "org"
-              ? <li key={g.org} className="cat-org-group"><div className="cat-org-h">{g.org} <span className="muted">· {plural(g.people.length, "person")}</span></div><ul className="cat-people">{g.people.map((x) => person(x, false))}</ul></li>
+              ? <li key={g.org} className="cat-org-group"><div className="cat-org-h">{g.org} <span className="muted">· {plural(g.people.length, "person", "people")}</span></div><ul className="cat-people">{g.people.map((x) => person(x, false))}</ul></li>
               : person(g.person, true))}
           </ul>
         )}

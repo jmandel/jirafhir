@@ -95,8 +95,8 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   const selected = all.filter((i) => selection.sel.has(i.id));
 
   return (
-    <div className="page backlog-page">
-      <SpaceHeader space={space} view="backlog" title="Backlog"
+    <div className="page w-list backlog-page">
+      <SpaceHeader space={space} view="backlog"
         actions={writable && <button className="btn" onClick={() => setEditing("new")}><Icon name="plus" /> Create sprint</button>} />
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search backlog" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search backlog" /></div>

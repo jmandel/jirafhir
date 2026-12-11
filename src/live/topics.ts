@@ -169,7 +169,7 @@ export function parseFilters(strings: string[]): Filters | string {
     for (const part of q.split("&")) {
       const p = parseFilter(part);
       if (!p || !p.values.length) return `Filter "${s}" is not name=value (e.g. space=SIA or Task?space=SIA)`;
-      fs[p.name] = fs[p.name] ? fs[p.name].filter((v) => p.values.includes(v)) : p.values;
+      fs[p.name] = Object.hasOwn(fs, p.name) ? fs[p.name].filter((v) => p.values.includes(v)) : p.values;
     }
   }
   return fs;

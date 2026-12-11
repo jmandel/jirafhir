@@ -35,7 +35,9 @@ async function get(url: string): Promise<string> {
 }
 /** Every page of a search, as raw JSON text. */
 async function* pages(first: string): AsyncGenerator<string> {
-  for (let url: string | undefined = first, n = 0; url && n < 10_000; n++) {
+  for (let url: string | undefined = first, n = 0; url; n++) {
+    // A scan cut short would miss references and delete images still in use: stop the sweep instead.
+    if (n >= 10_000) throw new Error(`more than 10000 pages of ${first}`);
     const text = await get(url);
     yield text;
     url = JSON.parse(text).link?.find((l: any) => l.relation === "next")?.url;

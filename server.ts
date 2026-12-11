@@ -17,8 +17,9 @@ import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, is
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import { depsOf, readCache } from "./src/readCache";
+import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
-import { binaryProxy, readLimited } from "./src/binary/server";
+import { type BodyLease, binaryProxy, bodyBudget, readLimited } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -356,7 +357,9 @@ const RULES: Record<string, Rule> = {
   },
   Basic(w, who) {
     const r = w.resource, cur = w.current;
-    const kinds = new Set([kindOf(r), kindOf(cur)].filter(Boolean));
+    // Every version involved must be a sprint or a filter: a Basic of no kind (the stored
+    // SubscriptionTopic Basics, say) can't be overwritten by a sprint.
+    const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
     if (kinds.has("filter")) {
       if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
       const author = refId(cur?.author?.reference, "Practitioner");
@@ -560,6 +563,7 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
   }
+  if (w.ifNoneExist != null) await checkIfNoneExist(w);
   const cur = w.current;
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
@@ -568,6 +572,24 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   agents.guard(w);
   if (agent) await agents.checkScope(w, all, agent);
   await rule(w, who, all, extra);
+}
+
+/**
+ * If-None-Exist (a create that must not duplicate an issue key): only `identifier=<system>|<value>`
+ * naming one of the new resource's own identifiers, and only while nothing has it. HAPI answers a
+ * create whose condition matches with the existing resource, and the Provenance and live event
+ * written for this create would then land on that resource, crediting the caller with it.
+ */
+async function checkIfNoneExist(w: Write) {
+  const m = w.method === "POST" ? /^identifier=([^&]+)$/.exec(w.ifNoneExist ?? "") : null;
+  let id = "";
+  try { id = m ? decodeURIComponent(m[1]) : ""; } catch {}
+  const bar = id.indexOf("|");
+  const own = bar > 0 && (w.resource?.identifier || []).some((i: any) => i?.system === id.slice(0, bar) && i?.value === id.slice(bar + 1));
+  if (!own) throw new Denied(403, `If-None-Exist is only identifier=<system>|<value>, naming an identifier of the resource being created (got ${w.ifNoneExist || "nothing"} on ${w.method} ${w.type})`);
+  const found = await read(`${w.type}?identifier=${encodeURIComponent(id)}&_summary=count`);
+  if (found?.total !== 0) throw new Denied(409, `${w.type} with identifier ${id} already exists`, "duplicate");
+  w.ifNoneExist = `identifier=${encodeURIComponent(id)}`;
 }
 
 /**
@@ -732,8 +754,6 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-Stoke-Restore-From: <versionId> goes with PUT Type/id", "invalid");
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
-    // Uploads are rate-limited per token, else per account.
-    if (writes[0].type === "Binary" && writes[0].method === "POST" && p.practitioner && !binary.take(p.tokenId ?? p.practitioner)) throw new Denied(429, "Too many image uploads; wait a few seconds and try again", "throttled");
   }
   return send(writes, p, single, req.headers.get("prefer") ?? undefined);
 }
@@ -843,11 +863,22 @@ function fhirResponse(body: any, status: number, headers = new Headers()) {
   headers.forEach((v, k) => out.set(k, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`)));
   out.set("access-control-allow-origin", "*");
   out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
+  out.set("x-content-type-options", "nosniff");
   const text = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status, headers: out });
 }
 
+/** Request bodies in memory at once, all requests together (see bodyBudget). */
+const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
+
 async function proxy(req: Request): Promise<Response> {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+  // A write's body share is held until it has been answered (parsing and sending copy it).
+  const lease = bodies.lease();
+  try { return await proxyRequest(req, lease); } finally { lease.release(); }
+}
+
+async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
@@ -885,9 +916,16 @@ async function proxy(req: Request): Promise<Response> {
     // An image upload (POST Binary) may be larger: up to 5 MB of image, base64 in JSON.
     const upload = req.method === "POST" && path === "Binary";
     if (upload && !/json/.test(req.headers.get("content-type") ?? "")) return refuse(415, "not-supported", "POST Binary takes a FHIR JSON Binary (Content-Type: application/fhir+json) with contentType, securityContext and base64 data");
+    // Uploads need an account and are rate-limited (per token, else per account) before the body is read.
+    if (upload && !p.practitioner) return refuse(401, "login", "Choose an account (X-Stoke-Acting-As: <Practitioner id>) or send an agent token to upload images");
+    if (upload && !binary.take(p.tokenId ?? p.practitioner!)) return refuse(429, "throttled", "Too many image uploads; wait a few seconds and try again");
     const max = upload ? MAX_IMAGE_BODY : MAX_BODY;
-    const text = await readLimited(req, max);
-    if (text === undefined) return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
+    const read = await readLimited(req, max, lease);
+    if ("refused" in read) {
+      if (read.refused === "busy") { const r = refuse(503, "transient", "The server is busy receiving other large requests; retry in a few seconds"); r.headers.set("retry-after", "2"); return r; }
+      return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
+    }
+    const text = read.text;
     let json: any;
     try { json = text ? JSON.parse(text) : undefined; } catch {
       return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
@@ -930,7 +968,9 @@ async function proxy(req: Request): Promise<Response> {
     headers.set("cache-control", "no-cache");
     const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
     const { value, how } = await cache.get(key, deps, async () => {
-      const res = fhirResponse(...(await fromHapi(path, headers)));
+      const res = await fromHapi(path, headers);
+      // Raw bytes (see fromHapi) pass through once, never kept.
+      if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
       // Compressed once here, so cache hits cost no compression (FHIR JSON shrinks ~10-20x).
       return { status: res.status, headers: [...res.headers], body: text, ...(text.length >= GZIP_MIN ? { gz: Bun.gzipSync(text) } : {}) };
@@ -938,10 +978,11 @@ async function proxy(req: Request): Promise<Response> {
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
     out.set("vary", "accept-encoding");
+    if (value.raw) return new Response(value.raw, { status: value.status, headers: value.headers });
     if (value.gz && acceptsGzip(req)) { out.set("content-encoding", "gzip"); return new Response(value.gz as Uint8Array<ArrayBuffer>, { status: value.status, headers: out }); }
     return new Response(value.body, { status: value.status, headers: out });
   }
-  return fhirResponse(...(await fromHapi(path, headers, req.method, body)));
+  return fromHapi(path, headers, req.method, body);
 }
 
 /** Responses at least this long are gzipped for clients that accept it. */
@@ -961,8 +1002,8 @@ async function gzipped(req: Request, res: Response): Promise<Response> {
   return new Response(Bun.gzipSync(text), { status: res.status, headers });
 }
 
-/** A request answered by HAPI, as fhirResponse's arguments (body, status, headers). */
-async function fromHapi(path: string, headers: Headers, method = "GET", body?: string): Promise<[any, number, Headers]> {
+/** A request answered by HAPI, sent on as fhirResponse makes it (raw bytes as a download only). */
+async function fromHapi(path: string, headers: Headers, method = "GET", body?: string): Promise<Response> {
   const r = await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
   // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
   if (method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
@@ -971,14 +1012,22 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
     for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
-    return [cs, 200, new Headers({ "content-type": r.headers.get("content-type")! })];
+    return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
+  }
+  // Raw bytes from HAPI (a Binary read that missed binary.serve: /fhir//Binary/x, /fhir/Binary/x/,
+  // ?_format=image/png…) leave only as a download that can't be rendered or sniffed.
+  if (!/^(application\/(fhir\+)?(json|xml)|text\/html)\b/i.test(r.headers.get("content-type") ?? "application/json")) {
+    return new Response(method === "HEAD" ? null : await r.arrayBuffer(), { status: r.status, headers: {
+      "content-type": "application/octet-stream", "content-disposition": "attachment", "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox", "access-control-allow-origin": "*",
+    } });
   }
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
     const v = r.headers.get(h);
     if (v) out.set(h, v);
   }
-  return [await r.text(), r.status, out];
+  return fhirResponse(await r.text(), r.status, out);
 }
 
 /** `path` (a JSON Pointer or FHIRPath) names the element a refusal is about, e.g. the failed `test`. */
@@ -1009,7 +1058,7 @@ async function githubCallback(req: Request): Promise<Response> {
   });
   cache.wrote(["Practitioner"]);
   const s: Session = { login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
-  const headers = new Headers({ location: ret?.startsWith("/") ? ret : "/" });
+  const headers = new Headers({ location: localPath(ret) });
   headers.append("set-cookie", makeCookie(s));
   headers.append("set-cookie", "stoke_state=; Path=/; Max-Age=0");
   return new Response(null, { status: 302, headers });
@@ -1112,7 +1161,7 @@ const server = Bun.serve({
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");
-      const ret = new URL(req.url).searchParams.get("return") ?? "/";
+      const ret = localPath(new URL(req.url).searchParams.get("return"));
       const u = new URL("https://github.com/login/oauth/authorize");
       u.searchParams.set("client_id", GH_ID!);
       u.searchParams.set("redirect_uri", `${PUBLIC_URL}/auth/callback`);

@@ -20,7 +20,7 @@
 //    read to get past HAPI's own time-based search cache; this cache is write-invalidated, so it
 //    honours no-cache by being current, not by skipping.)
 
-export interface Cached { status: number; headers: [string, string][]; body: string; /** The body gzipped, for clients that accept it. */ gz?: Uint8Array<ArrayBuffer> }
+export interface Cached { status: number; headers: [string, string][]; body: string; /** The body gzipped, for clients that accept it. */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
 interface Entry { value: Cached; bytes: number; at: number; deps: string[]; gens: number[] }
 
 const ALL = "*";
@@ -142,7 +142,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     try {
       const value = await p;
       const size = value.body.length * 2 + (value.gz?.byteLength ?? 0) + 200;
-      if (value.status === 200 && size <= maxEntryBytes && fresh(deps, g)) {
+      if (value.status === 200 && !value.raw && size <= maxEntryBytes && fresh(deps, g)) {
         drop(key);
         entries.set(key, { value, bytes: size, at: Date.now(), deps, gens: g });
         bytes += size;

@@ -2,56 +2,38 @@ import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
-import { spaceHome } from "./common";
-import { requireAccount, useStore } from "../store";
-import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
+import { spaceHome, spacePathText } from "./common";
+import { spacesInOrder } from "./CreateMenu";
+import { useStore } from "../store";
+import { Avatar, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
 import { ViaAgent } from "../agent/AgentMenu";
 import { viaOf } from "../agent/model";
 import { kindOfSpace, tracksOfEvent } from "../connectathon/data";
 
-/** Home: every space, then your work. */
+/** Home: your work, then every space (each event with its tracks under it). */
 export function Home() {
-  // Connectathon tracks are listed on their event's page, not here.
   const all = useStore((s) => s.spaces);
-  const spaces = all.filter((p) => kindOfSpace(p) !== "track");
-  const me = useStore((s) => s.me);
-  const auth = useStore((s) => s.auth);
-  const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
-  useEffect(() => {
-    spaces.forEach(async (p) => {
-      // An event's issues live in its tracks.
-      const keys = [p.key, ...(kindOfSpace(p) === "event" ? tracksOfEvent(all, p).map((t) => t.key) : [])].join(",");
-      const [total, open] = await Promise.all([
-        fhir("GET", `Task?group-identifier=${keys}&_summary=count`),
-        fhir("GET", `Task?group-identifier=${keys}&status:not=completed,cancelled&_summary=count`),
-      ]);
-      setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: total.total } }));
-    });
-  }, [all.length]);
   return (
-    <div className="page home-page">
-      <div className="page-head"><h1>Your work</h1>
-        <p className="muted">Hi {auth.user ? auth.user.name : me ? <UserName id={me} /> : "there"}. Every space, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
-      </div>
-      <h2 className="section-h">Spaces</h2>
-      <div className="project-cards">
-        {spaces.map((p) => (
-          <Link key={p.id} to={spaceHome(p.key)} className="project-card">
-            <div className="row gap-sm">
-              <span className="proj-avatar lg" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
-              <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key}{kindOfSpace(p) === "event" ? ` · connectathon · ${tracksOfEvent(all, p).length} track${tracksOfEvent(all, p).length === 1 ? "" : "s"}` : <> · lead <UserName id={p.lead} /></>}</div></div>
-            </div>
-            <Markdown className="pc-desc" text={p.description.split("\n\n")[0]} />
-            <div className="pc-stats">
-              {counts[p.key] ? <><span><b>{counts[p.key].open}</b> open</span><span><b>{counts[p.key].total}</b> total</span></> : <span className="muted small">counting…</span>}
-              <span className="grow" />
-              {kindOfSpace(p) !== "event" && <span className="pc-links"><span>Board</span> · <span>Backlog</span></span>}
-            </div>
-          </Link>
-        ))}
-      </div>
+    <div className="page w-list home-page">
+      <div className="page-head"><h1>Home</h1></div>
+      <h2 className="section-h">Your work</h2>
       <YourWork />
+      <h2 className="section-h">Spaces</h2>
+      <ul className="space-list">
+        {spacesInOrder(all).map(({ space: p, depth }) => {
+          const n = kindOfSpace(p) === "event" ? tracksOfEvent(all, p).length : 0;
+          return (
+            <li key={p.id}>
+              <Link to={spaceHome(p.key)} className={`space-row d${depth}`}>
+                {depth === 0 && <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>}
+                <span className="space-row-name ellipsis">{p.name}</span>
+                {n > 0 && <span className="muted small nowrap">{n} track{n === 1 ? "" : "s"}</span>}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -62,8 +44,8 @@ export function Home() {
  */
 export function Inbox() {
   return (
-    <div className="page home-page">
-      <div className="page-head"><h1>Inbox</h1><p className="muted">Issues assigned to you, forms you were asked to fill in, recent activity, and where you were mentioned, across every space.</p></div>
+    <div className="page w-list home-page">
+      <div className="page-head"><h1>Inbox</h1></div>
       <YourWork />
     </div>
   );
@@ -103,10 +85,8 @@ function YourWork({ forms = true }: { forms?: boolean }) {
   return (
     <>
       <div className="tabs">
-        {me
-          ? <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
-          : <button className="tab" onClick={() => requireAccount()}>Choose an account to see your work</button>}
-        {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill {toFill != null && <span className="count">{toFill}</span>}</button>}
+        {me && <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>}
+        {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill out {toFill != null && <span className="count">{toFill}</span>}</button>}
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
         {me && <button className={`tab ${tab === "mentions" ? "on" : ""}`} onClick={() => setTab("mentions")}>Mentions {mentions && <span className="count">{mentions.length}</span>}</button>}
       </div>
@@ -128,7 +108,6 @@ function YourWork({ forms = true }: { forms?: boolean }) {
                 ))}
               </div>
             )}
-            <p className="muted small mention-q">From <code>GET {mentionQuery}</code></p>
           </>
         )
       ) : !list ? <Spinner /> : !list.length ? (
@@ -140,7 +119,7 @@ function YourWork({ forms = true }: { forms?: boolean }) {
               <TypeIcon type={i.type} />
               <div className="grow">
                 <div className="ellipsis">{i.summary}</div>
-                <div className="muted small">{i.key} · {spaces.find((p) => p.key === i.space)?.name}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
+                <div className="muted small">{i.key} · {spacePathText(spaces, i.space)}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
               </div>
               <StatusLozenge column={i.column} resolution={i.resolution} />
               <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>

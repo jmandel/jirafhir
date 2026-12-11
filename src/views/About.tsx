@@ -7,7 +7,7 @@ import { PageHeader } from "./kit/PageHeader";
 /** The design write-up (docs/fhir-design.md), rendered in the app, with the way in for agents. */
 export function About() {
   return (
-    <div className="page about-page">
+    <div className="page w-list about-page">
       <PageHeader title={<h1>How it works</h1>} agent={aboutTarget()} />
       <p className="small about-agents">
         <b>For LLM agents:</b> <a href="/llms.txt">/llms.txt</a> is the short guide and <a href="/llms-full.txt">/llms-full.txt</a> the full one, generated from this server's code and data.

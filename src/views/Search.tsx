@@ -3,7 +3,6 @@ import { fhir, searchAll } from "../fhir";
 import { compileQuery, QUERY_EXAMPLES, runCompiled, type Compiled } from "../query";
 import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
-import { SpaceTabs, spaceHome } from "./common";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
@@ -28,9 +27,10 @@ function queryContext() {
 
 interface SavedFilter { id: string; name: string; query: string; owner?: string; raw?: any }
 
-export function SearchView({ spaceKey }: { spaceKey?: string }) {
+/** Search: every issue, by query. A space's own issues are its Issues tab (SpaceIssues). */
+export function SearchView() {
   const { query } = useLocation();
-  const defaultQuery = spaceKey ? `project = ${spaceKey} ORDER BY updated DESC` : "status != Done ORDER BY updated DESC";
+  const defaultQuery = "status != Done ORDER BY updated DESC";
   const q = query.get("q") ?? defaultQuery;
   const [draft, setDraft] = useState(q);
   const [mode, setMode] = useState<"basic" | "query">(() => (localStorage.getItem("stoke.searchMode") as any) || "query");
@@ -88,7 +88,6 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
     return () => { cancelled = true; };
   }, [q, spaces.length]);
 
-  const space = spaces.find((p) => p.key === spaceKey);
   const run = (q: string) => setQuery("q", q.trim(), false);
   const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("stoke.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
   const shown = COLS.filter((c) => cols.includes(c.id));
@@ -116,12 +115,10 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
     <div className="page search-page">
       {naming && <NameFilter q={q} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
-        <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
-        <PageHeader title={<h1>{spaceKey ? "Issues" : "Search issues"}</h1>} space={spaceKey}
+        <PageHeader title={<h1>Search issues</h1>}
           actions={writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
-          agent={compiled ? searchTarget({ query: q, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id }) : undefined}
+          agent={compiled ? searchTarget({ query: q, compiled, total: total ?? undefined }) : undefined}
           fhir={compiled ? compiled.branches?.[0] ?? compiled.query : undefined} />
-        {space && <SpaceTabs space={space} current="list" />}
       </div>
       <div className="search-layout">
         <aside className="filter-panel">

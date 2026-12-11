@@ -179,6 +179,25 @@ expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefine
 expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
 expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { text: "anything" } })).status, 403);
+{
+  const topic = (await req(null, "GET", "Basic/topic-presence")).json;
+  if (topic?.resourceType === "Basic") {
+    r = await req(B, "PUT", "Basic/topic-presence", { resourceType: "Basic", id: "topic-presence", code: { coding: [{ system: CS_KIND, code: "sprint" }] } });
+    expect("overwrite a Basic of no kind (a stored SubscriptionTopic) with a sprint", r.status, 403, r.json);
+  }
+  // If-None-Exist: HAPI answers a matching conditional create with the existing resource, and the
+  // Provenance written for the "create" would credit the caller with it.
+  const prov0 = (await provFor(`Task/${t1.id}`)).length;
+  const dup = { resourceType: "Task", status: "draft", intent: "order", identifier: cur.identifier, groupIdentifier: cur.groupIdentifier };
+  r = await req(B, "POST", "", tx([{ fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0ff", resource: dup, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${cur.identifier[0].system}|${cur.identifier[0].value}` } }]));
+  expect("a conditional create matching an existing issue key", r.status, 409, r.json);
+  expect("a conditional create on any other search", (await req(B, "POST", "Task", dup, { "if-none-exist": `_id=${t1.id}` })).status, 403);
+  assert("…and neither left a Provenance on the existing issue", (await provFor(`Task/${t1.id}`)).length === prov0);
+  // A JSON Patch path through __proto__ once changed Object.prototype for the whole server.
+  r = await req(B, "PATCH", `Task/${t1.id}`, [{ op: "add", path: "/__proto__/practitioner", value: A }, { op: "add", path: "/__proto__/method", value: "github" }], { "content-type": "application/json-patch+json" });
+  expect("a JSON Patch through __proto__", r.status, 400, r.json);
+  expect("…and anonymous writes are still anonymous", (await req(null, "POST", "Task", { resourceType: "Task", status: "draft", intent: "order" })).status, 401);
+}
 expect("edit someone else's filter", (await req(B, "PUT", `Basic/${filter.id}`, { ...filter, extension: [{ url: EXT.query, valueString: "x" }] })).status, 403);
 expect("delete someone else's filter", (await req(B, "DELETE", `Basic/${filter.id}`)).status, 403);
 
@@ -1096,6 +1115,19 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("channel.header is stored encrypted (Subscriptions are readable by anyone)", !JSON.stringify((await req(null, "GET", `Subscription/${r.json.id}`)).json).includes("s3cr3t-value"));
   assert("…and sent in clear to the endpoint", secrets[0] === "s3cr3t-value");
   assert("the receiver got the handshake first", got[0]?.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "handshake"));
+  // The sealed value is public; copied into another Subscription the server would unseal it for the copier.
+  const sealed = (await req(null, "GET", `Subscription/${rh.id}`)).json.channel.header[0];
+  const stolen: string[] = [];
+  const thief = Bun.serve({ port: 0, fetch(q) { stolen.push(q.headers.get("x-secret") ?? ""); return new Response(null, { status: 200 }); } });
+  const copy = sub("issue-changed", ["space=SIA"], `http://127.0.0.1:${thief.port}/steal`);
+  copy.channel.header = [sealed];
+  expect("a sealed header copied into someone else's Subscription is refused", (await create(B, copy)).status, 422);
+  expect("…and into its owner's Subscription to another endpoint", (await req(A, "PUT", `Subscription/${rh.id}`, { ...copy, id: rh.id })).status, 422);
+  assert("…and was never sent anywhere", !stolen.includes("s3cr3t-value"), JSON.stringify(stolen));
+  thief.stop(true);
+  const keep = { ...hookSub, id: rh.id, reason: "renamed" };
+  keep.channel = { ...hookSub.channel, header: [sealed] };
+  expect("its owner keeps the sealed header on the same endpoint", (await req(A, "PUT", `Subscription/${rh.id}`, keep)).status, 200);
   const tk = (await req(null, "GET", `Task/${siaTask.id}`)).json;
   r = await req(A, "PUT", `Task/${tk.id}`, tk, { "if-match": `W/"${tk.meta.versionId}"` });
   for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((res) => setTimeout(res, 100));
@@ -1482,6 +1514,19 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("…and with _format=json", x.status === 200 && (await x.json()).resourceType === "Binary");
   x = await fetch(`${FHIR}/Binary/does-not-exist-xyz`, { headers: { accept: "image/*" } });
   assert("a missing image is 404", x.status === 404, String(x.status));
+  // Paths that miss the image route but still reach HAPI's raw-bytes answer only ever download.
+  const base = FHIR.replace(/\/fhir$/, "");
+  for (const [label, url, h] of [
+    ["/fhir//Binary/<id>", `${base}/fhir//Binary/${pngId}`, {}], ["/fhir/%42inary/<id>", `${base}/fhir/%42inary/${pngId}`, {}],
+    ["Binary/<id>/", `${FHIR}/Binary/${pngId}/`, {}], ["?_format=image/png", `${FHIR}/Binary/${pngId}?_format=image/png`, {}],
+    ["Accept: application/json, text/html", `${FHIR}/Binary/${pngId}`, { accept: "application/json, text/html" }],
+  ] as [string, string, Record<string, string>][]) {
+    x = await fetch(url, { headers: h });
+    await x.arrayBuffer();
+    assert(`${label}: raw bytes only as a sandboxed download`, !/^image\//.test(x.headers.get("content-type") ?? "") || (x.headers.get("x-content-type-options") === "nosniff" && /sandbox/.test(x.headers.get("content-security-policy") ?? "")),
+      `${x.status} ${x.headers.get("content-type")} ${x.headers.get("content-disposition")}`);
+    assert(`…${label}: nosniff`, x.headers.get("x-content-type-options") === "nosniff");
+  }
 
   console.log("## Delete (undo)");
   expect("someone else can't delete my upload", (await req(B, "DELETE", `Binary/${jpegId}`)).status, 403);

@@ -244,9 +244,9 @@ describe("onboarding prompt", () => {
   });
   test("a space with a page includes the page's draft and publish requests", () => {
     const raw = pageComposition({ id: "page-t", title: "Track T", space: "g1", sections: markdownToSections("Intro"), author: "u-you" });
-    const sp = spacePrompt({ origin: O }, { group: { id: "g1" }, key: "T", name: "Track T", kindLabel: "Connectathon track", page: compositionToPage({ ...raw, meta: { versionId: "1" } }), state: ["2 systems signed up"] });
+    const sp = spacePrompt({ origin: O }, { group: { id: "g1" }, key: "T", name: "Track T", kindLabel: "Connectathon track", page: compositionToPage({ ...raw, meta: { versionId: "1" } }), state: ["2 participants signed up"] });
     expect(sp).toContain("PUT https://jf.test/fhir/Composition/page-t-draft");
-    expect(sp).toContain("2 systems signed up");
+    expect(sp).toContain("2 participants signed up");
     expect(sp).toContain("subscribe to the topic space-activity");
   });
 });

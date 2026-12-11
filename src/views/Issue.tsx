@@ -3,14 +3,14 @@ import { ISSUE_KIND } from "../kinds";
 import { COLUMNS, ISSUE_TYPES, PICKABLE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Issue, type IssueLink, type Resolution } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, toast, useStore,
+  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, setPageSpace, toast, useStore,
 } from "../store";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
 import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
-import { epicColor } from "./common";
+import { epicColor, SpacePath } from "./common";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
@@ -50,6 +50,9 @@ export function IssueModal({ issueKey }: { issueKey: string }) {
 
 export function IssuePage({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
+  // The sidebar shows the issue's space (for a track: its event's tracks).
+  useEffect(() => { setPageSpace(issue?.space); }, [issue?.space]);
+  useEffect(() => () => setPageSpace(undefined), []);
   if (missing) return <div className="empty-state"><h2>{issueKey} does not exist</h2><p className="muted">It may have been deleted.</p><Link to="/">Go home</Link></div>;
   if (!issue) return <div className="center-fill"><Spinner /></div>;
   return <div className="page issue-page"><IssueDetail issue={issue} /></div>;
@@ -81,9 +84,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {space && <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link>}
-    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}> / <span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span></React.Fragment>)}
-    {" / "}<span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
+    {space && <><SpacePath space={space} /><Link to={spaceUrl(space.key)} onClick={onClose}>Issues</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
+    <span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   const main = <>
@@ -298,15 +301,20 @@ function AddChild({ issue }: { issue: Issue }) {
 function LinkIssue({ issue }: { issue: Issue }) {
   const data = useStore((s) => s.data[issue.space]);
   const [type, setType] = useState<IssueLink["type"]>("relates to");
+  const [open, setOpen] = useState(false);
   const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} /> })) : [];
+  // The link type only shows once you start linking: "This issue [blocks ▾] [Choose an issue]".
+  if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="link" size={12} /> Link issue</button>;
   return (
     <div className="row gap-sm">
+      <span className="small muted">This issue</span>
       <select className="select select-sm" value={type} onChange={(e) => setType(e.target.value as any)} aria-label="Link type">
         <option>relates to</option><option>blocks</option><option>is blocked by</option><option>duplicates</option><option>is duplicated by</option>
       </select>
-      <Picker options={options} onPick={(target) => saveIssue(issue, { links: [...issue.links, { type, target }] })} className="btn btn-sm" width={380} placeholder="Find an issue by key or summary">
-        <Icon name="link" size={12} /> Link issue
+      <Picker options={options} onPick={(target) => { setOpen(false); saveIssue(issue, { links: [...issue.links, { type, target }] }); }} className="btn btn-sm" width={380} placeholder="Find an issue by key or summary">
+        Choose an issue
       </Picker>
+      <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Cancel linking"><Icon name="close" size={14} /></button>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-# Stoke: a workspace on a plain FHIR server
+# Stoke on a plain FHIR server
 
 https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
 

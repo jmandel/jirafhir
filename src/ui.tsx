@@ -91,7 +91,8 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }) {
 }
 
 // ---------- avatar ----------
-const AV_COLORS = ["#1D7AFC", "#6E5DC6", "#1F845A", "#C9372C", "#E2B203", "#2898BD", "#E56910", "#AE4787"];
+/** Avatar colours: mid-dark hues that keep white initials readable (4.5:1) on light and dark pages. */
+export const AV_COLORS = ["#1a63bf", "#5a49ad", "#1d7a50", "#a8361f", "#7d5a00", "#0f7490", "#9a4a12", "#a3366f"];
 export function Avatar({ id, size = 24, title }: { id?: string; size?: number; title?: boolean }) {
   const user = useStore((s) => (id ? s.users.get(id) : undefined));
   const [broken, setBroken] = useState(false);

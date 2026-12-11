@@ -121,3 +121,17 @@ Decided Dec 11 (Josh): the site is for Connectathon only. The SIG, IGP and SUSHI
 | Deleted: `import.ts`, `enrich.ts`, `fetch-sources.sh`, `seed-forms.ts`, `migrate-spaces.ts`, `migrate-links.ts`, `migrate-resolution.ts`, `backfill-mentions.ts`, `data/sig-*.json`; SearchParameters now published by `conformance.ts` | done |
 | Examples, fixtures and docs use Connectathon data (query examples, /llms.txt, FHIR page examples, form samples, test-proxy, README) | done |
 | Production: deploy; `bun scripts/narrow-to-connectathon.ts http://localhost:8080/fhir --dry-run`, then with `--archive ~/backups/narrow-<date>`; optional `conformance.ts`; re-run the import over the tunnel (expect 1 QuestionnaireResponse updated: the jmandel-bot example sign-up) | open |
+
+# UX pass (Dec 2026)
+
+Josh: "make sure the whole UX looks good" (wide-window dead space, account chooser far top right).
+
+| Item | Status |
+|---|---|
+| Width system (`src/styles.css` `--frame` 1320, `--w-prose` 680, `--w-list` 920): top bar, sidebar and content share one frame centred on wide screens; `.page.w-prose` (event, track Overview and Participants), `.page.w-list` (Home, Inbox, forms, pages, tokens, How it works); boards, tables, issue/form/response pages and the FHIR page use the whole frame. Header rows, tabs and actions sit inside the page, so they end where the content ends. Footer trimmed, at the bottom of short pages | done |
+| Less is more: Home spaces as rows (no tile, counts, tagline); forms list only (gallery deleted); form requests sections only when non-empty; no FHIR bookkeeping text in dialogs; response and form Details without repeats | done |
+| Participants: "Testing as" select counting people, "3 people"; track overview: open decisions on the sign-up line; summary that repeats the title hidden | done |
+| Theme: every colour is a token in `src/styles.css` (`:root` light, `html[data-theme="dark"]`); brand = flame red-orange for primary actions, logo and active nav; links and selection blue; errors and destructive actions tinted with a ⚠ mark (never a solid red like the brand); Done lozenges dark in light mode and light in dark mode (separated by lightness). Theme choice System / Light / Dark in the account menu (signed out too), `stoke.theme`, applied by an inline script in index.html before first paint. Logo: flame alone (options at ~/hobby/.agent-scratch/ux/logo-options.png) | done; text contrast AA in both themes (`.scratch-ux`-style check in the UX report) |
+| Spaces as a hierarchy: sidebar Home / Inbox / Search, then each event with its tracks indented; one space header (`SpaceHead` in `src/views/common.tsx`) with tabs Overview · Participants (tracks) · Issues · Forms · Pages; Issues tab = dense list (`src/views/SpaceIssues.tsx`) with Board / Backlog / Reports as views; crumbs event › track › section | done |
+| One Create menu (`src/views/CreateMenu.tsx`): top bar and `c` open New issue / New page / New form, each with a space picker starting in the current space; "Fill out" on forms; FHIR and How it works in the footer only; no "Workspace" label | done |
+| Checked at 2560, 1920, 1440, 1280, 412 and 320 px with 130 % text, light and dark | done |

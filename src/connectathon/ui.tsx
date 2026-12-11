@@ -1,6 +1,5 @@
 // Shared pieces of the connectathon screens: the track header and tabs, text trimming and dates.
 import { spaceTarget } from "../agent/AgentMenu";
-import { PageHeader } from "../views/kit/PageHeader";
 import { participationId, participationUrl } from "./questionnaires";
 import React from "react";
 import type { Space } from "../model";
@@ -10,7 +9,7 @@ import { requireAccount } from "../store";
 import { editHref, pageHref } from "../wiki/api";
 import type { TrackData } from "./data";
 import { Icon, fmtDate, parseDate } from "../ui";
-import { spaceHome } from "../views/common";
+import { SpaceHead, spaceHome } from "../views/common";
 
 // ---------- URLs and tabs ----------
 export type TrackPage = "overview" | "participants";
@@ -22,23 +21,15 @@ export const trackUrl = (key: string, page: TrackPage = "overview") => (page ===
 /** Pages under /s/<KEY>/<app> that belong to a track space. */
 export const isTrackApp = (app: string) => TRACK_PAGES.some((p) => p.id === app && p.id !== "overview");
 
-/** The track pages' header: crumbs, the shared title row (Edit opens the track page's editor), extra lines and the tabs. */
-export function TrackHead({ space, event, current, t, title, children }: { space: Space; event?: Space; current: TrackPage; t: TrackData; title?: React.ReactNode; children?: React.ReactNode }) {
-  const name = TRACK_PAGES.find((p) => p.id === current)!.name;
+/** The track pages' header: the space header (Edit opens the track page's editor) with the track's own agent prompt. */
+export function TrackHead({ space, current, t, children }: { space: Space; event?: Space; current: TrackPage; t: TrackData; title?: React.ReactNode; children?: React.ReactNode }) {
   const page = t.page;
   const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
-    <div className="page-head">
-      <div className="crumbs"><Link to="/">Spaces</Link>{event && <> / <Link to={spaceHome(event.key)}>{event.name}</Link></>}{current !== "overview" && <> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>{name}</span></>}</div>
-      <PageHeader title={<h1>{title ?? (current === "overview" ? space.name : name)}</h1>} space={space.key}
-        onEdit={page ? edit : undefined} agent={trackAgentTarget(space, current, t)}
-        fhir={page ? `Composition/${page.id}` : `Group/${space.id}`} link={trackUrl(space.key, current)}
-        history={page ? `${pageHref(page)}?activity=history` : undefined} />
+    <SpaceHead space={space} current={current} onEdit={page ? edit : undefined} agent={trackAgentTarget(space, current, t)}
+      fhir={page ? `Composition/${page.id}` : `Group/${space.id}`} history={page ? `${pageHref(page)}?activity=history` : undefined}>
       {children}
-      <nav className="view-tabs" aria-label="Track pages">
-        {TRACK_PAGES.map((p) => <Link key={p.id} to={trackUrl(space.key, p.id)} className={`view-tab ${current === p.id ? "on" : ""}`}>{p.name}</Link>)}
-      </nav>
-    </div>
+    </SpaceHead>
   );
 }
 

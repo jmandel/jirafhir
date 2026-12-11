@@ -133,7 +133,7 @@ function Query() {
               {typeof body === "string" ? <pre className="json tall">{body}</pre> : <JsonView value={body} onOpen={open} className="tall" />}
             </div>
           ) : busy ? <p className="muted">Loading…</p> : <p className="muted">Pick an example or type a FHIR search.</p>}
-          <h2 className="section-h">How the workspace maps onto FHIR</h2>
+          <h2 className="section-h">How Stoke maps onto FHIR</h2>
           <div className="table-scroll"><table className="issue-table mapping">
             <thead><tr><th>Concept</th><th>FHIR</th><th>Notes</th></tr></thead>
             <tbody>{MAPPING.map(([a, b, c]) => <tr key={a}><td>{a}</td><td className="mono">{b}</td><td className="muted">{c}</td></tr>)}</tbody>
@@ -191,13 +191,13 @@ function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: 
         </div>
       )}
       {rows.length > 0 && (
-        <details className="fhir-map-details" open>
-          <summary>Where each {kind.name.toLowerCase()} field lives</summary>
+        <section className="fhir-map-details">
+          <h3 className="section-h">Where each {kind.name.toLowerCase()} field lives</h3>
           <div className="table-scroll"><table className="issue-table mapping fhir-map">
             <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>
             <tbody>{rows.map((x) => <tr key={x.field}><td>{x.field}</td><td className="mono">{extLink(x.element, open)}</td><td className="mono ellipsis-cell" title={x.value}>{x.value}</td></tr>)}</tbody>
           </table></div>
-        </details>
+        </section>
       )}
       <p className="muted small">The app saves changes to it with <code>PATCH</code> or <code>PUT {ref}</code> (with <code>If-Match: W/"{r.meta?.versionId}"</code>); a stale version gets 409 Conflict.</p>
     </div>

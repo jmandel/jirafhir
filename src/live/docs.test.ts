@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { docService, DocError } from "./server/docs";
+import { docService, DocError, MAX_STATE, MAX_TOTAL_STATE } from "./server/docs";
 import { docBundle, docParams, fromBase64 } from "./doc";
 import { seedDoc } from "../wiki/coedit";
 
@@ -81,5 +81,28 @@ describe("doc sessions on the proxy", () => {
     s.forget(DOC);
     expect(s.session(DOC)).toBeUndefined();
     aw.destroy();
+  });
+
+  test("all docs' state together is capped, not just each doc's", async () => {
+    // Each doc stays under its own 2 MB cap; together they would pass MAX_TOTAL_STATE.
+    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined });
+    s.stop();
+    const chunk = "x".repeat(320_000); // under the 512 kB message cap once base64-encoded
+    let refused = 0, docs = 0;
+    for (let d = 0; d < Math.ceil(MAX_TOTAL_STATE / MAX_STATE) + 2 && !refused; d++) {
+      const doc = `Composition/p${d}-draft`, lineage = `lin-${String(d).padStart(8, "0")}`;
+      const seed = seedDoc("T", "x", lineage);
+      const at = (code: any, update: Uint8Array) => s.process(JSON.stringify(docBundle({ code, doc, session: "tab-aaaaaaaa", lineage, update })), { practitioner: `p${d}` });
+      refused = await err(at("join", seed));
+      const y = new Y.Doc(); Y.applyUpdate(y, seed);
+      for (let k = 0; k < 6 && !refused; k++) {
+        const sv = Y.encodeStateVector(y);
+        y.getText("markdown").insert(0, chunk);
+        refused = await err(at("update", Y.encodeStateAsUpdate(y, sv)));
+      }
+      if (!refused) docs++;
+    }
+    expect(refused).toBe(503);
+    expect(docs).toBeLessThan(Math.ceil(MAX_TOTAL_STATE / MAX_STATE) + 1);
   });
 });

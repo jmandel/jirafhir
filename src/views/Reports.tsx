@@ -5,7 +5,8 @@ import { useStore } from "../store";
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { SpaceHeader, useSpaceData } from "./common";
 
-const INK = "#172B4D", MID = "#579DFF", LIGHT = "#CCE0FF", GRID = "#DFE1E6", MUTED = "#626F86";
+// Theme colours (styles.css tokens), so the charts follow light and dark.
+const INK = "var(--text)", MID = "var(--chart-bar)", LIGHT = "var(--blue-subtle-2)", GRID = "var(--border)", MUTED = "var(--text-subtlest)";
 
 export function Reports({ spaceKey }: { spaceKey: string }) {
   const { space, data } = useSpaceData(spaceKey);
@@ -19,8 +20,8 @@ export function Reports({ spaceKey }: { spaceKey: string }) {
   const maxA = Math.max(1, ...byAssignee.map((x) => x[1]));
 
   return (
-    <div className="page reports-page">
-      <SpaceHeader space={space} view="reports" title="Reports" />
+    <div className="page w-list reports-page">
+      <SpaceHeader space={space} view="reports" />
       <div className="report-grid">
         <div className="report-card wide">
           <h3>Sprint burndown {active && <span className="muted small">· {active.name}</span>}</h3>

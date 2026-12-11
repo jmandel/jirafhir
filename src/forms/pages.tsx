@@ -4,6 +4,7 @@
 //   /forms/<id>/fill      the fill page on its own (public links; ?request=<Task id>, ?response=<id> to continue or amend)
 //   /responses/<id>       one response, with its form, request, the issue it became, comments and history
 // plus the "Ask someone to fill this" dialog, the request panel on a form-request issue and the Inbox list.
+import { SpaceSelect } from "../views/CreateMenu";
 import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { CS_ISSUE_TYPE, taskToIssue, type Issue } from "../model";
@@ -14,7 +15,7 @@ import { Activity } from "../views/kit/Activity";
 import { DetailLayout, Field } from "../views/kit/Detail";
 import { LinkedItems } from "../views/kit/Links";
 import { ListView, type Column } from "../views/kit/ListView";
-import { spaceHome } from "../views/common";
+import { spaceHome, SpaceHead, SpacePath } from "../views/common";
 import { countResponses, createForm, findDraft, getForm, getResponse, listForms, listResponses, resolveForm } from "./api";
 import { FormBuilder } from "./Builder";
 import { readMapping } from "./extract";
@@ -41,7 +42,6 @@ export const fillUrl = (q: Questionnaire, opts: { request?: string; response?: s
   if (opts.response) u.set("response", opts.response);
   return `/forms/${q.id}/fill${u.size ? `?${u}` : ""}`;
 };
-const firstPara = (s?: string) => (s ?? "").split(/\n\s*\n/)[0].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").trim();
 const isDone = (qr: QuestionnaireResponse) => qr.status === "completed" || qr.status === "amended";
 
 /** Issue keys for "Task/<id>" references (the issues responses became, requests). */
@@ -62,15 +62,12 @@ async function deleteWithComments(ref: string) {
 }
 
 // ---------- a space's forms ----------
-type FormsView = "gallery" | "list";
-
 export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((p) => p.key === spaceKey));
   const data = useStore((s) => s.data[spaceKey]);
   const [forms, setForms] = useState<Questionnaire[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<FormsView>(() => (localStorage.getItem("stoke.formsView") as FormsView) || "gallery");
   const [retired, setRetired] = useState(false);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -85,7 +82,6 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     return () => { live = false; };
   }, [space?.id]);
   useEffect(() => { loadSpace(spaceKey); }, [spaceKey]);
-  const pick = (v: FormsView) => { setView(v); localStorage.setItem("stoke.formsView", v); };
   if (!space) return null;
   const shown = (forms ?? []).filter((f) => retired || f.status !== "retired");
   const nRetired = (forms ?? []).filter((f) => f.status === "retired").length;
@@ -93,6 +89,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   const formByUrl = new Map((forms ?? []).map((f) => [f.url, f]));
   const columns: Column<Questionnaire>[] = [
     { id: "title", label: "Form", name: "Form", cell: (f) => <td className="ellipsis-cell"><Icon name="form" /> {formTitle(f)}</td> },
+    { id: "fill", label: "", name: "Fill out", cell: (f) => <td className="nowrap">{f.status === "active" && <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); navigate(`/forms/${f.id}?tab=fill`); }}>Fill out</button>}</td> },
     { id: "status", label: "Status", name: "Status", cell: (f) => <td>{formLozenge(f.status)}</td> },
     { id: "responses", label: "Responses", name: "Responses", cell: (f) => <td className="num">{counts[f.url!] ?? "…"}</td> },
     { id: "owner", label: "Owner", name: "Owner", cell: (f) => <td className="nowrap"><Avatar id={ownerOf(f)} size={20} /> <UserName id={ownerOf(f)} /></td> },
@@ -100,47 +97,18 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     { id: "updated", label: "Changed", name: "Changed", cell: (f) => <td className="nowrap muted">{timeAgo(f.meta?.lastUpdated)}</td> },
   ];
   return (
-    <div className="page forms-page">
-      <div className="page-head">
-        <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Forms</span></div>
-        <PageHeader title={<h1>Forms</h1>} space={space.key} fhir="Questionnaire?_sort=-_lastUpdated"
-          actions={<>
-            <div className="seg" role="group" aria-label="Show forms as">
-              <button className={view === "gallery" ? "on" : ""} aria-pressed={view === "gallery"} onClick={() => pick("gallery")}>Gallery</button>
-              <button className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => pick("list")}>List</button>
-            </div>
-            <button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>
-          </>} />
-        <p className="muted small">Questionnaires whose <code>useContext</code> is <code>Group/{space.id}</code>, latest version of each.</p>
-      </div>
+    <div className="page w-list forms-page">
+      <SpaceHead space={space} current="forms" fhir={`Questionnaire?context=Group/${space.id}&_sort=-_lastUpdated`}
+        actions={<button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>} />
       {error && <p className="ff-notice error" role="alert">Could not load forms: {error}</p>}
       {!forms ? <Spinner /> : !shown.length ? (
         <div className="empty-state small"><p className="muted">No forms in {space.name} yet.</p></div>
-      ) : view === "gallery" ? (
-        <div className="form-cards">
-          {shown.map((f) => (
-            <Link key={f.id} to={`/forms/${f.id}`} className="project-card form-card">
-              <div className="row gap-sm"><Icon name="form" /><span className="pc-name grow min0 ellipsis">{formTitle(f)}</span>{formLozenge(f.status)}</div>
-              {f.description && <p className="muted small form-card-desc">{firstPara(f.description)}</p>}
-              <div className="form-card-badges">
-                {isPublic(f) && <span className="chip">Public link</span>}
-                {readMapping(f) && <span className="chip">Creates issues{readMapping(f)!.space ? ` in ${readMapping(f)!.space}` : ""}</span>}
-                {Number(f.version) > 1 && <span className="chip">v{f.version}</span>}
-              </div>
-              <div className="pc-stats">
-                <span><b>{counts[f.url!] ?? "…"}</b> response{counts[f.url!] === 1 ? "" : "s"}</span>
-                <span className="grow" />
-                <span className="row gap-sm small muted"><Avatar id={ownerOf(f)} size={20} /> <UserName id={ownerOf(f)} /></span>
-              </div>
-            </Link>
-          ))}
-        </div>
       ) : (
         <ListView rows={shown} columns={columns} rowId={(f) => f.id!} rowLabel={formTitle} onOpen={(f) => navigate(`/forms/${f.id}`)} className="forms-list" />
       )}
       {nRetired > 0 && <label className="check-label forms-retired"><input type="checkbox" checked={retired} onChange={(e) => setRetired(e.target.checked)} /> Show {nRetired} retired form{nRetired === 1 ? "" : "s"}</label>}
-      <h2 className="section-h">Open form requests <span className="muted small">{requests.length}</span></h2>
-      {!data?.loaded ? <Spinner /> : !requests.length ? <p className="muted small">Nobody has been asked to fill in a form here. Open a form and use “Ask someone to fill this”.</p> : (
+      {requests.length > 0 && <>
+        <h2 className="section-h">Open form requests <span className="count">{requests.length}</span></h2>
         <div className="work-list">
           {requests.map((i) => {
             const f = formByUrl.get(requestedForm(i.raw)?.split("|")[0]);
@@ -154,14 +122,17 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
             );
           })}
         </div>
-      )}
+      </>}
       {creating && <NewFormDialog spaceId={space.id} onClose={() => setCreating(false)} />}
     </div>
   );
 }
 
-function NewFormDialog({ spaceId, onClose }: { spaceId: string; onClose: () => void }) {
+export function NewFormDialog({ spaceId: initialSpaceId, onClose }: { spaceId: string; onClose: () => void }) {
   const me = useStore((s) => s.me);
+  const spaces = useStore((s) => s.spaces);
+  const [spaceKey, setSpaceKey] = useState(() => spaces.find((x) => x.id === initialSpaceId)?.key ?? "");
+  const spaceId = spaces.find((x) => x.key === spaceKey)?.id ?? initialSpaceId;
   const myName = useStore((s) => s.users.get(s.me)?.name);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -180,6 +151,8 @@ function NewFormDialog({ spaceId, onClose }: { spaceId: string; onClose: () => v
         <div className="modal-head"><h2>New form</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="modal-body">
           <div className="form-grid">
+            <label htmlFor="nf-space">Space</label>
+            <SpaceSelect id="nf-space" value={spaceKey} onChange={setSpaceKey} />
             <label htmlFor="nf-title">Title <span className="req">*</span></label>
             <input id="nf-title" autoFocus className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Connectathon sign-up" />
             <label htmlFor="nf-desc">Description</label>
@@ -191,9 +164,8 @@ function NewFormDialog({ spaceId, onClose }: { spaceId: string; onClose: () => v
         </div>
         <div className="modal-foot">
           <div className="grow" />
-          <span className="muted small">PUT Questionnaire</span>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={!title.trim() || busy}>{busy ? "Creating…" : "Create"}</button>
+          <button className="btn btn-primary" disabled={!title.trim() || busy}>{busy ? "Creating…" : "Create form"}</button>
         </div>
       </form>
     </Modal>
@@ -239,7 +211,7 @@ export function FormPage({ id }: { id: string }) {
   const isOwner = Boolean(me && owner === me);
   const tabs: { id: Tab; name: string }[] = [
     ...(isOwner ? [{ id: "build" as Tab, name: "Build" }] : []),
-    { id: "fill", name: "Fill in" },
+    { id: "fill", name: "Fill out" },
     { id: "responses", name: `Responses${qrs ? ` (${qrs.filter(isDone).length})` : ""}` },
     { id: "page", name: "Response page" },
   ];
@@ -266,7 +238,7 @@ export function FormPage({ id }: { id: string }) {
   };
 
   const crumbs = <>
-    {space ? <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spaceFormsUrl(space.key)}>Forms</Link> / </> : <>Forms / </>}
+    {space ? <><SpacePath space={space} /><Link to={spaceFormsUrl(space.key)}>Forms</Link><span className="crumb-sep" aria-hidden>›</span></> : <>Forms<span className="crumb-sep" aria-hidden>›</span></>}
     <span>{formTitle(q)}</span>
   </>;
   const title = <div className="row wrap gap-sm form-title-row"><h1 className="issue-title form-title">{formTitle(q)}</h1>{formLozenge(q.status)}</div>;
@@ -288,16 +260,14 @@ export function FormPage({ id }: { id: string }) {
   </>;
   const side = <>
     <div className="row wrap gap-sm side-status">
-      {q.status === "active" && <Link to={fillUrl(q)} className="btn btn-primary"><Icon name="edit" size={14} /> Fill in</Link>}
       {q.status === "active" && <button className="btn" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>}
     </div>
     <div className="details">
       <div className="details-head">Details</div>
-      <Field label="Status"><span className="field-static">{formLozenge(q.status)} {q.status === "draft" && isOwner && <span className="muted small">Publish it in Build</span>}</span></Field>
+      {q.status === "draft" && isOwner && <Field label="Status"><span className="field-static">{formLozenge(q.status)} <span className="muted small">Publish it in Build</span></span></Field>}
       <Field label="Space">{space ? <Link to={spaceFormsUrl(space.key)} className="field-static"><span className="proj-avatar sm" style={{ background: space.color }}>{space.key.slice(0, 2)}</span> {space.name}</Link> : <span className="field-static muted">None</span>}</Field>
       <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} /></span></Field>
       <Field label="Version"><span className="field-static">v{q.version} <VersionLinks q={q} /></span></Field>
-      <Field label="Responses"><span className="field-static">{qrs ? <>{done.length} submitted{qrs.length > done.length ? `, ${qrs.length - done.length} draft${qrs.length - done.length === 1 ? "" : "s"}` : ""}</> : "…"}</span></Field>
       {mapping && <Field label="Creates issues"><span className="field-static">in {mapping.space ?? spaceKey ?? "this space"} · {becameIssues} so far</span></Field>}
       <Field label="Public link">
         <span className="field-static">{isPublic(q) ? <>
@@ -306,9 +276,9 @@ export function FormPage({ id }: { id: string }) {
       </Field>
       <Field label="Changed"><span className="field-static">{fmtDate(q.date ?? q.meta?.lastUpdated)}</span></Field>
     </div>
-    <div>
-      <h3 className="section-h">Requests <span className="muted small">{requests.length}</span></h3>
-      {!requests.length ? <p className="muted small">Nobody has been asked to fill this in.</p> : (
+    {requests.length > 0 && <div>
+      <h3 className="section-h">Requests <span className="count">{requests.length}</span></h3>
+      {(
         <div className="child-list">
           {requests.map((i) => (
             <div key={i.id} className="child-row" onClick={() => setQuery("selectedIssue", i.key, false)}>
@@ -318,7 +288,7 @@ export function FormPage({ id }: { id: string }) {
           ))}
         </div>
       )}
-    </div>
+    </div>}
   </>;
   return (
     <div className="page issue-page form-page">
@@ -499,8 +469,8 @@ export function ResponsePage({ id }: { id: string }) {
     }
   };
   const crumbs = <>
-    {space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spaceFormsUrl(space.key)}>Forms</Link> / </>}
-    {form && <><Link to={`/forms/${form.id}?tab=responses`}>{formTitle(form)}</Link> / </>}
+    {space && <><SpacePath space={space} /><Link to={spaceFormsUrl(space.key)}>Forms</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {form && <><Link to={`/forms/${form.id}?tab=responses`}>{formTitle(form)}</Link><span className="crumb-sep" aria-hidden>›</span></>}
     <span>Response</span>
   </>;
   const main = <>
@@ -516,8 +486,6 @@ export function ResponsePage({ id }: { id: string }) {
     <div className="details">
       <div className="details-head">Details</div>
       <Field label="Form">{form ? <Link to={`/forms/${form.id}`} className="field-static">{formTitle(form)} · v{form.version}</Link> : <span className="field-static mono small">{qr.questionnaire}</span>}</Field>
-      <Field label="Author"><span className="field-static"><Avatar id={author} size={24} /> {responseAuthorName(qr)}</span></Field>
-      <Field label="Submitted"><span className="field-static">{qr.authored ? new Date(qr.authored).toLocaleString() : "—"}</span></Field>
       {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge column={request.column} /></> : requestOf(qr)}</span></Field>}
       {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge column={issue.column} resolution={issue.resolution} /></> : issueOf(qr)}</span></Field>}
     </div>
@@ -578,7 +546,7 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
       <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="modal-head"><h2>Ask someone to fill this</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="modal-body">
-          <p className="muted small">Creates a form request (a <code>Task</code> with code <code>fill-form</code>) in the space. It shows on the board and in their Inbox, and moves to Done when they submit the form.</p>
+          <p className="muted small">They see it in their Inbox and on the board. It closes when they submit the form.</p>
           <div className="form-grid">
             <label>Person <span className="req">*</span></label>
             <Picker options={people} value={who} onPick={setWho} className="field-btn" width={300}>{who ? <><Avatar id={who} size={20} /> <UserName id={who} /></> : <span className="muted">Choose someone</span>}</Picker>
@@ -593,7 +561,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
         </div>
         <div className="modal-foot">
           <div className="grow" />
-          <span className="muted small">POST Task</span>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!who || busy}>{busy ? "Asking…" : "Ask"}</button>
         </div>
@@ -616,7 +583,7 @@ export function RequestPanel({ issue }: { issue: Issue }) {
         <div><b>Form request:</b> <UserName id={issue.assignee} /> is asked to fill in {form ? <Link to={`/forms/${form.id}`}>{formTitle(form)}</Link> : form === null ? <span className="mono small">{canonical ?? "no form"}</span> : "…"}{form ? ` (version ${form.version})` : ""}.</div>
         {answers.length > 0 && <div className="small">Answered: {answers.map((r, k) => <React.Fragment key={r}>{k ? ", " : ""}<Link to={`/responses/${r.split("/")[1]}`}>response {r.split("/")[1].slice(0, 8)}</Link></React.Fragment>)}</div>}
       </div>
-      {form && issue.column !== "done" && <Link to={fillUrl(form, { request: issue.id })} className={`btn btn-sm ${issue.assignee === me ? "btn-primary" : ""}`}>Fill in now</Link>}
+      {form && issue.column !== "done" && <Link to={fillUrl(form, { request: issue.id })} className={`btn btn-sm ${issue.assignee === me ? "btn-primary" : ""}`}>Fill out now</Link>}
     </div>
   );
 }
@@ -639,7 +606,7 @@ export function FormsToFill({ me }: { me: string }) {
     return () => { live = false; };
   }, [me]);
   if (!list) return <Spinner />;
-  if (!list.length) return <div className="empty-state small"><p className="muted">No forms to fill in. When someone asks you to fill one in, it shows up here.</p></div>;
+  if (!list.length) return <div className="empty-state small"><p className="muted">No forms to fill out. When someone asks you to fill one out, it shows up here.</p></div>;
   return (
     <div className="work-list">
       {list.map((i) => {
@@ -652,7 +619,7 @@ export function FormsToFill({ me }: { me: string }) {
               <div className="ellipsis">{f ? formTitle(f) : i.summary}</div>
               <div className="muted small ellipsis">{i.key} · {spaces.find((p) => p.key === i.space)?.name} · asked by <UserName id={i.reporter} />{i.due ? ` · due ${fmtDate(i.due)}` : ""}</div>
             </div>
-            <span className="btn btn-sm btn-primary nowrap" aria-hidden>Fill in</span>
+            <span className="btn btn-sm btn-primary nowrap" aria-hidden>Fill out</span>
             <span className="muted small nowrap">{timeAgo(i.created)}</span>
           </div>
         );

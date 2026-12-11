@@ -121,8 +121,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   };
 
   return (
-    <div className="page board-page">
-      <SpaceHeader space={space} view="board" title={active ? active.name : `${space.key} board`}
+    <div className="page w-list board-page">
+      <SpaceHeader space={space} view="board"
         actions={active && writable && <button className="btn" onClick={() => setCompleting(true)}>Complete sprint</button>}>
         {active && (
           <div className="sprint-meta">

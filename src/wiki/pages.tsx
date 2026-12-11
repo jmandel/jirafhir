@@ -1,6 +1,7 @@
 // Wiki screens: a space's pages (/s/<KEY>/pages and the sidebar tree), a page (/pages/<id>), the
 // editor (/pages/<id>/edit) and "New page". See src/wiki/model.ts for the model.
-import React, { useEffect, useMemo, useState } from "react";
+import { SpaceSelect } from "../views/CreateMenu";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Space } from "../model";
 import { Link, navigate, useLocation } from "../router";
 import { attempt, canWrite, requireAccount, toast, useStore } from "../store";
@@ -8,7 +9,7 @@ import { Icon, Markdown, Modal, Spinner, fmtDate, timeAgo } from "../ui";
 import { DetailLayout } from "../views/kit/Detail";
 import { Activity } from "../views/kit/Activity";
 import { LinkedItems } from "../views/kit/Links";
-import { spaceHome } from "../views/common";
+import { spaceHome, SpaceHead, SpacePath } from "../views/common";
 import { usePageSpace } from "../forms/pages";
 import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
@@ -52,23 +53,6 @@ function useNames() {
   };
 }
 
-// ---------- sidebar ----------
-/** The space's page tree for the sidebar (no templates; they are on the Pages list). */
-export function PagesNav({ space, path, item }: { space: Space; path: string; item: (to: string, icon: string, label: string) => React.ReactNode }) {
-  const pages = useSpacePages(space.id)?.filter((p) => p.type === "wiki-page" && !p.home);
-  const tree = pageTree(pages ?? []);
-  const rows: React.ReactNode[] = [];
-  const walk = (ps: Page[], depth: number) => {
-    for (const p of ps) {
-      const to = pageHref(p), on = path === to || path === `${to}/edit`;
-      rows.push(<Link key={p.id} to={to} className={`side-item side-page d${depth} ${on ? "active" : ""}`}>{p.title}</Link>);
-      if (depth < 4) walk(tree.children(p.id), depth + 1);
-    }
-  };
-  walk(tree.roots, 0);
-  return <>{item(spacePagesUrl(space.key), "list", "All pages")}{rows}</>;
-}
-
 // ---------- /s/<KEY>/pages ----------
 export function SpacePages({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey));
@@ -85,11 +69,9 @@ export function SpacePages({ spaceKey }: { spaceKey: string }) {
     </ul>
   );
   return (
-    <div className="page wiki-index">
-      <div className="page-head">
-        <div className="crumbs"><Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Pages</span></div>
-        <div className="row wrap"><h1>Pages</h1><div className="grow" /><button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button></div>
-      </div>
+    <div className="page w-list wiki-index">
+      <SpaceHead space={space} current="pages" fhir={`Composition?subject=Group/${space.id}`}
+        actions={<button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button>} />
       <div className="wiki-prose">
         {tree.roots.length ? list(tree.roots) : <p className="muted">No pages yet.</p>}
         <h2 className="cat-h2">Templates</h2>
@@ -112,8 +94,10 @@ function useTemplates(space: Space) {
   return [...(own ?? []), ...(ev ?? [])].filter((p) => p.type === "wiki-template");
 }
 
-export function NewPageDialog({ space, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
+export function NewPageDialog({ space: initialSpace, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
   const me = useStore((s) => s.me);
+  const [spaceKey, setSpaceKey] = useState(initialSpace.key);
+  const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey)) ?? initialSpace;
   const pages = (useSpacePages(space.id) ?? []).filter((p) => p.type === "wiki-page");
   const templates = useTemplates(space);
   const [title, setTitle] = useState("");
@@ -138,6 +122,10 @@ export function NewPageDialog({ space, type = "wiki-page", template: initial, pa
         <div className="modal-head"><h2>New {noun}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="modal-body">
           <div className="form-grid">
+            {!initialParent && !initial && <>
+              <label htmlFor="np-space">Space</label>
+              <SpaceSelect id="np-space" value={spaceKey} onChange={(k) => { setSpaceKey(k); setParent(""); setTpl(""); }} />
+            </>}
             <label htmlFor="np-title">Title <span className="req">*</span></label>
             <input id="np-title" autoFocus className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
             <label htmlFor="np-tpl">Start from</label>
@@ -200,8 +188,8 @@ export function PageView({ id }: { id: string }) {
     }
   };
   const crumbs = <>
-    {space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / <Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link> / </>}
-    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link> / </React.Fragment>)}
+    {space && <><SpacePath space={space} /><Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span>{page.title}</span>
   </>;
   const main = (
@@ -257,7 +245,12 @@ export function PageEditor({ id }: { id: string }) {
   const myName = useStore((s) => s.users.get(s.me)?.name ?? s.me);
   const spaces = useStore((s) => s.spaces);
   const [page, setPage] = useState<Page | null>();
-  const [tab, setTab] = useState<"write" | "preview">("write");
+  // Write and Preview side by side only when both panes get a comfortable width (the editor's own
+  // width, so zoom and the sidebar count); otherwise one pane at a time. Panes are hidden, never
+  // unmounted, so the cursor, scroll position and co-editing session stay put.
+  const [view, setView] = useState<"both" | "write" | "preview">("both");
+  const [wide, setWide] = useState(true);
+  const splitRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { getPage(id).then(setPage, () => setPage(null)); }, [id]);
   useEffect(() => { if (!me) requireAccount(); }, [me]);
@@ -268,6 +261,13 @@ export function PageEditor({ id }: { id: string }) {
   usePageSpace(space?.key);
   useHere(page ? `Composition/${id}` : undefined, space?.key);
   useEditing(page && me ? `Composition/${id}` : undefined, "page", true);
+  useEffect(() => {
+    const el = splitRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setWide(e.contentRect.width >= 2 * 560 + 20));
+    ro.observe(el.parentElement ?? el); // the page column: the split itself narrows to one pane
+    return () => ro.disconnect();
+  }, [Boolean(page && s && state?.ready)]);
   if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
   if (!me) return <div className="empty-state"><h2>Choose an account to edit</h2><p className="muted">Edits are saved as a shared draft with your name on it.</p><button className="btn btn-primary" onClick={() => requireAccount()}>Choose account</button></div>;
   if (!page || !s || !state?.ready) return <div className="center-fill"><Spinner /></div>;
@@ -286,17 +286,19 @@ export function PageEditor({ id }: { id: string }) {
   const editing = state.editors > 1 ? ` · ${state.editors} editing` : "";
   const status = !state.online ? "Offline — your changes are kept on this device"
     : state.error ? `Not saved: ${state.error}`
-    : state.saving || state.dirty ? `Saving…${editing}` : state.published ? `Published${editing}` : `Saved${editing}`;
+    : state.saving || state.dirty ? `Unpublished changes · saving…${editing}`
+    : state.changed ? `Unpublished changes · saved${editing}` : `No unpublished changes${editing}`;
+  const shown = !wide && view === "both" ? "write" : view;
   return (
     <div className="page wiki-edit">
-      <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}<Link to={pageHref(page)}>{page.title}</Link> / <span>Edit</span></div>
+      <div className="crumbs">{space && <SpacePath space={space} />}{!page.home && <><Link to={pageHref(page)}>{page.title}</Link><span className="crumb-sep" aria-hidden>›</span></>}<span>Edit page</span></div>
       <div className="wiki-edit-head">
         <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
         <div className="wiki-edit-actions">
           <PresenceAvatars subject={`Composition/${page.id}`} />
-          <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
+          <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" title="Readers see the published version until someone publishes" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
           <button className="btn" onClick={close}>Close</button>
-          <button className="btn btn-primary" onClick={publish} disabled={!state.changed || busy}>{busy ? "Publishing…" : "Publish"}</button>
+          <button className="btn btn-primary" onClick={publish} disabled={!state.changed || busy} title={state.changed ? "Make this draft the page readers see" : "Nothing to publish: the draft is the published page"}>{busy ? "Publishing…" : "Publish"}</button>
         </div>
       </div>
       {state.restore && (
@@ -304,16 +306,17 @@ export function PageEditor({ id }: { id: string }) {
           Unsaved text from this device ({timeAgo(new Date(state.restore.at).toISOString())}). <button className="link-btn" onClick={() => s.resolveCopy(true)}>Restore it</button> · <button className="link-btn" onClick={() => s.resolveCopy(false)}>Dismiss</button>
         </p>
       )}
-      <p className="muted small wiki-edit-note">
-        Readers see the published version until someone publishes.{" "}
+      <div className="wiki-view-row">
+        <div className="seg" role="tablist" aria-label="Editor view">
+          <button role="tab" aria-selected={shown === "write"} className={shown === "write" ? "on" : ""} onClick={() => setView("write")}>Write</button>
+          <button role="tab" aria-selected={shown === "preview"} className={shown === "preview" ? "on" : ""} onClick={() => setView("preview")}>Preview</button>
+          {wide && <button role="tab" aria-selected={shown === "both"} className={shown === "both" ? "on" : ""} onClick={() => setView("both")}>Side by side</button>}
+        </div>
+        <div className="grow" />
         {/* Kept in place (only invisible) when there is nothing to discard, so publishing moves nothing on screen. */}
-        <button className="link-btn" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
-      </p>
-      <div className="wiki-tabs" role="tablist" aria-label="Editor view">
-        <button role="tab" aria-selected={tab === "write"} className={`tab ${tab === "write" ? "on" : ""}`} onClick={() => setTab("write")}>Write</button>
-        <button role="tab" aria-selected={tab === "preview"} className={`tab ${tab === "preview" ? "on" : ""}`} onClick={() => setTab("preview")}>Preview</button>
+        <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
       </div>
-      <div className={`wiki-split show-${tab}`}>
+      <div ref={splitRef} className={`wiki-split show-${shown}`}>
         <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} /></div>
         <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(shared.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
       </div>

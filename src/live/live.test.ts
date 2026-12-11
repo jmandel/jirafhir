@@ -4,7 +4,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Bus, type ChangeEvent } from "./server/bus";
 import { subscriptions } from "./server/subscriptions";
-import { streams } from "./server/stream";
+import { MAX_QUEUED, streams } from "./server/stream";
 import { factsBuilder } from "./server/facts";
 import { BP, CS_CHANNEL_TYPE, filtersAccept, parseFilters, topicUrl, triggers, type Facts } from "./topics";
 import { readNotification } from "./notification";
@@ -55,6 +55,8 @@ describe("topics", () => {
     expect(parseFilters(["Task?space=SIA,PCT", "status=done"])).toEqual({ space: ["SIA", "PCT"], status: ["done"] });
     expect(parseFilters(["Task.space=SIA"])).toEqual({ space: ["SIA"] });
     expect(typeof parseFilters(["nonsense"])).toBe("string");
+    // A name that Object.prototype also has is just a name (not an inherited value).
+    expect(parseFilters(["constructor=x", "tostring=y"])).toEqual({ constructor: ["x"], tostring: ["y"] } as any);
   });
   test("triggers and filters", () => {
     const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIA" });
@@ -196,6 +198,24 @@ describe("SSE stream", () => {
     const p = fs.filter((x) => x.event === "presence");
     expect(p.length).toBe(1);
     expect(p[0].data.data).toEqual({ yes: 1 });
+  });
+
+  test("a client that never reads is dropped once MAX_QUEUED bytes wait for it, not buffered without end", async () => {
+    const { bus, subs, sse } = setup();
+    const w = await subs.write("POST", undefined, { ...sseSub("subject=Task/t1"), criteria: topicUrl("presence") }, you);
+    const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), you, refuse);
+    expect(res.status).toBe(200);
+    expect(sse.count()).toBe(1);
+    const big = "x".repeat(1_000_000);
+    for (let k = 0; k * 1_000_000 <= MAX_QUEUED + 2_000_000 && sse.count(); k++) {
+      bus.publish({ kind: "message", topic: "presence", event: "presence", attrs: { subject: "Task/t1" }, data: { big } });
+      await tick(0);
+    }
+    expect(sse.count()).toBe(0);
+    // What was queued before the drop is still readable, then the stream ends (the client reconnects).
+    const reader = res.body!.getReader();
+    let done = false;
+    while (!done) done = (await reader.read()).done;
   });
 });
 

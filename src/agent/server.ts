@@ -43,8 +43,8 @@ export function agentAuth(d: Deps) {
   const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
   const cache = new Map<string, { t: TokenRecord; at: number }>();
 
-  async function put(path: string, body: any) {
-    const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) });
+  async function put(path: string, body: any, ifMatch?: string) {
+    const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", ...(ifMatch ? { "if-match": `W/"${ifMatch}"` } : {}) }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
     return r.json();
   }
@@ -81,7 +81,8 @@ export function agentAuth(d: Deps) {
     // Last used, at most every few minutes (a write to the FHIR server per request would be wasteful).
     if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
       t.lastUsed = new Date().toISOString();
-      load(t.id, true).then((cur) => cur && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }))).catch(() => {});
+      // If-Match: a revocation saved in between must not be overwritten by this stale copy.
+      load(t.id, true).then((cur) => cur && !cur.revoked && cur.versionId && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }), cur.versionId)).catch(() => {});
     }
     return { token: t.id, device: t.device, label: t.label, owner: t.owner, scope };
   }
@@ -190,9 +191,23 @@ export function agentAuth(d: Deps) {
     const { secretHash: _h, ...rest } = t;
     return { ...rest, state: tokenState(t), ...(writes != null ? { writes } : {}) };
   };
+  /** Every token the account owns, across all pages (a partial list would make "Revoke all" miss some). */
   async function mine(owner: string): Promise<TokenRecord[]> {
-    const b = await d.read(`Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`);
-    return (b?.entry || []).map((e: any) => basicToToken(e.resource)).sort((x: TokenRecord, y: TokenRecord) => y.created.localeCompare(x.created));
+    const out: TokenRecord[] = [];
+    const base = new URL(d.upstream).pathname.replace(/\/$/, "");
+    let path: string | undefined = `Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`;
+    for (let n = 0; path; n++) {
+      if (n >= 1000) throw new Error("listing agent tokens: too many pages");
+      const b = await d.read(path);
+      if (!b) throw new Error("listing agent tokens: the FHIR server did not answer");
+      for (const e of b.entry || []) if (isTokenBasic(e.resource)) out.push(basicToToken(e.resource));
+      const next: string | undefined = b.link?.find((l: any) => l.relation === "next")?.url;
+      if (!next) break;
+      const u = new URL(next);
+      path = u.pathname.slice(base.length).replace(/^\//, "") + u.search;
+    }
+    const seen = new Set<string>();
+    return out.filter((t) => !seen.has(t.id) && seen.add(t.id)).sort((x, y) => y.created.localeCompare(x.created));
   }
   async function revoke(t: TokenRecord, owner: string) {
     const revoked = { ...t, revoked: new Date().toISOString() };
@@ -223,7 +238,11 @@ export function agentAuth(d: Deps) {
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {
       const ts = await mine(user);
-      const counts = await Promise.all(ts.map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0)));
+      // A few counts at a time: an account can hold thousands of tokens.
+      const counts: number[] = [];
+      for (let i = 0; i < ts.length; i += 8) {
+        counts.push(...await Promise.all(ts.slice(i, i + 8).map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0))));
+      }
       return json({ tokens: ts.map((t, k) => publicView(t, counts[k])) });
     }
     if (req.method !== "POST") return err(405, `${req.method} is not supported here`);
