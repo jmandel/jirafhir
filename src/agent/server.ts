@@ -191,9 +191,23 @@ export function agentAuth(d: Deps) {
     const { secretHash: _h, ...rest } = t;
     return { ...rest, state: tokenState(t), ...(writes != null ? { writes } : {}) };
   };
+  /** Every token the account owns, across all pages (a partial list would make "Revoke all" miss some). */
   async function mine(owner: string): Promise<TokenRecord[]> {
-    const b = await d.read(`Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`);
-    return (b?.entry || []).map((e: any) => basicToToken(e.resource)).sort((x: TokenRecord, y: TokenRecord) => y.created.localeCompare(x.created));
+    const out: TokenRecord[] = [];
+    const base = new URL(d.upstream).pathname.replace(/\/$/, "");
+    let path: string | undefined = `Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`;
+    for (let n = 0; path; n++) {
+      if (n >= 1000) throw new Error("listing agent tokens: too many pages");
+      const b = await d.read(path);
+      if (!b) throw new Error("listing agent tokens: the FHIR server did not answer");
+      for (const e of b.entry || []) if (isTokenBasic(e.resource)) out.push(basicToToken(e.resource));
+      const next: string | undefined = b.link?.find((l: any) => l.relation === "next")?.url;
+      if (!next) break;
+      const u = new URL(next);
+      path = u.pathname.slice(base.length).replace(/^\//, "") + u.search;
+    }
+    const seen = new Set<string>();
+    return out.filter((t) => !seen.has(t.id) && seen.add(t.id)).sort((x, y) => y.created.localeCompare(x.created));
   }
   async function revoke(t: TokenRecord, owner: string) {
     const revoked = { ...t, revoked: new Date().toISOString() };
@@ -224,7 +238,11 @@ export function agentAuth(d: Deps) {
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {
       const ts = await mine(user);
-      const counts = await Promise.all(ts.map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0)));
+      // A few counts at a time: an account can hold thousands of tokens.
+      const counts: number[] = [];
+      for (let i = 0; i < ts.length; i += 8) {
+        counts.push(...await Promise.all(ts.slice(i, i + 8).map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0))));
+      }
       return json({ tokens: ts.map((t, k) => publicView(t, counts[k])) });
     }
     if (req.method !== "POST") return err(405, `${req.method} is not supported here`);
