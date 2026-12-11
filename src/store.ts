@@ -263,6 +263,52 @@ export async function moveIssue(i: Issue, column: ColumnId, before?: Issue, afte
   return saveIssue(i, { column, rank });
 }
 
+/**
+ * Apply `change` to many issues and save them as ONE FHIR transaction Bundle, each PUT guarded
+ * with If-Match. A transaction is all-or-nothing: if any entry is stale (HAPI answers 409/412),
+ * nothing is written; we then re-read those Tasks, re-apply the change once, and try again.
+ * Resolves to the saved issues, or undefined if nothing was saved (the error is toasted).
+ */
+export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<Issue>): Promise<Issue[] | undefined> {
+  const now = new Date().toISOString();
+  const apply = (i: Issue) => {
+    const patch = change(i);
+    const next: Issue = { ...i, ...patch, updated: now, modifiedBy: state.me };
+    if (patch.column === "done" && i.column !== "done") next.resolved = now;
+    if (patch.column && patch.column !== "done") next.resolved = undefined;
+    return next;
+  };
+  const send = (list: Issue[]) => fhir("POST", "", {
+    resourceType: "Bundle", type: "transaction",
+    entry: list.map((i) => ({ resource: issueToTask(i), request: { method: "PUT", url: `Task/${i.id}`, ...(i.versionId ? { ifMatch: `W/"${i.versionId}"` } : {}) } })),
+  }, { prefer: "return=representation" });
+  let next = issues.map(apply);
+  next.forEach(putLocal); // optimistic
+  try {
+    let res: any;
+    try {
+      res = await send(next);
+    } catch (e) {
+      if (!(e instanceof FhirError) || (e.status !== 409 && e.status !== 412)) throw e;
+      // Someone saved one of these first, so nothing was written. Re-read all of them and retry once.
+      const fresh = await searchAll(`Task?_id=${issues.map((i) => i.id).join(",")}&_count=${issues.length}`);
+      const byId = new Map(fresh.map((t) => [t.id, taskToIssue(t)]));
+      const gone = issues.filter((i) => !byId.has(i.id));
+      if (gone.length) throw new Error(`${gone.map((i) => i.key).join(", ")} no longer exist${gone.length === 1 ? "s" : ""}`);
+      next = issues.map((i) => apply(byId.get(i.id)!));
+      res = await send(next);
+      toast("Some of these issues changed elsewhere; your edit was applied on top of the latest versions", "info");
+    }
+    const out = (res.entry || []).map((e: any, ix: number) =>
+      e.resource?.resourceType === "Task" ? taskToIssue(e.resource) : { ...next[ix], versionId: e.response?.location?.split("/_history/")[1] ?? next[ix].versionId });
+    out.forEach(putLocal);
+    return out;
+  } catch (e: any) {
+    issues.forEach(putLocal);
+    toast(`Nothing was saved (the transaction is all-or-nothing): ${e.message}`, "error");
+  }
+}
+
 // ---------- sprints ----------
 export async function saveSprint(s: Sprint) {
   const res = s.id ? await update({ ...sprintToBasic(s), meta: { versionId: s.versionId } }) : await fhir("POST", "Basic", sprintToBasic(s));
