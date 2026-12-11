@@ -483,7 +483,8 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
       { url: "format", valueCode: w.patch.format },
       { url: "document", valueString: JSON.stringify(w.patch.format === "json-patch" ? w.patch.ops : w.patch.parameters).slice(0, 100_000) },
     ] }] : []),
-    ...(w?.restoreFrom ? [{ url: EXT.restoredFrom, valueReference: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}` } }] : []),
+    // A uri, not a Reference: HAPI strips the version from stored references.
+    ...(w?.restoreFrom ? [{ url: EXT.restoredFrom, valueUri: `${w.type}/${w.id}/_history/${w.restoreFrom}` }] : []),
   ];
   return {
     resourceType: "Provenance",
@@ -497,7 +498,7 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
     // token write adds the token's Device as performer, on the user's behalf.
     agent: agents.provenanceAgents(p.practitioner, p.method, p.agent),
     // A restore names the version it brings back.
-    ...(w?.restoreFrom ? { entity: [{ role: "source", what: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}` } }] } : {}),
+    ...(w?.restoreFrom ? { entity: [{ role: "source", what: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}`, display: `version ${w.restoreFrom}` } }] } : {}),
   };
 }
 
@@ -604,7 +605,10 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
     });
     res = await r.json();
     // A patch or restore was computed from a version someone has since replaced: re-read and re-apply.
-    if (r.status === 409 && (bumpsCounter || writes.some((w) => w.patch || w.restoreFrom)) && tries < 4) continue;
+    if (r.status === 409 && (bumpsCounter || writes.some((w) => w.patch || w.restoreFrom)) && tries < 6) {
+      await Bun.sleep(Math.random() * 40 * (tries + 1)); // spread out writers racing for the same resource
+      continue;
+    }
     break;
   }
   const headers = new Headers({ "content-type": "application/fhir+json" });

@@ -42,7 +42,7 @@ export const EXT = {
   modifiedBy: `${NS}/StructureDefinition/modified-by`,
   /** On Provenance: the patch (JSON Patch or FHIRPath Patch) a PATCH request sent; parts format (code) and document (string). */
   patch: `${NS}/StructureDefinition/provenance-patch`,
-  /** On Provenance: this version restores an earlier one (Reference to Type/id/_history/n). */
+  /** On Provenance: this version restores an earlier one (valueUri Type/id/_history/n; a uri because HAPI strips versions from references). */
   restoredFrom: `${NS}/StructureDefinition/restored-from`,
 };
 
