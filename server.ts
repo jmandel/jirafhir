@@ -151,8 +151,9 @@ async function upstream(method: string, path: string, body?: any) {
 //    template in a space (subject = an existing space Group, status final) and write a page's
 //    shared draft (Composition/<page id>-draft: status preliminary, draft-of -> the page, same
 //    space and type). A published page changes only through POST Composition/<id>/$publish, which
-//    copies the draft into the page as a new version and deletes the draft in one transaction,
-//    with a Provenance naming the publisher and every contributor; a direct PUT or PATCH of a
+//    copies the draft into the page as a new version (the draft stays: it is the shared working
+//    copy), with a Provenance naming the publisher and everyone who wrote the draft since the
+//    last publish; a direct PUT or PATCH of a
 //    published page is refused. A page's space (subject), type, category and draft-of never change;
 //    the home-page category is the import's to set. author[] is stamped (a page: its creator, then
 //    whoever publishes or contributed; a draft: its contributors), attester = the publisher, date =
@@ -619,7 +620,7 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
         type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: `Practitioner/${c}` },
       })),
     ],
-    // A publish names the draft it came from (a display: the draft is deleted in the same transaction).
+    // A publish names the draft version it came from (a display: HAPI drops versions from references).
     ...(w?.publishing ? { entity: [{ role: "source", what: { display: `draft ${w.publishing.draft}` } }] } : {}),
     // A restore names the version it brings back.
     ...(w?.restoreFrom ? { entity: [{ role: "source", what: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}`, display: `version ${w.restoreFrom}` } }] } : {}),
@@ -763,9 +764,11 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
 }
 
 /**
- * POST Composition/<id>/$publish [If-Match: the draft's version]: the page's next version is its
- * draft (title, sections, place in the tree), and the draft is deleted, in one transaction whose
- * Provenance names the publisher and every contributor to the draft. Answers with the page.
+ * POST Composition/<id>/$publish [If-Match: the draft's version]: the page's next version is a
+ * copy of its draft (title, sections, place in the tree). The draft is not touched: it stays the
+ * shared working copy, so people editing it carry on undisturbed. The Provenance names the
+ * publisher and everyone who wrote the draft since the page's last version (from the draft's
+ * Provenance). Answers with the page.
  */
 async function publish(pageId: string, ifMatch: string | undefined, p: Principal): Promise<Response> {
   if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before publishing", "login");
@@ -775,11 +778,15 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   if (!draft) throw new Denied(409, `Composition/${pageId} has no draft to publish (write Composition/${draftIdOf(pageId)} first)`, "conflict");
   const v = ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? ifMatch;
   if (v && v !== draft.meta?.versionId) throw new Denied(409, `The draft has changed: version ${draft.meta?.versionId} is current, not ${v}`, "conflict");
-  const contributors = (draft.author || []).map((a: any) => refId(a.reference, "Practitioner")).filter(Boolean) as string[];
-  return send([
+  // Who wrote the draft since the page's last version: the agents of the draft's Provenance since then.
+  const since = new Date(page.meta?.lastUpdated ?? 0).toISOString();
+  const provs = await read(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_count=1000`);
+  const contributors = [...new Set((provs?.entry || []).flatMap((e: any) => (e.resource?.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
+  const res = await send([
     { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
-    { method: "DELETE", type: "Composition", id: draft.id, ifMatch: `W/"${draft.meta.versionId}"` },
   ], p, true);
+  if (res.ok) live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
+  return res;
 }
 
 /** Send a FHIR response to the browser, with server URLs rewritten to point back through this proxy. */

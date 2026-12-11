@@ -10,9 +10,10 @@
 //                                     and the session's co-editors to the draft's author[].
 //   publishDraft(page, draft)         POST Composition/<page id>/$publish (If-Match: the draft's
 //                                     version): the proxy copies the draft into the page as a new
-//                                     version, deletes the draft, and records a Provenance naming
-//                                     the publisher and every contributor, in one transaction
-//   discardDraft(draft)               DELETE the draft
+//                                     version (the draft stays: a snapshot), with a Provenance naming
+//                                     the publisher and everyone who wrote the draft since the last
+//                                     publish
+//   discardDraft(draft)               DELETE the draft (back to the published page)
 import { fhir, searchAll } from "../fhir";
 import { compositionToPage, contentOf, draftComposition, draftIdOf, markdownToSections, sectionsToMarkdown, type Page, type PageContent } from "./model";
 
