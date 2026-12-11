@@ -185,17 +185,22 @@ function OpenResponse({ qr, form, name, onClose }: { qr: QuestionnaireResponse; 
   const ref = useRef<HTMLElement>(null);
   const [check, setCheck] = useState<{ busy: boolean; issues?: ValidationIssue[]; error?: string }>({ busy: false });
   useEffect(() => { setCheck({ busy: false }); ref.current?.focus(); ref.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [qr.id]);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { const a = document.activeElement; if (e.key === "Escape" && (a === document.body || ref.current?.contains(a))) onClose(); };
+    document.addEventListener("keydown", h);
+    return () => document.removeEventListener("keydown", h);
+  }, [onClose]);
   const validate = async () => {
     setCheck({ busy: true });
     try { setCheck({ busy: false, issues: await validateResponse(qr) }); } catch (e: any) { setCheck({ busy: false, error: String(e?.message ?? e) }); }
   };
   const bad = check.issues?.filter((i) => i.severity === "error" || i.severity === "fatal") ?? [];
   return (
-    <section className="fr-open-panel" ref={ref} tabIndex={-1} aria-label={`Response by ${name}`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <section className="fr-open-panel" ref={ref} tabIndex={-1} aria-label={`Response by ${name}`}>
       <div className="fr-open-bar">
         <span className="muted small mono">QuestionnaireResponse/{qr.id}</span>
         <div className="row gap-sm">
-          <button type="button" className="btn btn-sm" onClick={validate} disabled={check.busy}>{check.busy ? "Checking…" : "Check against form ($validate)"}</button>
+          <button type="button" className="btn btn-sm" onClick={() => !check.busy && validate()} aria-busy={check.busy || undefined}>{check.busy ? "Checking…" : "Check against form ($validate)"}</button>
           <button type="button" className="btn btn-sm" onClick={onClose}>Close</button>
         </div>
       </div>
