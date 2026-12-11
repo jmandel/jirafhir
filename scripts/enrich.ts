@@ -5,17 +5,17 @@
 //  - IGP / SUSHI: triage by Demo User (estimates, due dates) and Import Bot
 //    (closed sprint filled from the issues' real close dates)
 //  - Saved filters (Basic, code = filter)
-// usage: bun scripts/enrich.ts https://jirafhir.exe.xyz/fhir
+// usage: bun scripts/enrich.ts https://stoke.exe.xyz/fhir
 import { readFileSync } from "fs";
 import { CS_KIND, EXT, SYS_ISSUE_KEY, basicToSprint, issueToTask, taskToIssue, type ColumnId, type Issue } from "../src/model";
 
-const FHIR = process.argv[2] ?? "https://jirafhir.exe.xyz/fhir";
+const FHIR = process.argv[2] ?? "https://stoke.exe.xyz/fhir";
 const DATA = new URL("../data/", import.meta.url).pathname;
 
 async function fhir(method: string, path: string, as: string, body?: any, extra: Record<string, string> = {}) {
   const r = await fetch(`${FHIR}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "cache-control": "no-cache", "x-jirafhir-acting-as": as, ...(body ? { "content-type": "application/fhir+json" } : {}), ...extra },
+    headers: { accept: "application/fhir+json", "cache-control": "no-cache", "x-stoke-acting-as": as, ...(body ? { "content-type": "application/fhir+json" } : {}), ...extra },
     body: body ? JSON.stringify(body) : undefined,
   });
   const t = await r.text();
@@ -159,10 +159,10 @@ const FILTERS: [string, string, string][] = [
   ["u-you", "Due this sprint", "sprint in openSprints() AND status != Done AND priority in (Highest, High) ORDER BY priority"],
   ["u-you", "Touched in the last 7 days", "updated >= -7d ORDER BY updated DESC"],
 ];
-for (const [owner, name, jql] of FILTERS) {
+for (const [owner, name, query] of FILTERS) {
   await fhir("POST", "Basic", owner, {
     resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: name },
-    author: { reference: `Practitioner/${owner}` }, extension: [{ url: EXT.jql, valueString: jql }],
+    author: { reference: `Practitioner/${owner}` }, extension: [{ url: EXT.query, valueString: query }],
   });
 }
 console.log("saved filters", FILTERS.length);

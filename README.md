@@ -1,8 +1,8 @@
-# JiraFHIR
+# <img src="src/logo.svg" width="32" height="32" alt=""> Stoke
 
-A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA). Issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces (Jira's projects) are `Group`s, and sprints and saved filters are `Basic` resources. It is becoming a workspace with more kinds of object than issues: forms are `Questionnaire`s and their answers `QuestionnaireResponse`s (see [docs/workspace-design.md](docs/workspace-design.md)).
+A workspace that lives in FHIR. Spaces hold issues (on boards and backlogs, with sprints), forms, wiki pages and Connectathon events and tracks, with live presence and scoped tokens for agents. The only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA): issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces are `Group`s, forms are `Questionnaire`s with `QuestionnaireResponse`s, wiki pages are `Composition`s, and sprints and saved filters are `Basic` resources (see [docs/workspace-design.md](docs/workspace-design.md)).
 
-**Live:** https://jirafhir.exe.xyz · **FHIR API:** https://jirafhir.exe.xyz/fhir · **How it works:** [docs/fhir-design.md](docs/fhir-design.md) (also at [/about](https://jirafhir.exe.xyz/about))
+**Live:** https://stoke.exe.xyz · **FHIR API:** https://stoke.exe.xyz/fhir · **How it works:** [docs/fhir-design.md](docs/fhir-design.md) (also at [/about](https://stoke.exe.xyz/about))
 
 ![Board](docs/screenshot-board.png)
 
@@ -13,7 +13,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
 - Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history. **View as FHIR** (in every page's ⋯ menu) opens the resource on the FHIR page with where every field lives and Validate
 - Every object page has one header row: who else is here, Edit (where editing is a separate page), **Agent ▾** (one click copies an onboarding prompt with a scoped token) and ⋯ (View as FHIR, Copy link, History, Delete)
-- **JQL**, with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
+- **Query language** (`project = SIG AND type = Bug ORDER BY priority`), with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
 - Issue navigator with sortable columns (`_sort`), a column chooser, and CSV or FHIR Bundle export
 - Live updates (polling `Task/_history?_since`, which also catches deletes), optimistic concurrency (`If-Match`), and transactions for bulk moves
 - Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
@@ -23,7 +23,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 ## Layout
 
 - `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI (a browser opening `/fhir` itself as a page gets the app's FHIR page). Writes are limited to Task, Communication, Basic, Group, Questionnaire and QuestionnaireResponse (plus creating a Practitioner), follow per-type ownership rules, are stamped with the acting user, and are recorded as `Provenance`. Submitting a response also closes the form request it answers and, for a bug-report form, creates the issue, in the same transaction.
-- `src/model.ts`: the Jira ↔ FHIR mapping.
+- `src/model.ts`: the issue ↔ FHIR mapping.
 - `src/kinds.tsx`: the kind registry (issues and spaces; forms and responses register in `src/forms/kinds.tsx`). `src/views/kit/` holds the building blocks it drives: the shared header row (`PageHeader.tsx`), the detail layout, comments and history on any resource, links to any resource, and a list view.
 - `src/app.tsx`: the shell. Top bar: logo, Inbox, Search, Create and the account menu (FHIR, How it works, Agent tokens, Keyboard shortcuts, Live updates); a "Reconnecting…" / "Offline" notice appears only while the live stream is down.
 - `src/views/FhirPage.tsx`: `/fhir` (old `/fhir-console` redirects). Query: any read, with a JSON explorer, paging, headers and curl, plus Validate and the field table for a resource of a known kind. Traffic: every FHIR request the tab has made.
@@ -31,7 +31,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
 - `src/forms/`: the forms engine (`model.ts`, `api.ts`, `Builder.tsx`, `Fill.tsx`, `Responses.tsx`, `ResponseView.tsx`, `summary.ts`, `extract.ts`), form requests (`requests.ts`) and the Forms pages (`pages.tsx`: `/s/<KEY>/forms`, `/forms/<id>`, `/forms/<id>/fill`, `/responses/<id>`).
 - `src/connectathon/`: Connectathon event and track spaces (event and track pages as wiki pages, sign-ups; docs/connectathon-design.md).
 - `src/wiki/`: wiki pages (Composition): model and Markdown ↔ sections, drafts and publishing, the CodeMirror editor, the page screens.
-- `src/jql.ts`, `src/jqlSuggest.ts`: the JQL compiler and typeahead.
+- `src/query.ts`, `src/querySuggest.ts`: the query compiler and typeahead.
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
   - `fetch-sources.sh`: re-fetches the raw inputs into `data/raw`.
@@ -45,6 +45,7 @@ A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server 
   - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
   - `import-connectathon.ts`: imports Connectathon 44 and the SMART Imaging Access event from `data/connectathon/` (gitignored) straight to HAPI; re-running changes nothing.
   - `migrate-pages.ts`: one-off for an existing server: turns the Connectathon track and event page responses (with any edits made in the app) into wiki pages, then deletes the responses, the Event page and Track page forms and their Provenance (`--dry-run` first). Re-running changes nothing.
+  - `rename-namespace.ts`: one-off for an existing server: moves every resource from one canonical base to another (`--from https://jirafhir.exe.xyz/fhir --to https://stoke.exe.xyz/fhir`), SearchParameters first, then `$reindex` (`--dry-run` first).
   - `seed-forms.ts`: three example forms (one in two versions) and ten responses from the demo accounts. It writes straight to HAPI with fixed ids (the proxy would stamp the caller as author), so run it against the FHIR server itself; re-running changes nothing.
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
 
@@ -66,7 +67,7 @@ Environment: `FHIR_UPSTREAM` (default `http://localhost:8080/fhir`), `PUBLIC_URL
 ## Data
 
 - **SIG:** a review of the FHIR R6 [Digital Signatures](https://build.fhir.org/signatures.html) page.
-  - Agents wrote the findings from the spec text, not from Jira: joshbot files them (`data/sig-findings.json`), lloydbot nitpicks (`data/sig-lloydbot.json`), and joshbot follows up (`data/sig-followups.json`).
+  - Agents wrote the findings from the spec text, not from HL7's tracker: joshbot files them (`data/sig-findings.json`), lloydbot nitpicks (`data/sig-lloydbot.json`), and joshbot follows up (`data/sig-followups.json`).
   - These are demo content, not HL7 ballot comments.
 - **IGP / SUSHI:** recent issues and comments from the [HL7/fhir-ig-publisher](https://github.com/HL7/fhir-ig-publisher) and [FHIR/sushi](https://github.com/FHIR/sushi) GitHub trackers. Issue numbers match GitHub.
 

@@ -1,4 +1,4 @@
-// FHIR calls for forms. They go through the app's client (/fhir on the JiraFHIR proxy, logged in
+// FHIR calls for forms. They go through the app's client (/fhir on the Stoke proxy, logged in
 // the inspector, with the acting user).
 //
 // HAPI behaviour these calls rely on (HAPI FHIR 8.10, R4):

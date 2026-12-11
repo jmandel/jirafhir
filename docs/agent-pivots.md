@@ -23,7 +23,7 @@ From any object on the site, one control hands it to an agent: the agent gets a 
 
 ## Prompt structure (the onboarding prompt; same skeleton everywhere)
 
-1. **About JiraFHIR:** one paragraph on what it is, then `/llms.txt` and the `/llms-full.txt` section for the object.
+1. **About Stoke:** one paragraph on what it is, then `/llms.txt` and the `/llms-full.txt` section for the object.
 2. **This page:** what it is, its FHIR URL(s), related resources (e.g. a track's page Composition), and **Current state** (status, version, sign-ups, leads, open issue count…).
 3. **Goal**, phrased for the object, e.g. "Fill in the form '…' using the context I give you".
 4. **Access:** the token itself, `Authorization: Bearer <token>`, its scope and what that allows, that anything else is refused (403), attribution and expiry. Without a token: read-only, ask for one before writing.
@@ -39,7 +39,7 @@ Per object:
   - It gets the submission URL, and the response is linked to a form request when there is one.
 - **Issue:** read the Task, its comments and links. Post progress as a Communication, update status with If-Match, and add links.
 - **Space / track:** summarize or triage, using FHIR searches for its issues, forms, decisions and readiness.
-- **Search result:** "here is this query as FHIR; for each result do …", with the JQL and the compiled FHIR URL.
+- **Search result:** "here is this query as FHIR; for each result do …", with the query and the compiled FHIR URL.
 - **Connectathon track:** sign up, record results, draft the report-out (FMM 2 fields), using the track's forms.
 
 ## Tokens
@@ -71,7 +71,7 @@ Per object:
 ## /llms.txt
 
 - **`/llms.txt` (short):**
-  - what JiraFHIR is
+  - what Stoke is
   - the FHIR endpoint, and what can be read and written
   - auth (acting-as header; tokens)
   - links to the full guide and the How it works page
@@ -81,7 +81,7 @@ Per object:
   - write rules (from the proxy RULES table)
   - the custom SearchParameters
   - conformance resources and the profile
-  - JQL → FHIR
+  - query language → FHIR
   - forms: filling, validation, requests, form → issue
   - Connectathon model and workflows
   - curl recipes

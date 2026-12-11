@@ -28,6 +28,7 @@ import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
 import { PageEditor, PageView, PagesNav, SpacePages, spacePagesUrl } from "./wiki/pages";
+import logo from "./logo.svg";
 
 // ---------- shell ----------
 function App() {
@@ -145,12 +146,8 @@ function TopBar({ onCreate, onSearch, onHelp, onMenu }: { onCreate: () => void; 
     <header className="topbar">
       <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Open navigation" aria-haspopup="dialog"><Icon name="menu" size={20} /></button>
       <Link to="/" className="brand" title="Home">
-        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
-          <defs><linearGradient id="lg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stopColor="#2684FF" /><stop offset="1" stopColor="#0052CC" /></linearGradient></defs>
-          <path d="M16 2 4 8.5v15L16 30l12-6.5v-15z" fill="url(#lg)" />
-          <path d="M16 9.5v13M10 13l6 3.5 6-3.5" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span>Jira<b>FHIR</b></span>
+        <img src={logo} width={28} height={28} alt="" />
+        <span>Stoke</span>
       </Link>
       <nav className="topnav"><Link to="/inbox">Inbox</Link></nav>
       <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search</span><kbd>⌘K</kbd></button>
@@ -300,7 +297,7 @@ function NavDrawer({ spaceKey, path, onClose }: { spaceKey?: string; path: strin
   return (
     <Modal onClose={onClose} label="Navigation" drawer>
       <div className="drawer-head">
-        <span className="brand-text">Jira<b>FHIR</b></span>
+        <span className="brand-text"><img src={logo} width={24} height={24} alt="" /> Stoke</span>
         <div className="grow" />
         <button className="icon-btn" onClick={onClose} aria-label="Close navigation"><Icon name="close" /></button>
       </div>
@@ -335,7 +332,7 @@ function AccountMenu(_: { onHelp: () => void }) {
   const name = user?.name ?? me;
   if (!me) return <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>;
   const items: MenuItem[] = [
-    { label: "My open issues", run: () => navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
+    { label: "My open issues", run: () => navigate(`/issues?q=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
     { label: "My agent tokens", run: () => navigate("/settings/agent-tokens") },
     { label: `Live updates: ${live ? "on" : "off"}`, run: () => setLive(!live) },
     ...(auth.user ? [{ label: "Sign out", run: () => { location.href = "/auth/logout"; } }]
@@ -557,7 +554,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
     out.unshift(...cat.filter((x) => !ql || x.id.toLowerCase().includes(ql)).slice(0, 8));
     const nav: Item[] = [
       { id: "create", group: "Actions", label: <><Icon name="plus" /> Create issue</>, hint: "c", run: onCreate },
-      { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?jql=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
+      { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?q=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
       { id: "fhir", group: "Actions", label: <><Icon name="fhir" /> FHIR</>, run: () => navigate("/fhir") },
       ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },

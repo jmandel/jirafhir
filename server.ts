@@ -1,4 +1,4 @@
-// JiraFHIR server: serves the SPA, proxies /fhir to the FHIR server, and signs
+// Stoke server: serves the SPA, proxies /fhir to the FHIR server, and signs
 // users in with GitHub. All application data lives in the FHIR server.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
@@ -18,7 +18,7 @@ import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } fr
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
-const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://jirafhir.exe.xyz";
+const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
 const GH_ID = process.env.GITHUB_CLIENT_ID;
 const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
@@ -30,13 +30,13 @@ interface Session { login: string; practitioner: string; name: string; avatar?: 
 const sign = (v: string) => createHmac("sha256", SECRET).update(v).digest("base64url");
 function makeCookie(s: Session) {
   const v = Buffer.from(JSON.stringify({ ...s, exp: Date.now() + 30 * 864e5 })).toString("base64url");
-  return `jf_session=${v}.${sign(v)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 86400}`;
+  return `stoke_session=${v}.${sign(v)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 86400}`;
 }
 function readCookie(req: Request, name: string) {
   return req.headers.get("cookie")?.split(/;\s*/).find((c) => c.startsWith(name + "="))?.slice(name.length + 1);
 }
 function session(req: Request): Session | undefined {
-  const raw = readCookie(req, "jf_session");
+  const raw = readCookie(req, "stoke_session");
   if (!raw) return;
   const [v, mac] = raw.split(".");
   const want = sign(v);
@@ -51,7 +51,7 @@ function session(req: Request): Session | undefined {
  * Everything below it (write rules, token scope, stamping, Provenance) uses only the Principal.
  *  - token:  Authorization: Bearer jft_… (an agent token); acts as its owner, within its scope.
  *  - github: a GitHub sign-in session, when GitHub sign-in is configured.
- *  - picked: X-JiraFHIR-Acting-As: <Practitioner id>, an unverified claim (anyone may act as
+ *  - picked: X-Stoke-Acting-As: <Practitioner id>, an unverified claim (anyone may act as
  *            any existing account; no passwords). Provenance records it as such.
  * No identity at all is `{}` (anonymous). A bad token, or an acting-as header naming no
  * account, is refused (401) rather than treated as anonymous; any other failure refuses too.
@@ -64,12 +64,12 @@ async function principal(req: Request): Promise<Principal> {
   if (agent) return { practitioner: agent.owner, method: "token", tokenId: agent.token, scope: formatScope(agent.scope), agent };
   const gh = githubEnabled ? session(req)?.practitioner : undefined;
   if (gh) return { practitioner: gh, method: "github" };
-  const id = req.headers.get("x-jirafhir-acting-as");
+  const id = req.headers.get("x-stoke-acting-as");
   if (!id) return {};
-  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-JiraFHIR-Acting-As must be a Practitioner id", "login");
+  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-Stoke-Acting-As must be a Practitioner id", "login");
   if (!knownPractitioners.has(id)) {
     const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
-    if (r.status === 404 || r.status === 410) throw new Denied(401, `X-JiraFHIR-Acting-As: no account Practitioner/${id}`, "login");
+    if (r.status === 404 || r.status === 410) throw new Denied(401, `X-Stoke-Acting-As: no account Practitioner/${id}`, "login");
     if (!r.ok) throw new Error(`could not look up Practitioner/${id}: ${r.status}`);
     knownPractitioners.add(id);
   }
@@ -166,7 +166,7 @@ async function upstream(method: string, path: string, body?: any) {
 //    computed result, it is written with If-Match on the version read, and its Provenance records
 //    the patch. A race (someone saved in between) re-reads and re-applies, up to 4 times. A failed
 //    `test` is 409 naming the path. Conditional or bulk PATCH (a query URL) is refused.
-//  - PUT Type/id with X-JiraFHIR-Restore-From: <versionId> writes that earlier version again as a
+//  - PUT Type/id with X-Stoke-Restore-From: <versionId> writes that earlier version again as a
 //    new version (the body is ignored), under the same rules; its Provenance says what it restores.
 //  - Subscription: one at a time (POST Subscription, PUT or DELETE Subscription/<id>), never in a
 //    transaction; the owner is stamped (a forged owner is refused) and only the owner may change,
@@ -195,7 +195,7 @@ const refId = (ref: string | undefined, type: string) => (ref?.startsWith(`${typ
 /** "Task" or "Task/abc"; anything else (queries, operations, _history, absolute URLs) is refused. */
 function parseUrl(method: string, url: string): Pick<Write, "type" | "id"> {
   const m = /^([A-Z][A-Za-z]+)(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(url);
-  if (!m) throw new Denied(403, url.includes("?") ? `Conditional and bulk requests (${method} ${url}) are not allowed; address one resource by id` : `${method} ${url} is not allowed in JiraFHIR`);
+  if (!m) throw new Denied(403, url.includes("?") ? `Conditional and bulk requests (${method} ${url}) are not allowed; address one resource by id` : `${method} ${url} is not allowed in Stoke`);
   if (method === "POST" ? m[2] : !m[2]) throw new Denied(403, method === "POST" ? `POST ${url} is not allowed; POST to ${m[1]} to create` : `${method} needs a resource id: ${m[1]}/<id>`);
   return { type: m[1], id: m[2] };
 }
@@ -510,7 +510,7 @@ const RULES: Record<string, Rule> = {
       if (form.status !== "active") throw new Denied(403, `“${form.title ?? form.name ?? form.id}” is ${form.status}, not open for responses`);
       if (!["in-progress", "completed"].includes(r.status)) throw new Denied(403, `A new response is in-progress or completed, not ${r.status}`);
       if (!who) {
-        if (!isPublic(form)) throw new Denied(401, `“${form.title ?? form.id}” is not public; choose an account (X-JiraFHIR-Acting-As) to answer it`, "login");
+        if (!isPublic(form)) throw new Denied(401, `“${form.title ?? form.id}” is not public; choose an account (X-Stoke-Acting-As) to answer it`, "login");
         if (r.status !== "completed") throw new Denied(403, "Without an account a response can only be submitted (completed), not saved as a draft");
         if (r.extension?.some((e: any) => e.url === EXT_FORM.request)) throw new Denied(403, "A response to a form request needs an account");
       }
@@ -529,8 +529,8 @@ const RULES: Record<string, Rule> = {
 /** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
 async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[], agent: Agent | undefined) {
   const rule = RULES[w.type];
-  if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
-  if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes", "login");
+  if (!rule) throw new Denied(403, `${w.type} is read-only in Stoke (writable: ${Object.keys(RULES).join(", ")})`);
+  if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making changes", "login");
   if (w.patch || w.restoreFrom) await computeResult(w);
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
@@ -701,8 +701,8 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
     if (req.method === "PATCH") writes = [{ method: "PUT", ...parseUrl("PATCH", path), patch: patchOf(json, req.headers.get("content-type") ?? undefined), ifMatch }];
     else {
       const method = req.method as Write["method"];
-      const restoreFrom = req.headers.get("x-jirafhir-restore-from") ?? undefined;
-      if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-JiraFHIR-Restore-From: <versionId> goes with PUT Type/id", "invalid");
+      const restoreFrom = req.headers.get("x-stoke-restore-from") ?? undefined;
+      if (restoreFrom && (method !== "PUT" || !/^[0-9]{1,9}$/.test(restoreFrom))) throw new Denied(400, "X-Stoke-Restore-From: <versionId> goes with PUT Type/id", "invalid");
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom }];
     }
   }
@@ -755,7 +755,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
  * Provenance names the publisher and every contributor to the draft. Answers with the page.
  */
 async function publish(pageId: string, ifMatch: string | undefined, p: Principal): Promise<Response> {
-  if (!p.practitioner) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before publishing", "login");
+  if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before publishing", "login");
   const page = await read(`Composition/${pageId}`);
   if (!page || !isPageResource(page) || isDraft(page)) throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
   const draft = await read(`Composition/${draftIdOf(pageId)}`);
@@ -784,7 +784,7 @@ async function proxy(req: Request): Promise<Response> {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, x-jirafhir-restore-from, authorization, last-event-id",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-stoke-acting-as, x-stoke-restore-from, authorization, last-event-id",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
@@ -852,8 +852,8 @@ async function proxy(req: Request): Promise<Response> {
   if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
-    cs.implementation = { ...(cs.implementation || {}), description: `JiraFHIR (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
-    for (const rest of cs.rest || []) rest.documentation = `JiraFHIR: a Jira-style workspace on this FHIR server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
+    cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
+    for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
   }
   const out = new Headers();
@@ -871,14 +871,14 @@ async function githubCallback(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const state = url.searchParams.get("state") ?? "";
   const [nonce, ret] = state.split("|");
-  if (!nonce || readCookie(req, "jf_state") !== nonce) return new Response("Login expired, please try again", { status: 400 });
+  if (!nonce || readCookie(req, "stoke_state") !== nonce) return new Response("Login expired, please try again", { status: 400 });
   const tok = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ client_id: GH_ID, client_secret: GH_SECRET, code: url.searchParams.get("code") }),
   }).then((r) => r.json());
   if (!tok.access_token) return new Response("GitHub login failed", { status: 400 });
-  const gh = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${tok.access_token}`, "user-agent": "jirafhir" } }).then((r) => r.json());
+  const gh = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${tok.access_token}`, "user-agent": "stoke" } }).then((r) => r.json());
   const id = practitionerId(gh.login);
   // Imported GitHub users already exist as Practitioners; first-time users get one.
   const existing = await upstream("GET", `Practitioner/${id}`);
@@ -893,7 +893,7 @@ async function githubCallback(req: Request): Promise<Response> {
   const s: Session = { login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
   const headers = new Headers({ location: ret?.startsWith("/") ? ret : "/" });
   headers.append("set-cookie", makeCookie(s));
-  headers.append("set-cookie", "jf_state=; Path=/; Max-Age=0");
+  headers.append("set-cookie", "stoke_state=; Path=/; Max-Age=0");
   return new Response(null, { status: 302, headers });
 }
 
@@ -971,16 +971,16 @@ const server = Bun.serve({
       u.searchParams.set("redirect_uri", `${PUBLIC_URL}/auth/callback`);
       u.searchParams.set("scope", "read:user");
       u.searchParams.set("state", `${nonce}|${ret}`);
-      return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `jf_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
+      return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `stoke_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
     },
     "/auth/callback": githubCallback,
     "/auth/agent-tokens": tokenRoute,
     "/auth/agent-tokens/*": tokenRoute,
     "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
-    "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "jf_session=; Path=/; Max-Age=0" } }),
+    "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),
     "/*": index,
   },
 });
-console.log(`JiraFHIR on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
+console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
 live.start();

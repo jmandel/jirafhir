@@ -100,10 +100,10 @@ function desired(): { subject: string; state: PresenceState; section?: string } 
 }
 
 function post(as: string, m: { subject: string; state: PresenceState; section?: string }, keepalive = false) {
-  const body = JSON.stringify(presenceBundle({ ...m, session: SESSION, ttl: PRESENCE_TTL, source: "JiraFHIR browser tab" }));
+  const body = JSON.stringify(presenceBundle({ ...m, session: SESSION, ttl: PRESENCE_TTL, source: "Stoke browser tab" }));
   return fetch(`${FHIR_BASE}/$process-message`, {
     method: "POST", keepalive, body,
-    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-jirafhir-acting-as": as } : {}) },
+    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-stoke-acting-as": as } : {}) },
   }).catch(() => undefined);
 }
 

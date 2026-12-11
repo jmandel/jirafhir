@@ -8,7 +8,7 @@
 import { COLUMNS, CS_COLUMN, CS_LABEL, CS_RESOLUTION, EXT, PRIORITIES, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
-import type { Compiled } from "../jql";
+import type { Compiled } from "../query";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
@@ -50,8 +50,8 @@ interface Parts {
 /** What "subscribe to changes" means for an object: a topic and its filters. */
 interface SubscribeTo { topic: string; filters: string[]; what: string }
 
-/** One paragraph on what JiraFHIR is, the opening of every prompt. */
-export const ABOUT_JIRAFHIR = "JiraFHIR is a Jira-style workspace (spaces, issues and boards, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
+/** One paragraph on what Stoke is, the opening of every prompt. */
+export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues and boards, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
 
 /** The safety rules every prompt ends its rules with. */
 const SAFETY = [
@@ -83,7 +83,7 @@ function assemble(c: PromptContext, p: Parts): string {
     rules.push(`Optional, so people on the page see you there: while you work, POST a presence message about ${p.here} (state viewing, or editing with a section) to ${fhirBase(c)}/$process-message about every 20 s, and state left when done. Message shape and a curl example: ${sectionUrl(c.origin, "presence")}`);
   }
   return [
-    `# About JiraFHIR\n${ABOUT_JIRAFHIR}\n\nStart with the guide for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)}).`,
+    `# About Stoke\n${ABOUT_STOKE}\n\nStart with the guide for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)}).`,
     `# This page\n${p.about}\n${list(p.pointers)}${p.state?.length ? `\n\nCurrent state:\n${list(p.state)}` : ""}`,
     `# Goal\n${p.goal}`,
     `# Access\n${list(access)}`,
@@ -473,20 +473,20 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
 }
 
 // ---------- search results ----------
-export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compiled; total?: number; spaceKey?: string }): string {
+export function searchPrompt(c: PromptContext, x: { query: string; compiled: Compiled; total?: number; spaceKey?: string }): string {
   const f = fhirBase(c), comp = x.compiled;
   const plan = comp.branches
     ? [...comp.branches.map((b, k) => request(c, "GET", `${f}/${b}`, { note: `Branch ${k + 1} of ${comp.branches!.length} (run all; collect the Task ids):` })),
        request(c, "GET", `${f}/Task?_id=<the ids found, comma-separated>&_sort=${comp.sort}`, { note: "Then sort and page the union:" })]
     : [request(c, "GET", `${f}/${comp.query}`, { note: "The query (follow the Bundle's next link for more pages):" })];
   return assemble(c, {
-    section: "jql", writes: true,
-    about: `A search for issues, written in JQL and run as FHIR searches on Task.`,
+    section: "query", writes: true,
+    about: `A search for issues, written in Stoke's query language and run as FHIR searches on Task.`,
     state: x.total != null ? [`${x.total} issue${x.total === 1 ? "" : "s"} matched when this was copied`] : undefined,
-    goal: `Here is a JiraFHIR search as FHIR. For each issue it returns: <describe what to do with each result>. Report back with the issue keys.`,
+    goal: `Here is a Stoke search as FHIR. For each issue it returns: <describe what to do with each result>. Report back with the issue keys.`,
     pointers: [
-      `The search as JQL: ${x.jql}`,
-      `On the site: ${c.origin}/issues?jql=${encodeURIComponent(x.jql)}${x.total != null ? ` (${x.total} issue${x.total === 1 ? "" : "s"} when this was copied)` : ""}`,
+      `The query: ${x.query}`,
+      `On the site: ${c.origin}/issues?q=${encodeURIComponent(x.query)}${x.total != null ? ` (${x.total} issue${x.total === 1 ? "" : "s"} when this was copied)` : ""}`,
     ],
     requests: [
       ...plan,
@@ -508,8 +508,8 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
   const f = fhirBase(c);
   return assemble(c, {
     section: "overview", writes: Boolean(c.token),
-    about: "The FHIR page: one FHIR read against JiraFHIR's server, as the site shows it.",
-    goal: `Use this FHIR request against JiraFHIR as the starting point for what I ask: <describe the task>.`,
+    about: "The FHIR page: one FHIR read against Stoke's server, as the site shows it.",
+    goal: `Use this FHIR request against Stoke as the starting point for what I ask: <describe the task>.`,
     pointers: [
       `The request: GET ${f}/${x.path}${x.resourceType ? ` (returns a ${x.resourceType}${x.total != null ? `, total ${x.total}` : ""})` : ""}`,
       `On the FHIR page: ${c.origin}/fhir?q=${encodeURIComponent(x.path)}`,
@@ -533,7 +533,7 @@ export function aboutPrompt(c: PromptContext): string {
   return assemble(c, {
     section: "overview", writes: Boolean(c.token),
     about: "How it works: the design write-up for the whole site.",
-    goal: "Learn how JiraFHIR stores a Jira-style workspace on a plain FHIR server, then help me with: <describe the task>.",
+    goal: "Learn how Stoke stores a workspace on a plain FHIR server, then help me with: <describe the task>.",
     pointers: [`FHIR API: ${f}`, `How it works (for people): ${c.origin}/about`, `Full guide for agents: ${c.origin}/llms-full.txt`],
     requests: [
       request(c, "GET", `${c.origin}/llms-full.txt`, { note: "Read the guide first:" }),
@@ -545,12 +545,12 @@ export function aboutPrompt(c: PromptContext): string {
   });
 }
 
-/** A curl for the object's main request, with $JIRAFHIR_TOKEN standing in for the token. */
+/** A curl for the object's main request, with $STOKE_TOKEN standing in for the token. */
 export function curlFor(method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean } = {}) {
   const parts = [`curl -s -X ${method} '${url}'`, `-H '${H_JSON}'`];
   if (opts.body !== undefined) parts.push(`-H '${H_BODY}'`);
   if (opts.ifMatch) parts.push(`-H 'If-Match: ${opts.ifMatch}'`);
-  if (opts.auth) parts.push(`-H "Authorization: Bearer $JIRAFHIR_TOKEN"`);
+  if (opts.auth) parts.push(`-H "Authorization: Bearer $STOKE_TOKEN"`);
   if (opts.body !== undefined) parts.push(`--data-binary @- <<'EOF'\n${typeof opts.body === "string" ? opts.body : json(opts.body)}\nEOF`);
   return parts.join(" \\\n  ");
 }

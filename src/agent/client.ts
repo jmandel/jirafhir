@@ -13,7 +13,7 @@ async function call<T>(method: string, path: string, body?: any): Promise<T> {
   const me = getState().me;
   const r = await fetch(`/auth/agent-tokens${path}`, {
     method,
-    headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}), ...(me ? { "x-jirafhir-acting-as": me } : {}) },
+    headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}), ...(me ? { "x-stoke-acting-as": me } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await r.json().catch(() => ({}));

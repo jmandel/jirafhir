@@ -37,7 +37,7 @@ describe("participation form", () => {
 
   test("passes the builder's checks", () => {
     expect(checkForm(q)).toEqual([]);
-    expect(q.url).toBe(`https://jirafhir.exe.xyz/fhir/Questionnaire/${q.id}`);
+    expect(q.url).toBe(`https://stoke.exe.xyz/fhir/Questionnaire/${q.id}`);
   });
 
   test("choices are the track's roles and scenarios, with unique stable codes", () => {

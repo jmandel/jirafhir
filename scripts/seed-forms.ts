@@ -2,7 +2,7 @@
 // with HAPI's $validate.
 //
 //   bun scripts/seed-forms.ts http://localhost:8090/fhir
-//   bun scripts/seed-forms.ts https://jirafhir.exe.xyz/fhir --yes     (anything not on localhost needs --yes)
+//   bun scripts/seed-forms.ts https://stoke.exe.xyz/fhir --yes     (anything not on localhost needs --yes)
 //
 // Idempotent: every resource has a fixed id and is written with PUT. Responses are authored only by
 // the demo accounts (u-joshbot, u-lloydbot, u-you) or anonymously; no answers are attributed to real people.

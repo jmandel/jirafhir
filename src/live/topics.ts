@@ -242,7 +242,7 @@ export function topicBasic(t: TopicDef, opts: { version: string; date: string })
       { url: `${X5}.name`, valueString: t.code.replace(/(^|-)(\w)/g, (_, __, c) => c.toUpperCase()) },
       { url: `${X5}.title`, valueString: t.title },
       { url: `${X5}.date`, valueDateTime: opts.date },
-      { url: `${X5}.description`, valueMarkdown: `${t.description}${t.source === "computed" ? " Computed by the JiraFHIR proxy." : t.source === "message" ? " Carried by client messages, not resource writes; delivered on the SSE channel as its own event type." : ""}` },
+      { url: `${X5}.description`, valueMarkdown: `${t.description}${t.source === "computed" ? " Computed by the Stoke proxy." : t.source === "message" ? " Carried by client messages, not resource writes; delivered on the SSE channel as its own event type." : ""}` },
       ...t.triggers.map((tr) => ({
         url: `${X43}.resourceTrigger`,
         extension: [

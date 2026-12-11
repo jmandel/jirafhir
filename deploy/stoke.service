@@ -1,5 +1,5 @@
 [Unit]
-Description=JiraFHIR (Bun) in front of HAPI FHIR
+Description=Stoke (Bun) in front of HAPI FHIR
 After=network-online.target docker.service
 
 [Service]
@@ -8,8 +8,8 @@ WorkingDirectory=/home/exedev/app
 Environment=PORT=8000
 Environment=NODE_ENV=production
 Environment=FHIR_UPSTREAM=http://localhost:8080/fhir
-Environment=PUBLIC_URL=https://jirafhir.exe.xyz
-EnvironmentFile=/home/exedev/.jirafhir.env
+Environment=PUBLIC_URL=https://stoke.exe.xyz
+EnvironmentFile=/home/exedev/.stoke.env
 ExecStart=/usr/local/bin/bun server.ts
 Restart=always
 

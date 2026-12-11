@@ -2,7 +2,7 @@
 // prompt builders, which link to the section for their object.
 /** Section ids of /llms-full.txt; `?section=<id>` serves one. Prompts link to them. */
 export const LLMS_SECTIONS = {
-  overview: "What JiraFHIR is",
+  overview: "What Stoke is",
   auth: "Auth: acting as someone, agent tokens",
   architecture: "Architecture",
   mapping: "How the workspace maps onto FHIR",
@@ -14,7 +14,7 @@ export const LLMS_SECTIONS = {
   pages: "Wiki pages: reading, drafts, publishing",
   spaces: "Spaces",
   "search-params": "Custom SearchParameters",
-  jql: "JQL → FHIR search",
+  query: "Query language → FHIR search",
   conformance: "Conformance resources and the issue profile",
   connectathon: "Connectathon events and tracks",
   "agent-tokens": "Agent tokens and attribution",

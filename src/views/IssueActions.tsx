@@ -1,5 +1,5 @@
 // Keyboard and touch alternatives to drag and drop: a "…" actions menu on cards and rows,
-// Jira-style j/k navigation, and the bulk-edit bar for multi-selected issues.
+// j/k navigation, and the bulk-edit bar for multi-selected issues.
 import React, { useEffect, useRef, useState } from "react";
 import { COLUMNS, PRIORITIES, type ColumnId, type Issue } from "../model";
 import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, useStore } from "../store";

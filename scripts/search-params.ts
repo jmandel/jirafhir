@@ -1,4 +1,4 @@
-// The custom SearchParameters JiraFHIR relies on, shared by import.ts and the migrations.
+// The custom SearchParameters Stoke relies on, shared by import.ts and the migrations.
 // HAPI indexes a resource when it is written, so adding one to a loaded server needs a reindex.
 import { CS_COLUMN, EXT, NS } from "../src/model";
 

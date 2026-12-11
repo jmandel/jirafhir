@@ -1,14 +1,14 @@
-// /llms.txt and /llms-full.txt: what an LLM agent needs to read and write JiraFHIR.
+// /llms.txt and /llms-full.txt: what an LLM agent needs to read and write Stoke.
 // Generated at request time from the code and the server's own data wherever possible, so the
 // guide can't drift: the write rules are the proxy's own comment block in server.ts, the
 // writable types come from its RULES table, the SearchParameters from scripts/search-params.ts,
-// the JQL fields from src/jqlSuggest.ts (compiled with src/jql.ts), the conformance resources
+// the query fields from src/querySuggest.ts (compiled with src/query.ts), the conformance resources
 // and Connectathon forms are listed live from the FHIR server, and the mapping tables and HAPI
 // limits are the sections of docs/fhir-design.md. Prose that has no other home is written here.
 import design from "../../docs/fhir-design.md" with { type: "text" };
 import { SEARCH_PARAMS } from "../../scripts/search-params";
-import { FIELDS } from "../jqlSuggest";
-import { compileJql } from "../jql";
+import { FIELDS } from "../querySuggest";
+import { compileQuery } from "../query";
 import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
 import { CS_SPACE_KIND } from "../connectathon/model";
@@ -86,7 +86,7 @@ async function connectathonSpaces(ctx: LlmsContext): Promise<string> {
   return rows.events.length ? `Events on this server:\n${rows.events.join("\n")}\nTrack spaces: ${rows.tracks}.` : "There are no Connectathon events on this server yet.";
 }
 
-function jqlExamples(): string {
+function queryExamples(): string {
   const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase() };
   const examples = [
     `type = Bug AND status != Done ORDER BY priority, updated DESC`,
@@ -96,7 +96,7 @@ function jqlExamples(): string {
   ];
   return examples.map((q) => {
     try {
-      const c = compileJql(q, ctx);
+      const c = compileQuery(q, ctx);
       const how = c.branches ? c.branches.map((b, k) => `    ${k + 1}. GET /fhir/${decodeURIComponent(b)}`).join("\n") + `\n    then GET /fhir/Task?_id=<the ids found>&_sort=${c.sort}` : `    GET /fhir/${decodeURIComponent(c.query)}`;
       return `- ${q}\n${how}`;
     } catch (e: any) { return `- ${q}\n    (does not compile: ${e.message})`; }
@@ -104,9 +104,9 @@ function jqlExamples(): string {
 }
 
 function header(ctx: LlmsContext) {
-  return `# JiraFHIR
+  return `# Stoke
 
-> A Jira-style workspace (issues, boards, sprints, comments, forms, Connectathon tracks) whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
+> A workspace that lives in FHIR: issues and boards, sprints, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
 }
 
 export async function llmsShort(ctx: LlmsContext): Promise<string> {
@@ -126,7 +126,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 
 ## Auth
 - With an agent token (preferred): \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`. Writes act as the token's owner, limited to its scope (form, issue, space or account), and show on the site as "<owner> via agent (<label>)". Tokens last ${DEFAULT_LIFETIME_DAYS} days by default and are created, listed and revoked at ${o}/settings/agent-tokens. A revoked, expired or unknown token gets 401.
-- Without a token: \`X-JiraFHIR-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Without either, the only write accepted is a submitted response to a public form.
+- Without a token: \`X-Stoke-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Without either, the only write accepted is a submitted response to a public form.
 
 ## Changes as they happen
 - Subscribe instead of polling: POST ${o}/fhir/Subscription naming a topic (${TOPICS.filter((t) => t.source !== "message").map((t) => t.code).join(", ")}) with filters, then either read GET ${o}/fhir/$stream?subscription=<id> (server-sent events) or have notifications POSTed to your HTTPS endpoint (rest-hook). Details: ${o}/llms-full.txt?section=subscriptions
@@ -143,14 +143,14 @@ export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string>
   const o = ctx.publicUrl, f = `${o}/fhir`;
   const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonSpaces(ctx)]);
   const sections: Record<LlmsSection, string> = {
-    overview: `JiraFHIR is a Jira-style workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, JQL search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
+    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, query search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
 - The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
 - The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
 
     auth: `Reads need nothing. For writes, the proxy decides who you are:
 1. \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`: an agent token. You act as its owner, within its scope (section agent-tokens). An unknown, expired or revoked token is refused with 401, reads included.
-2. ${ctx.githubEnabled ? "A GitHub sign-in session cookie (browsers only).\n3. " : ""}\`X-JiraFHIR-Acting-As: <Practitioner id>\`: act as that existing account. There are no passwords; anyone may pick or create an account (POST ${f}/Practitioner with a name).
+2. ${ctx.githubEnabled ? "A GitHub sign-in session cookie (browsers only).\n3. " : ""}\`X-Stoke-Acting-As: <Practitioner id>\`: act as that existing account. There are no passwords; anyone may pick or create an account (POST ${f}/Practitioner with a name).
 Without any of these, the only accepted write is a completed QuestionnaireResponse to a public form (recorded as "Anonymous").
 The proxy overwrites who-did-it fields with the actor: Task modified-by, Communication.sender and sent, a saved filter's author, a new form's owner and publisher, a response's author and authored.`,
 
@@ -181,7 +181,7 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - FHIRPath Patch here supports add, insert, delete, replace and move, with paths that start at the resource type and use member access, [n], where(…) with =, !=, and, or, extension('<url>'), first(), last(), exists(), empty(), not(); choice elements by their base name (\`.value\`). Anything else is refused (422).
 - Whole-resource PUT ${f}/Task/<id> with \`If-Match: W/"<versionId>"\` still works, but a 409 then means anyone saved anything first; prefer PATCH.
 - Several issues at once: a transaction Bundle with PATCH entries (request.method PATCH, resource = a Parameters FHIRPath Patch, or a Binary with contentType application/json-patch+json and data = the base64 JSON Patch). All or nothing.
-- Restore an earlier version: PUT ${f}/Task/<id> with header \`X-JiraFHIR-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
+- Restore an earlier version: PUT ${f}/Task/<id> with header \`X-Stoke-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
 - Create (needs a space or account scope): one transaction that PUTs the space's Group with the \`${EXT.issueCounter}\` extension bumped by one (ifMatch its version) and POSTs the Task with identifier <KEY>-<new counter> (ifNoneExist on that identifier).
 - History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id>
 - Issue types (Task.code, ${CS_ISSUE_TYPE}): epic, story, task, bug, improvement, sub-task, fill-form (a form request), decision (Connectathon decision items).`,
@@ -235,10 +235,10 @@ curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft version
     "search-params": `Custom SearchParameters this server defines (scripts/search-params.ts):
 ${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}. Expression: ${p.expression}`).join("\n")}`,
 
-    jql: `The site's search box takes JQL and compiles it to FHIR searches (src/jql.ts). AND-only queries become one search; OR runs as parallel plain searches whose ids are merged with one Task?_id=…&_sort=… search; more than 8 branches fall back to one _filter search. The compiled URLs are shown under the query box and copied into search prompts.
+    query: `The site's search box takes Stoke's query language and compiles it to FHIR searches (src/query.ts). AND-only queries become one search; OR runs as parallel plain searches whose ids are merged with one Task?_id=…&_sort=… search; more than 8 branches fall back to one _filter search. The compiled URLs are shown under the query box and copied into search prompts.
 Fields: ${FIELDS.map((x) => `${x.name} (${x.hint}; ${x.ops.join(", ")})`).join("; ")}.
 Examples:
-${jqlExamples()}`,
+${queryExamples()}`,
 
     conformance: `Every canonical URL in the data resolves on this server (StructureDefinition/<last part of the url>). Validate an issue: POST ${f}/Task/$validate?profile=${NS}/StructureDefinition/issue
 ${conf}`,
@@ -261,7 +261,7 @@ Scopes, enforced on every write:
 Every agent PUT that changes an existing resource must carry If-Match (a PUT that creates one, such as a page's first draft, needs none; a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
 
-    subscriptions: `Instead of polling, subscribe. JiraFHIR implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).
+    subscriptions: `Instead of polling, subscribe. Stoke implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).
 Topics (criteria = ${topicUrl("<code>")}; each is also GET ${f}/SubscriptionTopic/<code>, stored as Basic/topic-<code>):
 ${TOPICS.map((t) => `- ${t.code}: ${t.description}${t.filters.length ? ` Filters: ${t.filters.map((x) => `${x.name} (${x.description})`).join("; ")}.` : ""}`).join("\n")}
 Filters go in criteria's extension ${BP.filterCriteria} (valueString), one per extension, as name=value or Type?name=value; comma-separated values are alternatives, separate filters must all hold. Use only the topic's filters.
@@ -324,7 +324,7 @@ curl -s -H 'Accept: application/fhir+json' '${f}/Provenance?target=Task/<id>&_in
   };
   if (only) {
     const s = sections[only as LlmsSection];
-    return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# JiraFHIR guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${s}\n\nFull guide: ${o}/llms-full.txt\n`;
+    return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# Stoke guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${s}\n\nFull guide: ${o}/llms-full.txt\n`;
   }
   return `${header(ctx)}
 

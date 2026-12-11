@@ -17,7 +17,7 @@ const valueOf = (f: BlameField, i: Issue) => (f === "labels" ? JSON.stringify([.
 export interface BlameEntry { who?: string; at: string; version: string; via?: { device: string; label: string }; restoredFrom?: string; created: boolean }
 export interface IssueBlame { blame: Map<BlameField, BlameEntry>; changed: Set<BlameField>; lastSeen?: string }
 
-const seenKey = (me: string, id: string) => `jirafhir.seen.${me || "anonymous"}.Task/${id}`;
+const seenKey = (me: string, id: string) => `stoke.seen.${me || "anonymous"}.Task/${id}`;
 
 export function useIssueBlame(i: Issue): IssueBlame {
   const me = useStore((s) => s.me);

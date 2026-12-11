@@ -41,7 +41,7 @@ export function optionCode(label: string, taken: Set<string>): string {
 function form(id: string, title: string, role: FormRole, description: string, item: QItem[], spaces: string[]): Questionnaire {
   return {
     resourceType: "Questionnaire", id, url: `${NS}/Questionnaire/${id}`, version: "1", name: computerName(title), title,
-    status: "active", date: FORM_DATE, publisher: "JiraFHIR Connectathon import", description,
+    status: "active", date: FORM_DATE, publisher: "Stoke Connectathon import", description,
     extension: [{ url: CAT_EXT.formRole, valueCode: role }],
     useContext: spaces.map((g) => ({ code: { system: USAGE_CONTEXT_TYPE, code: SPACE_CONTEXT_CODE }, valueReference: { reference: `Group/${g}` } })),
     item,

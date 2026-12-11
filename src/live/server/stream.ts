@@ -17,7 +17,7 @@
 //
 // `id:` is the bus event number. A reconnect with Last-Event-ID (header, or ?lastEventId= for a
 // first EventSource connection) replays the matching events after it from the replay buffer, or
-// sends `gap`. Auth: the Authorization / X-JiraFHIR-Acting-As headers (browsers read the stream
+// sends `gap`. Auth: the Authorization / X-Stoke-Acting-As headers (browsers read the stream
 // with fetch()), or ?binding-token= from Subscription/$binding-token (single use, 60 s) for
 // EventSource. Only a Subscription's owner may stream it.
 import type { Bus, BusEvent } from "./bus";
@@ -103,7 +103,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
         ctl = c;
         open.add(handleRef);
         for (const s of mine) subs.attached(s, true);
-        ctl.enqueue(enc.encode(`retry: 2000\n: JiraFHIR stream for ${ids.join(",")}\n\n`));
+        ctl.enqueue(enc.encode(`retry: 2000\n: Stoke stream for ${ids.join(",")}\n\n`));
         // The handshake's id (on a fresh connection) is the latest event number, so even a client
         // that sees no event before a disconnect resumes exactly (or is told about a gap).
         mine.forEach((s, k) => send("fhir-notification", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "handshake", eventsSinceStart: s.count }), last == null && k === mine.length - 1 ? bus.latest : undefined));

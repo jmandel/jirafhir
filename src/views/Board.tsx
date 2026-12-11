@@ -18,7 +18,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   const [mine, setMine] = useState(false);
   const [recent, setRecent] = useState(false);
   const [types, setTypes] = useState<string[]>([]);
-  const [groupBy, setGroupBy] = useState<GroupBy>(() => (localStorage.getItem("jirafhir.groupBy") as GroupBy) || "none");
+  const [groupBy, setGroupBy] = useState<GroupBy>(() => (localStorage.getItem("stoke.groupBy") as GroupBy) || "none");
   const [drag, setDrag] = useState<{ id: string; over?: { col: ColumnId; lane: string; index: number } } | null>(null);
   // Set synchronously in dragstart; React state lags a frame and early dragover events would be rejected.
   const dragId = useRef<string | null>(null);
@@ -152,7 +152,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
         {(text || who.length || mine || recent || types.length) ? <button className="link-btn" onClick={() => { setText(""); setWho([]); setMine(false); setRecent(false); setTypes([]); }}>Clear filters</button> : null}
         <div className="grow" />
         <label className="muted small" htmlFor="groupby">Group by</label>
-        <select id="groupby" className="select" value={groupBy} onChange={(e) => { setGroupBy(e.target.value as GroupBy); localStorage.setItem("jirafhir.groupBy", e.target.value); }}>
+        <select id="groupby" className="select" value={groupBy} onChange={(e) => { setGroupBy(e.target.value as GroupBy); localStorage.setItem("stoke.groupBy", e.target.value); }}>
           <option value="none">None</option><option value="assignee">Assignee</option><option value="epic">Epic</option>
         </select>
       </div>

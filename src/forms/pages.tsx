@@ -70,7 +70,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   const [forms, setForms] = useState<Questionnaire[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<FormsView>(() => (localStorage.getItem("jirafhir.formsView") as FormsView) || "gallery");
+  const [view, setView] = useState<FormsView>(() => (localStorage.getItem("stoke.formsView") as FormsView) || "gallery");
   const [retired, setRetired] = useState(false);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -85,7 +85,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     return () => { live = false; };
   }, [space?.id]);
   useEffect(() => { loadSpace(spaceKey); }, [spaceKey]);
-  const pick = (v: FormsView) => { setView(v); localStorage.setItem("jirafhir.formsView", v); };
+  const pick = (v: FormsView) => { setView(v); localStorage.setItem("stoke.formsView", v); };
   if (!space) return null;
   const shown = (forms ?? []).filter((f) => retired || f.status !== "retired");
   const nRetired = (forms ?? []).filter((f) => f.status === "retired").length;

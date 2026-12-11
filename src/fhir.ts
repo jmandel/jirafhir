@@ -39,7 +39,7 @@ export async function fhirRequest(method: string, path: string, body?: any, head
   const t0 = performance.now();
   const r = await fetch(`${FHIR_BASE}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...(actingAs && method !== "GET" ? { "x-jirafhir-acting-as": actingAs } : {}), ...headers },
+    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...(actingAs && method !== "GET" ? { "x-stoke-acting-as": actingAs } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();

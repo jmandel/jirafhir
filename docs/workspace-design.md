@@ -4,7 +4,7 @@ Status: decided Dec 2026 (space-first navigation; spaces become FHIR `Group`; fi
 
 ## Idea
 
-JiraFHIR becomes a workspace. Issues, forms and (later) calendar events are different **kinds** of object on the same FHIR server. They share one shell, one set of building blocks (comments, history, links, query, views, FHIR view, permissions) and link to each other where it makes sense.
+Stoke becomes a workspace. Issues, forms and (later) calendar events are different **kinds** of object on the same FHIR server. They share one shell, one set of building blocks (comments, history, links, query, views, FHIR view, permissions) and link to each other where it makes sense.
 
 ## Shell: space-first
 
@@ -35,7 +35,7 @@ One entry per kind describes everything the generic components need:
 | people | owner, requester | publisher (Practitioner), contributors | author |
 | dates | authoredOn, lastModified, due | date | authored |
 | space | groupIdentifier | useContext → Group | via its Questionnaire, or the form request it answers |
-| query fields | JQL as today | kind, status, title text, space | form, author, status, authored |
+| query fields | the query language as today | kind, status, title text, space | form, author, status, authored |
 
 Generic pieces driven by the registry:
 - **Comments:** Communication with `partOf` → any resource.

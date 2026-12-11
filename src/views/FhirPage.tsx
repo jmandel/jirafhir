@@ -11,10 +11,10 @@ import { consoleTarget } from "../agent/AgentMenu";
 import { PageHeader, fhirPageUrl } from "./kit/PageHeader";
 
 const EXAMPLES = [
-  ["Spaces and their members", "Group?identifier=https://jirafhir.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
+  ["Spaces and their members", "Group?identifier=https://stoke.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
   ["Active sprints", "Basic?sprint-state=active"],
-  ["Issue by key", "Task?identifier=https://jirafhir.exe.xyz/fhir/sid/issue-key|IGP-1100"],
-  ["Open bugs in SIG", "Task?group-identifier=SIG&code=https://jirafhir.exe.xyz/fhir/CodeSystem/issue-type|bug&status:not=completed"],
+  ["Issue by key", "Task?identifier=https://stoke.exe.xyz/fhir/sid/issue-key|IGP-1100"],
+  ["Open bugs in SIG", "Task?group-identifier=SIG&code=https://stoke.exe.xyz/fhir/CodeSystem/issue-type|bug&status:not=completed"],
   ["Issues in active sprints (chained)", "Task?sprint:Basic.sprint-state=active&_summary=count"],
   ["Tasks a person commented on (_has)", "Task?_has:Communication:part-of:sender=Practitioner/gh-grahamegrieve&_elements=identifier,description"],
   ["Comments with their senders (_include)", "Communication?part-of=Task/igp-1100&_include=Communication:sender"],
@@ -42,7 +42,7 @@ const MAPPING = [
   ["Comment", "Communication", "partOf = Task (or any resource), sender = Practitioner"],
   ["Activity / history", "_history + Provenance", "versions diffed in the browser; each write also records a Provenance (target = the resource version, agent = Practitioner)"],
   ["Extensions and codes", "StructureDefinition, CodeSystem, ValueSet", "every extension URL and code system in the data resolves on this server"],
-  ["Saved filter", "Basic (code = filter)", "stores the JQL text"],
+  ["Saved filter", "Basic (code = filter)", "stores the query text"],
   ["Concurrent edits", "If-Match: W/\"version\"", "412 → re-read, re-apply, retry"],
   ["Live board", "_lastUpdated=gt…", "polled every 7 s"],
 ];
@@ -133,9 +133,9 @@ function Query() {
               {typeof body === "string" ? <pre className="json tall">{body}</pre> : <JsonView value={body} onOpen={open} className="tall" />}
             </div>
           ) : busy ? <p className="muted">Loading…</p> : <p className="muted">Pick an example or type a FHIR search.</p>}
-          <h2 className="section-h">How Jira maps onto FHIR</h2>
+          <h2 className="section-h">How the workspace maps onto FHIR</h2>
           <div className="table-scroll"><table className="issue-table mapping">
-            <thead><tr><th>Jira concept</th><th>FHIR</th><th>Notes</th></tr></thead>
+            <thead><tr><th>Concept</th><th>FHIR</th><th>Notes</th></tr></thead>
             <tbody>{MAPPING.map(([a, b, c]) => <tr key={a}><td>{a}</td><td className="mono">{b}</td><td className="muted">{c}</td></tr>)}</tbody>
           </table></div>
         </div>

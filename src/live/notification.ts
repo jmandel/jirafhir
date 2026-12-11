@@ -17,7 +17,7 @@ export interface NotifiedEvent {
   additional?: string[];
 }
 export interface StatusInput {
-  base: string; // e.g. https://jirafhir.exe.xyz/fhir
+  base: string; // e.g. https://stoke.exe.xyz/fhir
   subscription: string; // id
   topic?: string;
   status: string;

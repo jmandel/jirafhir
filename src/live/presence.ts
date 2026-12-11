@@ -64,7 +64,7 @@ export function presenceBundle(m: PresenceInput): any {
       { fullUrl: `urn:uuid:${h}`, resource: {
         resourceType: "MessageHeader",
         eventCoding: { system: CS_PRESENCE, code: m.state },
-        source: { name: m.source ?? "JiraFHIR client", endpoint: `urn:jirafhir:session:${m.session}` },
+        source: { name: m.source ?? "Stoke client", endpoint: `urn:stoke:session:${m.session}` },
         focus: [{ reference: `urn:uuid:${p}` }],
       } },
       { fullUrl: `urn:uuid:${p}`, resource: {

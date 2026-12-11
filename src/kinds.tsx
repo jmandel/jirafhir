@@ -97,7 +97,7 @@ export function fallbackKind(resourceType: string): Kind<any> {
 // ---------- issues: Task with the issue profile ----------
 const statusName = (i: Issue) => (i.column === "done" && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution)! : COLUMNS.find((c) => c.id === i.column)!.name);
 
-/** Changes between consecutive Task versions, in Jira's "X changed the Status" style. */
+/** Changes between consecutive Task versions, as "X changed the Status". */
 function issueDiff(a: Issue, b: Issue): Change[] {
   const s = getState();
   const user = (id?: string) => (id ? s.users.get(id)?.name ?? id : undefined);
@@ -128,7 +128,7 @@ function issueDiff(a: Issue, b: Issue): Change[] {
   return out;
 }
 
-/** How each Jira field is stored on the Task, with the value it has right now. */
+/** How each issue field is stored on the Task, with the value it has right now. */
 function issueRows(i: Issue, t: any): FieldRow[] {
   const ext = (url: string) => (t.extension || []).filter((e: any) => e.url.endsWith(url));
   const show = (v: any) => (v == null || v === "" || (Array.isArray(v) && !v.length) ? "—" : typeof v === "string" ? v : JSON.stringify(v));

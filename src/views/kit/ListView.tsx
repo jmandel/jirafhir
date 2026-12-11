@@ -50,7 +50,7 @@ export function SelectBox({ checked, label, onToggle }: { checked: boolean; labe
   );
 }
 
-/** Selection with Gmail/Jira semantics: click toggles, shift extends a range from the last toggled item. */
+/** Selection as in mail clients: click toggles, shift extends a range from the last toggled item. */
 export function useSelection(order: string[]) {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);

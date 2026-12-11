@@ -1,4 +1,4 @@
-// A JQL subset compiled to FHIR Task searches.
+// Stoke's issue query language, compiled to FHIR Task searches.
 //
 //   query   := expr [ORDER BY field [ASC|DESC] (, field [ASC|DESC])*]
 //   expr    := term (OR term)*
@@ -19,7 +19,7 @@
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION } from "./model";
 
-export interface JqlContext { me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined }
+export interface QueryContext { me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined }
 /**
  * `query` is the search that runs. With `branches`, each branch runs first and `query`
  * shows the merge step (`mergedQuery` fills in the ids); `fallback` is the single
@@ -156,7 +156,7 @@ function branchesOf(n: Node): Clause[][] {
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
 function relDate(v: string): string {
-  // As in Jira: -7d is a week ago, 7d a week from now.
+  // -7d is a week ago, 7d a week from now.
   const m = v.match(/^([-+]?)(\d+)([dwmh])$/i);
   if (m) {
     const n = Number(m[2]) * ({ h: 1 / 24, d: 1, w: 7, m: 30 } as any)[m[3].toLowerCase()];
@@ -173,7 +173,7 @@ const fq = (v: string) => (/^[\w.|/:-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"
 /** One leaf, in both renderings: ordinary params (always possible at top level) and a `_filter` fragment (when HAPI supports it). */
 interface Leaf { params: [string, string][]; filter?: string; why?: string }
 
-function compileClause(c: Clause, ctx: JqlContext): Leaf {
+function compileClause(c: Clause, ctx: QueryContext): Leaf {
   const neg = c.op === "!=" || c.op === "not in";
   const eqLike = ["=", "!=", "in", "not in"].includes(c.op);
   const missing = c.op === "is empty" ? "true" : c.op === "is not empty" ? "false" : null;
@@ -197,7 +197,7 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
     return x.id;
   };
   switch (c.field) {
-    case "project": // Jira's name for a space
+    case "project": // another name for a space
     case "space":
       if (missing) throw new Error("Every issue is in a space");
       return leafFor("group-identifier", c.values.map((v) => v.toUpperCase()));
@@ -267,7 +267,7 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
   }
 }
 
-export function compileJql(src: string, ctx: JqlContext): Compiled {
+export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const { root, order } = parse(src);
   const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due", rank: "rank" };
   const sort = (order.length ? order : [{ field: "updated", dir: "desc" as const }]).map((o) => {
@@ -324,17 +324,17 @@ export async function runCompiled(c: Compiled, io: { get: (path: string) => Prom
   throw new Error(`${ids.length} issues match, too many to merge by id; narrow the query`);
 }
 
-export const JQL_EXAMPLES: { name: string; jql: string }[] = [
-  { name: "My open issues", jql: `assignee = currentUser() AND status != Done ORDER BY priority` },
-  { name: "Open bugs, highest first", jql: `type = Bug AND status != Done ORDER BY priority, updated DESC` },
-  { name: "In flight", jql: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
-  { name: "Unassigned in open sprints", jql: `sprint in openSprints() AND assignee is EMPTY AND status != Done` },
-  { name: "Urgent signature findings or anything mentioning JWS", jql: `project = SIG AND (priority in (Highest, High) OR text ~ "JWS") ORDER BY priority` },
-  { name: "IGP rendering bugs", jql: `project = IGP AND labels = rendering AND type = Bug` },
-  { name: "SUSHI bugs or IGP approved to-dos", jql: `(project = SUSHI AND type = Bug) OR (project = IGP AND labels = approved AND status = "To Do")` },
-  { name: "Mentions “canonical”", jql: `text ~ "canonical" ORDER BY created DESC` },
-  { name: "Issues lloydbot nitpicked", jql: `commenter = lloydbot ORDER BY priority` },
-  { name: "Grahame commented", jql: `commenter = grahamegrieve ORDER BY updated DESC` },
-  { name: "Where I'm @-mentioned", jql: `mentioned = currentUser() ORDER BY updated DESC` },
-  { name: "Created in the last 30 days", jql: `created >= -30d ORDER BY created DESC` },
+export const QUERY_EXAMPLES: { name: string; query: string }[] = [
+  { name: "My open issues", query: `assignee = currentUser() AND status != Done ORDER BY priority` },
+  { name: "Open bugs, highest first", query: `type = Bug AND status != Done ORDER BY priority, updated DESC` },
+  { name: "In flight", query: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
+  { name: "Unassigned in open sprints", query: `sprint in openSprints() AND assignee is EMPTY AND status != Done` },
+  { name: "Urgent signature findings or anything mentioning JWS", query: `project = SIG AND (priority in (Highest, High) OR text ~ "JWS") ORDER BY priority` },
+  { name: "IGP rendering bugs", query: `project = IGP AND labels = rendering AND type = Bug` },
+  { name: "SUSHI bugs or IGP approved to-dos", query: `(project = SUSHI AND type = Bug) OR (project = IGP AND labels = approved AND status = "To Do")` },
+  { name: "Mentions “canonical”", query: `text ~ "canonical" ORDER BY created DESC` },
+  { name: "Issues lloydbot nitpicked", query: `commenter = lloydbot ORDER BY priority` },
+  { name: "Grahame commented", query: `commenter = grahamegrieve ORDER BY updated DESC` },
+  { name: "Where I'm @-mentioned", query: `mentioned = currentUser() ORDER BY updated DESC` },
+  { name: "Created in the last 30 days", query: `created >= -30d ORDER BY created DESC` },
 ];

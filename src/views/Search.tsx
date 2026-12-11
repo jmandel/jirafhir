@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
-import { compileJql, JQL_EXAMPLES, runCompiled, type Compiled } from "../jql";
-import { JqlEditor } from "./JqlEditor";
+import { compileQuery, QUERY_EXAMPLES, runCompiled, type Compiled } from "../query";
+import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
 import { SpaceTabs, spaceHome } from "./common";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
@@ -12,7 +12,7 @@ import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozeng
 import { searchTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
 
-function jqlContext() {
+function queryContext() {
   const s = getState();
   const users = [...s.users.values()];
   return {
@@ -26,14 +26,14 @@ function jqlContext() {
   };
 }
 
-interface SavedFilter { id: string; name: string; jql: string; owner?: string; raw?: any }
+interface SavedFilter { id: string; name: string; query: string; owner?: string; raw?: any }
 
 export function SearchView({ spaceKey }: { spaceKey?: string }) {
   const { query } = useLocation();
-  const defaultJql = spaceKey ? `project = ${spaceKey} ORDER BY updated DESC` : "status != Done ORDER BY updated DESC";
-  const jql = query.get("jql") ?? defaultJql;
-  const [draft, setDraft] = useState(jql);
-  const [mode, setMode] = useState<"basic" | "jql">(() => (localStorage.getItem("jirafhir.searchMode") as any) || "jql");
+  const defaultQuery = spaceKey ? `project = ${spaceKey} ORDER BY updated DESC` : "status != Done ORDER BY updated DESC";
+  const q = query.get("q") ?? defaultQuery;
+  const [draft, setDraft] = useState(q);
+  const [mode, setMode] = useState<"basic" | "query">(() => (localStorage.getItem("stoke.searchMode") as any) || "query");
   const [compiled, setCompiled] = useState<Compiled | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<Issue[] | null>(null);
@@ -52,14 +52,14 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
   const latest = (i: Issue) => { const l = data[i.space]?.issues.get(i.id); return l && Number(l.versionId) >= Number(i.versionId) ? l : i; };
   useListEntryKeys(".results-table tbody tr");
 
-  useEffect(() => { setDraft(jql); }, [jql]);
+  useEffect(() => { setDraft(q); }, [q]);
   // Sprints and epic keys resolve against loaded spaces.
   useEffect(() => { spaces.forEach((p) => loadSpace(p.key)); }, [spaces]);
   useEffect(() => { loadSaved().then(setSaved).catch(() => {}); }, []);
 
   // Compile live as the user types so they can see the FHIR query.
   const preview = useMemo(() => {
-    try { return { c: compileJql(draft, jqlContext()), e: null }; } catch (e: any) { return { c: null, e: e.message as string }; }
+    try { return { c: compileQuery(draft, queryContext()), e: null }; } catch (e: any) { return { c: null, e: e.message as string }; }
   }, [draft, spaces, loadedSpaces]);
 
   useEffect(() => {
@@ -67,12 +67,12 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
     setLoading(true);
     (async () => {
       let c: Compiled;
-      try { c = compileJql(jql, jqlContext()); } catch (e) {
+      try { c = compileQuery(q, queryContext()); } catch (e) {
         // Sprint names resolve against project data, which a shared link can beat to the page.
         if (!getState().spacesLoaded) return;
         await Promise.all(getState().spaces.map((p) => loadSpace(p.key)));
         if (cancelled) return;
-        c = compileJql(jql, jqlContext());
+        c = compileQuery(q, queryContext());
       }
       setError(null);
       setCompiled(c);
@@ -86,13 +86,13 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
       setRan({ ms: Math.round(performance.now() - t0), merged: r.merged, fellBack: r.fellBack });
     })().catch((e) => { if (!cancelled) { setError(e.message); setResults(null); } }).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
-  }, [jql, spaces.length]);
+  }, [q, spaces.length]);
 
   const space = spaces.find((p) => p.key === spaceKey);
-  const run = (q: string) => setQuery("jql", q.trim(), false);
-  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("jirafhir.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
+  const run = (q: string) => setQuery("q", q.trim(), false);
+  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("stoke.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
   const shown = COLS.filter((c) => cols.includes(c.id));
-  const order = currentOrder(jql);
+  const order = currentOrder(q);
   const more = async () => {
     if (!next) return;
     const b = await fhir("GET", next.replace(/^.*?\/fhir\/?/, ""));
@@ -105,7 +105,7 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
     const r = await attempt("Could not save the filter", () => fhir("POST", "Basic", {
       resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: name },
       author: { reference: `Practitioner/${me}` },
-      extension: [{ url: EXT.jql, valueString: jql }],
+      extension: [{ url: EXT.query, valueString: q }],
     }));
     if (!r) return;
     setSaved([...saved, toSaved(r)]);
@@ -114,26 +114,26 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
 
   return (
     <div className="page search-page">
-      {naming && <NameFilter jql={jql} onSave={saveFilter} onClose={() => setNaming(false)} />}
+      {naming && <NameFilter q={q} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
         <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
         <PageHeader title={<h1>{spaceKey ? "Issues" : "Search issues"}</h1>} space={spaceKey}
           actions={writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
-          agent={compiled ? searchTarget({ jql, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id }) : undefined}
+          agent={compiled ? searchTarget({ query: q, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id }) : undefined}
           fhir={compiled ? compiled.branches?.[0] ?? compiled.query : undefined} />
         {space && <SpaceTabs space={space} current="list" />}
       </div>
       <div className="search-layout">
         <aside className="filter-panel">
           <div className="filter-group-h">Example searches</div>
-          {JQL_EXAMPLES.map((f) => (
-            <button key={f.name} className={`filter-item ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>{f.name}</button>
+          {QUERY_EXAMPLES.map((f) => (
+            <button key={f.name} className={`filter-item ${q === f.query ? "sel" : ""}`} onClick={() => run(f.query)} title={f.query}>{f.name}</button>
           ))}
           {[["My filters", saved.filter((f) => f.owner === me)], ["Shared by others", saved.filter((f) => f.owner !== me)]].map(([title, list]: any) => list.length > 0 && (
             <React.Fragment key={title}>
               <div className="filter-group-h">{title}</div>
               {list.map((f: SavedFilter) => (
-                <div key={f.id} className={`filter-item saved-filter ${jql === f.jql ? "sel" : ""}`} onClick={() => run(f.jql)} title={f.jql}>
+                <div key={f.id} className={`filter-item saved-filter ${q === f.query ? "sel" : ""}`} onClick={() => run(f.query)} title={f.query}>
                   <div className="row gap-sm">
                     <span className="grow ellipsis">{f.name}</span>
                     {f.owner === me && <button className="icon-btn tiny" title="Delete filter" onClick={async (e) => { e.stopPropagation(); if (!(await attempt("Could not delete the filter", () => fhir("DELETE", `Basic/${f.id}`).then(() => true)))) return; setSaved(saved.filter((x) => x.id !== f.id)); }}><Icon name="trash" size={12} /></button>}
@@ -146,16 +146,16 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
         </aside>
         <div className="search-main">
           <div className="mode-switch">
-            <button className={mode === "basic" ? "on" : ""} onClick={() => { setMode("basic"); localStorage.setItem("jirafhir.searchMode", "basic"); }}>Basic</button>
-            <button className={mode === "jql" ? "on" : ""} onClick={() => { setMode("jql"); localStorage.setItem("jirafhir.searchMode", "jql"); }}>JQL</button>
+            <button className={mode === "basic" ? "on" : ""} onClick={() => { setMode("basic"); localStorage.setItem("stoke.searchMode", "basic"); }}>Basic</button>
+            <button className={mode === "query" ? "on" : ""} onClick={() => { setMode("query"); localStorage.setItem("stoke.searchMode", "query"); }}>Query</button>
           </div>
-          {mode === "basic" ? <BasicBuilder jql={jql} onRun={run} /> : (
-            <form className="jql-form" onSubmit={(e) => { e.preventDefault(); if (!preview.e) run(draft); }}>
-              <div className="jql-box">
-                <JqlEditor value={draft} onChange={setDraft} invalid={Boolean(preview.e)} onSubmit={() => { if (!preview.e) run(draft); }} />
+          {mode === "basic" ? <BasicBuilder q={q} onRun={run} /> : (
+            <form className="query-form" onSubmit={(e) => { e.preventDefault(); if (!preview.e) run(draft); }}>
+              <div className="query-box">
+                <QueryEditor value={draft} onChange={setDraft} invalid={Boolean(preview.e)} onSubmit={() => { if (!preview.e) run(draft); }} />
                 <button className="btn btn-primary" disabled={Boolean(preview.e)}>Search</button>
               </div>
-              <div className="jql-hint">
+              <div className="query-hint">
                 {preview.e ? <span className="err">⚠ {preview.e}</span> : <span className="muted">Type for suggestions (Ctrl+Space to show them) · Tab inserts · Enter searches · OR runs as parallel FHIR searches</span>}
               </div>
             </form>
@@ -168,12 +168,12 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
               {" "}· {(ran.ms / 1000).toFixed(2)} s{compiled?.branches ? (ran.fellBack ? ` · ran as one _filter search` : ` · ${compiled.branches.length} searches merged in the browser`) : ""}
             </span>}
             <div className="grow" />
-            {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} jql={jql} />}
-            {results && results.length > 0 && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="jirafhir.columns" />}
+            {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} q={q} />}
+            {results && results.length > 0 && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="stoke.columns" />}
           </div>
           {results && results.length > 0 && (
             <ListView className="results-table" rows={results.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
-              onOpen={(i) => setQuery("selectedIssue", i.key, false)} sort={order} onSort={(field, dir) => run(withOrder(jql, field, dir))}
+              onOpen={(i) => setQuery("selectedIssue", i.key, false)} sort={order} onSort={(field, dir) => run(withOrder(q, field, dir))}
               selection={writable ? selection : undefined} onRowKey={(e, i) => commonIssueKeys(e, i, () => setQuery("selectedIssue", i.key, false))} />
           )}
           {results && !results.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3><p className="muted">Try one of the example searches.</p></div>}
@@ -205,7 +205,7 @@ function CompiledQuery({ c }: { c: Compiled }) {
   );
 }
 
-// Result table columns; `sort` is the JQL ORDER BY field a header click writes.
+// Result table columns; `sort` is the query's ORDER BY field a header click writes.
 const COLS: Column<Issue>[] = [
   { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => <td><TypeIcon type={i.type} /></td> },
   { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td> },
@@ -222,18 +222,18 @@ const COLS: Column<Issue>[] = [
 const DEFAULT_COLS = ["type", "key", "summary", "assignee", "priority", "status", "labels", "updated"];
 
 const ORDER_RE = /\s*\bORDER\s+BY\s+([\s\S]*)$/i;
-function currentOrder(jql: string): { field: string; dir: "asc" | "desc" } {
-  const m = jql.match(ORDER_RE)?.[1].trim().match(/^(\w+)(?:\s+(asc|desc))?/i);
+function currentOrder(q: string): { field: string; dir: "asc" | "desc" } {
+  const m = q.match(ORDER_RE)?.[1].trim().match(/^(\w+)(?:\s+(asc|desc))?/i);
   return m ? { field: m[1].toLowerCase(), dir: (m[2]?.toLowerCase() as any) ?? "asc" } : { field: "updated", dir: "desc" };
 }
 /** Clicking a header: the same field flips direction; a new field starts newest / highest first for dates. */
-function withOrder(jql: string, field: string, dir: "asc" | "desc" | null) {
+function withOrder(q: string, field: string, dir: "asc" | "desc" | null) {
   const next = dir ? (dir === "asc" ? "DESC" : "ASC") : ["created", "updated", "due"].includes(field) ? "DESC" : "ASC";
-  return `${jql.replace(ORDER_RE, "").trim()} ORDER BY ${field} ${next}`.trim();
+  return `${q.replace(ORDER_RE, "").trim()} ORDER BY ${field} ${next}`.trim();
 }
 
 /** Download every result (all pages) as CSV, or as the FHIR Bundle of Tasks. */
-function ExportMenu({ compiled, jql }: { compiled: Compiled; jql: string }) {
+function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
   const [busy, setBusy] = useState(false);
   const users = useStore((s) => s.users);
   const sprintName = (id?: string) => (id ? Object.values(getState().data).flatMap((d) => d.sprints).find((s) => s.id === id)?.name ?? id : "");
@@ -261,7 +261,7 @@ function ExportMenu({ compiled, jql }: { compiled: Compiled; jql: string }) {
       const tasks = await fetchAll();
       const stamp = new Date().toISOString().slice(0, 10);
       if (kind === "bundle") {
-        download(`jirafhir-${stamp}.json`, "application/fhir+json", JSON.stringify({ resourceType: "Bundle", type: "searchset", total: tasks.length, link: [{ relation: "self", url: `${location.origin}/issues?jql=${encodeURIComponent(jql)}` }], entry: tasks.map((t: any) => ({ fullUrl: `${location.origin}/fhir/Task/${t.id}`, resource: t })) }, null, 2));
+        download(`stoke-${stamp}.json`, "application/fhir+json", JSON.stringify({ resourceType: "Bundle", type: "searchset", total: tasks.length, link: [{ relation: "self", url: `${location.origin}/issues?q=${encodeURIComponent(q)}` }], entry: tasks.map((t: any) => ({ fullUrl: `${location.origin}/fhir/Task/${t.id}`, resource: t })) }, null, 2));
       } else {
         const user = (id?: string) => (id ? users.get(id)?.name ?? id : "");
         const csv = (v: any) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
@@ -270,7 +270,7 @@ function ExportMenu({ compiled, jql }: { compiled: Compiled; jql: string }) {
           user(i.assignee), user(i.reporter), i.labels.join(" "), sprintName(i.sprint), i.points, i.created, i.updated, i.resolved, i.due, `${location.origin}/browse/${i.key}`,
         ]);
         const head = ["Key", "Summary", "Type", "Status", "Priority", "Assignee", "Reporter", "Labels", "Sprint", "Story points", "Created", "Updated", "Resolved", "Due", "URL"];
-        download(`jirafhir-${stamp}.csv`, "text/csv", [head, ...rows].map((r) => r.map(csv).join(",")).join("\r\n"));
+        download(`stoke-${stamp}.csv`, "text/csv", [head, ...rows].map((r) => r.map(csv).join(",")).join("\r\n"));
       }
     } catch (e: any) {
       toast(`Export failed: ${e.message}`, "error");
@@ -286,25 +286,25 @@ function ExportMenu({ compiled, jql }: { compiled: Compiled; jql: string }) {
 }
 
 function toSaved(b: any): SavedFilter {
-  return { id: b.id, name: b.code?.text ?? "Filter", jql: b.extension?.find((e: any) => e.url === EXT.jql)?.valueString ?? "", owner: b.author?.reference?.replace("Practitioner/", ""), raw: b };
+  return { id: b.id, name: b.code?.text ?? "Filter", query: b.extension?.find((e: any) => e.url === EXT.query)?.valueString ?? "", owner: b.author?.reference?.replace("Practitioner/", ""), raw: b };
 }
 async function loadSaved(): Promise<SavedFilter[]> {
   const rs = await searchAll(`Basic?code=${encodeURIComponent(CS_KIND + "|filter")}&_count=100`, true);
   return rs.map(toSaved);
 }
 
-// Basic mode: pickers that write JQL, so both modes share one query language.
-function BasicBuilder({ jql, onRun }: { jql: string; onRun: (q: string) => void }) {
+// Basic mode: pickers that write a query, so both modes share one query language.
+function BasicBuilder({ q, onRun }: { q: string; onRun: (q: string) => void }) {
   const spaces = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
-  const parsed = useMemo(() => parseBasic(jql), [jql]);
+  const parsed = useMemo(() => parseBasic(q), [q]);
   const [text, setText] = useState(parsed.text);
   useEffect(() => setText(parsed.text), [parsed.text]);
   const emit = (p: typeof parsed) => {
     const cl: string[] = [];
-    const list = (f: string, vs: string[]) => vs.length && cl.push(vs.length === 1 ? `${f} = ${q(vs[0])}` : `${f} in (${vs.map(q).join(", ")})`);
+    const list = (f: string, vs: string[]) => vs.length && cl.push(vs.length === 1 ? `${f} = ${quote(vs[0])}` : `${f} in (${vs.map(quote).join(", ")})`);
     list("project", p.project); list("type", p.type); list("status", p.status); list("assignee", p.assignee); list("priority", p.priority);
-    if (p.text) cl.push(`text ~ ${q(p.text)}`);
+    if (p.text) cl.push(`text ~ ${quote(p.text)}`);
     onRun(`${cl.join(" AND ")} ORDER BY updated DESC`.trim());
   };
   const toggle = (k: keyof typeof parsed, v: string) => {
@@ -322,14 +322,14 @@ function BasicBuilder({ jql, onRun }: { jql: string; onRun: (q: string) => void 
       <form className="search-box" onSubmit={(e) => { e.preventDefault(); emit({ ...parsed, text }); }}>
         <Icon name="search" /><input placeholder="Contains text" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => text !== parsed.text && emit({ ...parsed, text })} aria-label="Contains text" />
       </form>
-      {parsed.unsupported && <span className="muted small">This query uses JQL the basic view can't show; switch to JQL to edit it.</span>}
+      {parsed.unsupported && <span className="muted small">The basic view can't show this query; switch to Query to edit it.</span>}
     </div>
   );
 }
-const q = (v: string) => (/^[\w.()@-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
-function parseBasic(jql: string) {
+const quote = (v: string) => (/^[\w.()@-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
+function parseBasic(q: string) {
   const out = { project: [] as string[], type: [] as string[], status: [] as string[], assignee: [] as string[], priority: [] as string[], text: "", unsupported: false };
-  const body = jql.replace(/\s+ORDER BY[\s\S]*$/i, "").trim();
+  const body = q.replace(/\s+ORDER BY[\s\S]*$/i, "").trim();
   if (!body) return out;
   if (/\bOR\b/i.test(body)) return { ...out, unsupported: true };
   for (const part of body.split(/\s+AND\s+/i)) {
@@ -344,7 +344,7 @@ function parseBasic(jql: string) {
   return out;
 }
 
-function NameFilter({ jql, onSave, onClose }: { jql: string; onSave: (name: string) => void; onClose: () => void }) {
+function NameFilter({ q, onSave, onClose }: { q: string; onSave: (name: string) => void; onClose: () => void }) {
   const [name, setName] = useState("");
   return (
     <Modal onClose={onClose} label="Save filter" width={520}>
@@ -354,7 +354,7 @@ function NameFilter({ jql, onSave, onClose }: { jql: string; onSave: (name: stri
           <label htmlFor="f-name">Name</label>
           <input id="f-name" autoFocus className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. My open bugs" />
           <label>Query</label>
-          <code className="filter-jql">{jql}</code>
+          <code className="filter-query">{q}</code>
         </div>
         <div className="modal-foot"><span className="muted small">Stored as a FHIR Basic resource (code = filter)</span><div className="grow" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>

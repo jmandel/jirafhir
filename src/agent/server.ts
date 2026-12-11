@@ -198,11 +198,11 @@ export function agentAuth(d: Deps) {
    * GET  /auth/agent-tokens                                  your tokens, with the writes each made
    * POST /auth/agent-tokens/<id>/revoke                      revoke one
    * POST /auth/agent-tokens/revoke-all                       revoke all of yours
-   * The user is whoever the request acts as (GitHub session or X-JiraFHIR-Acting-As).
+   * The user is whoever the request acts as (GitHub session or X-Stoke-Acting-As).
    */
   async function route(req: Request, user: string | undefined): Promise<Response> {
     if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself");
-    if (!user) return err(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) first");
+    if (!user) return err(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) first");
     if (!d.pepper) return err(503, "Agent tokens are disabled: the server has no SESSION_SECRET");
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {

@@ -1,7 +1,7 @@
 // What the agent menu hands over for each kind of object: its prompt builder, the token scopes
 // that fit it (narrowest first), its main request as curl and its /llms-full.txt section.
 // Pure; pages build one of these and pass it to <AgentMenu target={…} />.
-import type { Compiled } from "../jql";
+import type { Compiled } from "../query";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
 import type { LlmsSection } from "./llms-sections";
@@ -14,7 +14,7 @@ export interface AgentTarget {
   /** Token scopes that fit it, narrowest first, each with a name for toasts ("the issue SIG-4"). "account" is always offered after these. */
   scopes: TargetScope[];
   prompt: (c: PromptContext) => string;
-  /** The object's main request, as curl (the token comes from $JIRAFHIR_TOKEN). */
+  /** The object's main request, as curl (the token comes from $STOKE_TOKEN). */
   curl: (origin: string) => string;
   section: LlmsSection;
   /** The prompt can include a "subscribe to changes" block (PromptContext.subscribe). */
@@ -107,8 +107,8 @@ export function pageTarget(x: PagePromptInput): AgentTarget {
   };
 }
 
-/** A JQL search's results. `spaceId`: when the search is within one space. */
-export function searchTarget(x: { jql: string; compiled: Compiled; total?: number; spaceKey?: string; spaceId?: string }): AgentTarget {
+/** A query's results. `spaceId`: when the search is within one space. */
+export function searchTarget(x: { query: string; compiled: Compiled; total?: number; spaceKey?: string; spaceId?: string }): AgentTarget {
   const first = x.compiled.branches?.[0] ?? x.compiled.query;
   return {
     what: "search results",
@@ -116,7 +116,7 @@ export function searchTarget(x: { jql: string; compiled: Compiled; total?: numbe
     scopes: x.spaceId ? [{ value: `space:${x.spaceId}`, name: `the space ${x.spaceKey ?? x.spaceId}` }] : [],
     prompt: (c) => searchPrompt(c, x),
     curl: (o) => curlFor("GET", `${F(o)}/${first}`),
-    section: "jql",
+    section: "query",
   };
 }
 
@@ -134,6 +134,6 @@ export function consoleTarget(x: { path: string; resourceType?: string; total?: 
 
 /** The How it works page: the whole site. */
 export function aboutTarget(): AgentTarget {
-  return { what: "JiraFHIR", title: "How it works", scopes: [], prompt: aboutPrompt, curl: (o) => curlFor("GET", `${o}/llms-full.txt`), section: "overview" };
+  return { what: "Stoke", title: "How it works", scopes: [], prompt: aboutPrompt, curl: (o) => curlFor("GET", `${o}/llms-full.txt`), section: "overview" };
 }
 

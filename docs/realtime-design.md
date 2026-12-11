@@ -83,7 +83,7 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
 
 ## 4. Writes: field-level, conflict-light
 
-- **Structured fields save immediately, one field at a time (Jira-style).** Status, assignee, priority, labels, links, sprint, due date, single-answer form items.
+- **Structured fields save immediately, one field at a time.** Status, assignee, priority, labels, links, sprint, due date, single-answer form items.
 - **PATCH through the proxy:**
   - Accept **JSON Patch** (with `test` preconditions) and **FHIRPath Patch** (addressed by expression).
   - The proxy reads the current version, applies the patch to compute the result, runs the write rules on the **result**, then forwards with `If-Match` on the version it checked, retrying on a race.
@@ -130,7 +130,7 @@ Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Sub
 - **Wiki features that reuse this round's mechanisms:**
   - section-anchored and text-range comments (Communication + an anchor extension)
   - `[[Page]]` and `SIG-23` links (both directions via `link-target`)
-  - live embeds: a JQL issue list, a form, a Connectathon dashboard
+  - live embeds: a query's issue list, a form, a Connectathon dashboard
   - templates (a page from a template Composition)
   - full-text search (`_text` / custom SearchParameters)
   - restore a version; diff two versions by section

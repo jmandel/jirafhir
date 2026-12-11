@@ -79,7 +79,7 @@ export function TokensPage() {
 
 function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const spaces = useStore((s) => s.spaces);
-  const [label, setLabel] = useState(() => localStorage.getItem("jirafhir.agentLabel") || DEFAULT_LABEL);
+  const [label, setLabel] = useState(() => localStorage.getItem("stoke.agentLabel") || DEFAULT_LABEL);
   const [kind, setKind] = useState<"space" | "issue" | "form" | "account">("space");
   const [space, setSpace] = useState(spaces[0]?.id ?? "");
   const [value, setValue] = useState("");
@@ -108,7 +108,7 @@ function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: (
       <div className="modal-head"><h2>{made ? "Token created" : "Create an agent token"}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
       <div className="modal-body">
         {made ? <>
-          <p>Copy it now: it is shown only once (JiraFHIR keeps a keyed hash, not the token).</p>
+          <p>Copy it now: it is shown only once (Stoke keeps a keyed hash, not the token).</p>
           <div className="token-secret"><code>{made.token}</code></div>
           <p className="small muted">Send it as <code>Authorization: Bearer …</code>. Scope <code>{made.scope}</code>, valid until {day(made.expires)}.</p>
         </> : (

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
 import { igpBugReport, signatureReport } from "../forms/samples";
-import { compileJql } from "../jql";
+import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
 import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
@@ -10,7 +10,7 @@ import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePr
 const O = "https://jf.test";
 const form = (): Questionnaire => ({ ...igpBugReport(), id: "igp-bug" });
 const withToken = (scope: string): PromptContext => ({ origin: O, token: TOKEN_PLACEHOLDER, scope, ownerName: "Demo User", label: "Claude in VS Code", expires: "2027-12-11T00:00:00Z" });
-const SECTIONS = ["# About JiraFHIR", "# This page", "# Goal", "# Access", "# Requests", "# Rules", "# Get told about changes", "# Verify"];
+const SECTIONS = ["# About Stoke", "# This page", "# Goal", "# Access", "# Requests", "# Rules", "# Get told about changes", "# Verify"];
 /** Every ```http block's JSON body. */
 const bodies = (p: string) => [...p.matchAll(/```http\n[\s\S]*?\n\n(\{[\s\S]*?\n\})\n```/g)].map((m) => JSON.parse(m[1]));
 /** Leaf string values of a JSON value. */
@@ -115,10 +115,10 @@ describe("other prompts", () => {
   });
   test("search: one query, and OR branches", () => {
     const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k };
-    const one = searchPrompt({ origin: O }, { jql: "type = Bug", compiled: compileJql("type = Bug", ctx) });
+    const one = searchPrompt({ origin: O }, { query: "type = Bug", compiled: compileQuery("type = Bug", ctx) });
     expect(one).toContain(`GET ${O}/fhir/Task?`);
     const q = "(project = A AND type = Bug) OR (project = B AND type = Story)";
-    const two = searchPrompt({ origin: O }, { jql: q, compiled: compileJql(q, ctx) });
+    const two = searchPrompt({ origin: O }, { query: q, compiled: compileQuery(q, ctx) });
     expect(two).toContain("Branch 1 of 2");
   });
   test("console and about", () => {
@@ -132,7 +132,7 @@ describe("other prompts", () => {
   });
   test("curl puts the token in a header from the environment", () => {
     const c = curlFor("POST", `${O}/fhir/Communication`, { body: { a: 1 }, auth: true });
-    expect(c).toContain('Authorization: Bearer $JIRAFHIR_TOKEN');
+    expect(c).toContain('Authorization: Bearer $STOKE_TOKEN');
     expect(c).not.toContain("jft_");
   });
 });
@@ -182,7 +182,7 @@ describe("subscribe to changes", () => {
   test("issue: object-activity on the Task, read as a stream with the token", () => {
     const p = issuePrompt({ ...withToken("issue:t42"), subscribe: "sse" }, { task, key: "SIG-4", summary: "x" });
     const s = subOf(p);
-    expect(s.criteria).toBe("https://jirafhir.exe.xyz/fhir/SubscriptionTopic/object-activity");
+    expect(s.criteria).toBe("https://stoke.exe.xyz/fhir/SubscriptionTopic/object-activity");
     expect(s._criteria.extension[0].valueString).toBe("focus=Task/t42");
     expect(s.channel._type.extension[0].valueCoding.code).toBe("sse");
     expect(p).toContain(`curl -sN '${O}/fhir/$stream?subscription=<id from the POST>' -H 'Authorization: Bearer ${TOKEN_PLACEHOLDER}'`);
@@ -225,8 +225,8 @@ describe("page prompt", () => {
 describe("onboarding prompt", () => {
   const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, status: "ready", priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
   const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIG-4", summary: "Fix it" });
-  test("says what JiraFHIR is, links the guide and the section, and describes the page and its state", () => {
-    expect(p).toContain("JiraFHIR is a Jira-style workspace");
+  test("says what Stoke is, links the guide and the section, and describes the page and its state", () => {
+    expect(p).toContain("Stoke is a workspace");
     expect(p).toContain(`${O}/llms.txt`);
     expect(p).toContain(`${O}/llms-full.txt?section=issues`);
     expect(p).toContain("The issue SIG-4, “Fix it” in the space SIG");

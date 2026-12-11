@@ -206,7 +206,7 @@ export function presenceService(d: Deps) {
     const header = {
       resourceType: "MessageHeader", id: hid,
       eventCoding: { system: CS_PRESENCE, code: m.state, display: PRESENCE_DISPLAY[m.state] },
-      source: { name: m.source || "client", endpoint: `urn:jirafhir:session:${m.session}` },
+      source: { name: m.source || "client", endpoint: `urn:stoke:session:${m.session}` },
       sender: { reference: `Practitioner/${who}`, display: whoName },
       focus: [{ reference: `urn:uuid:${pid}` }],
     };
@@ -225,7 +225,7 @@ export function presenceService(d: Deps) {
       entry: [
         { fullUrl: `urn:uuid:${randomUUID()}`, resource: {
           resourceType: "MessageHeader", eventCoding: header.eventCoding,
-          source: { name: "JiraFHIR", endpoint: "urn:jirafhir:proxy" },
+          source: { name: "Stoke", endpoint: "urn:stoke:proxy" },
           response: { identifier: id, code: "ok" },
           focus: [{ reference: `urn:uuid:${pid}` }],
         } },

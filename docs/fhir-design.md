@@ -1,6 +1,6 @@
-# JiraFHIR: a Jira clone on a plain FHIR server
+# Stoke: a workspace on a plain FHIR server
 
-https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
+https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
 
 ## Architecture
 
@@ -14,7 +14,7 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
     - Forms (Questionnaire): only the owner may edit, version or delete one. `url` and `version` never change in place; a new version is a new resource with the same `url`, added only by the owner. A form with responses can't be deleted (retire it).
     - Wiki pages (Composition): any account creates pages and writes a page's shared draft; a published page changes only through `$publish` (the draft becomes the page's next version, in one transaction whose Provenance names the publisher and every contributor). Space, type and category never change; author, attester, date and the narrative are stamped.
     - Responses (QuestionnaireResponse): the form must exist and be active. Only the author may update one: in-progress → completed, completed → amended. The author or the form's owner may delete it. Without an account, only a submitted (completed) response to a public form is accepted.
-  - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by, `Communication.sender`, a saved filter's `author`, a new form's `form-owner` and `publisher`, and a response's `author` ("Anonymous" for a public form answered without an account).
+  - **Identity stamping:** whoever you're acting as (`X-Stoke-Acting-As`) is written into `Task` modified-by, `Communication.sender`, a saved filter's `author`, a new form's `form-owner` and `publisher`, and a response's `author` ("Anonymous" for a public form answered without an account).
   - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to Done and (2) for a form with the `form-creates-issue` mapping, the counter bump and the new issue (below).
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
@@ -33,14 +33,14 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 
 ## Resource mappings
 
-| Jira concept | FHIR | Detail |
+| Concept | FHIR | Detail |
 |---|---|---|
 | Issue | `Task` | One resource per issue (table below) |
 | Comment | `Communication` | `partOf` → Task (or any other resource), `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown), `recipient` → each @-mentioned Practitioner |
 | User / account | `Practitioner` | `name.text`, optional GitHub login (extension + identifier) and avatar in `photo`. Anyone can pick or create one; no passwords |
-| Space (Jira's project) | `Group` (`type` practitioner, `actual` true) | `identifier` = space key, `name`, `member.entity` → each Practitioner who reported, was assigned or commented there; extensions for description, lead, colour, source, issue counter |
+| Space | `Group` (`type` practitioner, `actual` true) | `identifier` = space key, `name`, `member.entity` → each Practitioner who reported, was assigned or commented there; extensions for description, lead, colour, source, issue counter |
 | Sprint | `Basic` (code `sprint`) | `subject` → the space's Group; extensions for state (future/active/closed), period, goal |
-| Saved filter | `Basic` (code `filter`) | `code.text` = name, `author` → Practitioner, extension holds the JQL text |
+| Saved filter | `Basic` (code `filter`) | `code.text` = name, `author` → Practitioner, extension holds the query text |
 | Activity / history | `Task/_history` | Versions diffed in the browser ("X changed Status: To Do → In Progress") |
 | Audit record | `Provenance` | One per write: `target` = the exact version written (`Task/x/_history/7`), `agent.who` = the acting Practitioner, `activity` = CREATE or UPDATE (v3-DataOperation), `recorded` = when |
 | Burndown | `Task/_history?_since=<sprint start>` | Type-level history replayed day by day |
@@ -52,7 +52,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Wiki page | `Composition` (`type` wiki\|wiki-page; a template: wiki\|wiki-template) | `subject` → the space Group, `title`, `status` final (amended after a publish), `author` = everyone who wrote it, `attester` (official) = who published this version, `date`; `section[]` with `title`, optional `code` (summary, links, description, roles/role, scenarios/scenario, key-dates, details), the Markdown in `section-markdown` and a generated `text`; `parent-page` + `page-order` for the tree; `from-template` (uri Composition/x/_history/n). The shared draft is `Composition/<id>-draft` (preliminary, `draft-of` → the page); `POST Composition/<id>/$publish` makes it the page's next version. Markdown ↔ sections: docs/realtime-design.md §6 |
 | Track page / event page | The space's home page: a wiki page with `category` wiki\|home (`Composition/page-<Group id>`) | Track pages are copies of the event's Track page template; their `## Roles` and `## Scenarios` entries are the sign-up choices |
 | Participation (sign-up) | `QuestionnaireResponse` (subject = track Group, `author` → Practitioner) to the track's Participation `Questionnaire` (`connectathon-form` = participation; roles and scenarios as answer options) | One per system; only its author may change or withdraw it. The participants list is made from these |
-| Decision | `Task` (issue type `decision`) | An issue in the track space: the question in `description`, options, decision, rationale and evidence in `note`; Done = decided. `type = Decision` in JQL |
+| Decision | `Task` (issue type `decision`) | An issue in the track space: the question in `description`, options, decision, rationale and evidence in `note`; Done = decided. `type = Decision` in a query |
 
 **Issue → Task**
 
@@ -80,7 +80,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 
 A link is stored once, as an `issue-link` extension on the issue it was made from. Its target is a Reference to any resource: usually another issue, but it may be a space, a form or a response. The other side finds it with `Task?link-target={Type}/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
 
-**Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
+**Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://stoke.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
 - CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type` (including `fill-form`, a form request), `issue-field` (what a form answer can fill), `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
 - A StructureDefinition for each extension, with its context (Task, Basic, Group, Practitioner, Questionnaire or QuestionnaireResponse), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource). `form-creates-issue` is complex too: `space`, then `field` (`target`, `linkId`, `template`, `value`, `map` with `from`/`to`), `label` and `appendAnswers`.
 - An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
@@ -96,12 +96,12 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 
 - **Search:**
   - token, reference and string searches, with `:contains`, `:not` and `:missing`
-  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIG-1` (JQL `parent = SIG-1`, resolved by the server)
-  - reverse chaining: `_has:Communication:part-of:sender=…` (JQL `commenter = x`) and `_has:Communication:part-of:recipient=…` (JQL `mentioned = x`)
+  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIG-1` (query `parent = SIG-1`, resolved by the server)
+  - reverse chaining: `_has:Communication:part-of:sender=…` (query `commenter = x`) and `_has:Communication:part-of:recipient=…` (query `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
   - `Task/_history?_since=…` polled every 7 s for the live board: it returns new versions and deletions alike (a DELETE leaves a version with no resource)
-- **JQL:**
+- **Query language** (`src/query.ts`):
   - A query using only AND compiles to ordinary search parameters (OR within one field becomes a comma list).
   - `NOT` is pushed down onto the clauses, and the query is expanded into an OR of AND-only branches. Each branch is an ordinary search; the branches run in parallel, the browser unions their ids, and one `Task?_id=…&_sort=…` search sorts, counts and pages the result. The compiled view lists every search.
   - Only a query with more than eight branches falls back to a single `_filter` search.
@@ -121,9 +121,9 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - Deleting an issue removes the Task, its Communications and their Provenance together; links other issues have to it are removed by value with PATCH entries in the same Bundle.
 - **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. History works the same for any resource type: the History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
   - A PATCH's Provenance carries the patch document (`provenance-patch` extension: format and the JSON).
-  - **Compare** diffs any two versions field by field (with a line diff of the description). **Restore this version** is `PUT Type/id` with `X-JiraFHIR-Restore-From: <versionId>`: the proxy reads that version, runs the usual rules on it (so a restore the rules forbid is refused) and records the restore in Provenance (`restored-from` = `Type/id/_history/n` as a uri, because HAPI strips versions from stored references; `entity` role source).
+  - **Compare** diffs any two versions field by field (with a line diff of the description). **Restore this version** is `PUT Type/id` with `X-Stoke-Restore-From: <versionId>`: the proxy reads that version, runs the usual rules on it (so a restore the rules forbid is refused) and records the restore in Provenance (`restored-from` = `Type/id/_history/n` as a uri, because HAPI strips versions from stored references; `entity` role source).
   - **Blame:** issue Details show who last changed each field and when (from the Task's versions: modified-by, the agent-via stamp, and the Provenance), e.g. "by Lloyd via agent (Claude) · 3h ago".
-  - **Changed since you last looked:** the last version each person saw of each issue is kept in their browser (localStorage `jirafhir.seen.<person>.Task/<id>`); fields others (or their agents) changed since are highlighted, and those versions are tagged "new" in History.
+  - **Changed since you last looked:** the last version each person saw of each issue is kept in their browser (localStorage `stoke.seen.<person>.Task/<id>`); fields others (or their agents) changed since are highlighted, and those versions are tagged "new" in History.
 
 ## Rich text
 
@@ -143,31 +143,31 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 **Limits**
 - References in prose are text, not FHIR `Reference`s. Only the explicit issue links (extension) and mentions (`Communication.recipient`) are machine-readable, and descriptions have no recipient equivalent, so mentions there aren't searchable.
 - There are no attachments. Images must be external URLs, although `Attachment` / `DocumentReference` / `Binary` would fit.
-- Task-list checkboxes are read-only. There's no syntax highlighting, and Jira wiki markup and emoji shortcodes aren't supported.
+- Task-list checkboxes are read-only. There's no syntax highlighting, and other wiki markups and emoji shortcodes aren't supported.
 
 ## How it worked
 
 **Fit well**
-- `Task` maps onto a Jira issue closely. Status, owner, requester, partOf, priority, code and groupIdentifier cover most of what a board needs, and most fields are searchable out of the box.
+- `Task` maps onto an issue closely. Status, owner, requester, partOf, priority, code and groupIdentifier cover most of what a board needs, and most fields are searchable out of the box.
 - Versioning, `If-Match` and transactions gave concurrency safety, atomic bulk moves and full history essentially free.
-- Chaining, `_has` and `_filter` made a credible JQL possible with no query engine of our own. Typical searches take 0.1–0.2 s.
+- Chaining, `_has` and `_filter` made a credible query language possible with no query engine of our own. Typical searches take 0.1–0.2 s.
 - Extensions plus custom SearchParameters filled the gaps (sprint, label, summary text) without changing the server.
 
 **Friction**
 - **`Basic` as a catch-all:** sprints and filters have no real FHIR home, so they're `Basic` resources whose meaning lives entirely in extensions. Projects started that way too; they are now `Group`s (spaces), which gives them real membership and lets an R4 `Questionnaire.useContext` point at one.
 - **Missing search parameters in R4:** there are none for `Task.description` or `Communication.about`. Summary search needed a custom parameter, and comments use `partOf` rather than the semantically better `about`.
-- **Only four priority codes:** `Task.priority` can't represent Jira's five levels.
+- **Only four priority codes:** `Task.priority` can't represent five levels.
 - **HAPI merges `meta.tag` on update,** so a removed label would stick. Labels moved to an extension.
 - **`_filter` limits on HAPI:**
   - It has no `not(…)` and doesn't handle chaining, `_has`, `:missing`, `_lastUpdated` or `identifier`. Those clauses can only appear ANDed at the top level of a query.
-  - It is slow: on ~270 Tasks an OR of two plain clauses took 0.6–1.6 s and an OR of ANDs 9–10 s, where each branch as a plain search takes 10–20 ms. JQL therefore runs OR as parallel plain searches (above).
+  - It is slow: on ~270 Tasks an OR of two plain clauses took 0.6–1.6 s and an OR of ANDs 9–10 s, where each branch as a plain search takes 10–20 ms. The query language therefore runs OR as parallel plain searches (above).
 - **HAPI defaults that needed changing:**
   - Search results are cached for 60 s, which made the board stale until caching was disabled.
   - A plain instance `_history` caches its version count for about a minute, so a re-read right after an edit came back short. The History tab adds `_since`, which is not cached.
   - Referential integrity blocks deleting a Task that comments or Provenance still reference, hence the transaction delete. Deleting an issue therefore deletes its audit records, though the Task's `_history` remains.
 - **Server-assigned timestamps:** imported data can't carry real past history, so the burndown starts at import time. `Communication.sent` is client-set, which preserved GitHub timestamps but also allows backdating.
 - **No server-side aggregation:** reports are computed in the browser from search results.
-- **Rank isn't searchable or sortable without another custom parameter.** JQL `ORDER BY rank` now uses one; the backlog still orders client-side.
+- **Rank isn't searchable or sortable without another custom parameter.** `ORDER BY rank` now uses one; the backlog still orders client-side.
 - **Adding a SearchParameter to a loaded server needs `$reindex`:** HAPI indexes a resource only when it is written, and a no-op PUT doesn't count. The reindex job ran at about 1–2 resources a second.
 - **Authorization isn't FHIR's job:** the write rules and author stamping live in the proxy. The proxy reads the stored resource before each update or delete to check who owns it.
 - **Validation of free-text codes:** HAPI doesn't look codes up in a `fragment` CodeSystem, so `$validate` warns about every label.

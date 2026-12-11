@@ -82,7 +82,7 @@ export function AgentMenu({ target }: { target: AgentTarget }) {
     } catch (e: any) { toast(`Could not create the token: ${e.message}`, "error"); }
   };
   const copyCurl = async () => {
-    try { await copyText(target.curl(location.origin)); toast("Copied the curl command (set JIRAFHIR_TOKEN for writes)", "success"); }
+    try { await copyText(target.curl(location.origin)); toast("Copied the curl command (set STOKE_TOKEN for writes)", "success"); }
     catch (e: any) { toast(`Could not copy: ${e.message}`, "error"); }
   };
   const hint = !owner.signedIn ? "Without a token: choose an account for write access"
@@ -148,7 +148,7 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
               <ul className="small">
                 <li>Scope <code>{done.scope}</code>: {scopeSummary(done.scope)}.</li>
                 <li>Valid until {shortDate(done.expires)}. Its writes show as “{owner.name} via agent ({done.label})”.</li>
-                <li>The token is in the copied text only; JiraFHIR stores just a keyed hash of it. Revoke it any time under <Link to="/settings/agent-tokens" onClick={onClose}>Agent tokens</Link>.</li>
+                <li>The token is in the copied text only; Stoke stores just a keyed hash of it. Revoke it any time under <Link to="/settings/agent-tokens" onClick={onClose}>Agent tokens</Link>.</li>
               </ul>
             </>}
           </div>

@@ -1,4 +1,4 @@
-// Mapping between Jira concepts and plain FHIR R4 resources.
+// Mapping between workspace concepts and plain FHIR R4 resources.
 //
 //   Space    -> Group (type=practitioner, actual=true), identifier = space key, member = Practitioner
 //   Sprint   -> Basic (code=sprint), subject = the space's Group
@@ -7,8 +7,8 @@
 //   Comment  -> Communication (partOf = Task, or any other resource)
 //   Activity -> Task/_history (version diffs)
 
-export const BASE = "https://jirafhir.exe.xyz/fhir";
-export const NS = "https://jirafhir.exe.xyz/fhir";
+export const BASE = "https://stoke.exe.xyz/fhir";
+export const NS = "https://stoke.exe.xyz/fhir";
 export const CS_KIND = `${NS}/CodeSystem/kind`;
 export const CS_ISSUE_TYPE = `${NS}/CodeSystem/issue-type`;
 export const CS_COLUMN = `${NS}/CodeSystem/workflow-column`;
@@ -38,7 +38,7 @@ export const EXT = {
   sprintPeriod: `${NS}/StructureDefinition/sprint-period`,
   githubLogin: `${NS}/StructureDefinition/github-login`,
   label: `${NS}/StructureDefinition/label`,
-  jql: `${NS}/StructureDefinition/jql`,
+  query: `${NS}/StructureDefinition/query`,
   modifiedBy: `${NS}/StructureDefinition/modified-by`,
   /** On Provenance: the patch (JSON Patch or FHIRPath Patch) a PATCH request sent; parts format (code) and document (string). */
   patch: `${NS}/StructureDefinition/provenance-patch`,
@@ -84,7 +84,7 @@ export const ISSUE_TYPES: { id: IssueType; name: string }[] = [
 /** Issue types a person can pick when creating or retyping an issue. */
 export const PICKABLE_TYPES = ISSUE_TYPES.filter((t) => t.id !== "fill-form");
 
-// Task.priority only has four codes; Jira's labels sit on top of them.
+// Task.priority only has four codes; the five-level labels sit on top of them.
 export type Priority = "stat" | "asap" | "urgent" | "routine";
 export const PRIORITIES: { id: Priority; name: string }[] = [
   { id: "stat", name: "Highest" },

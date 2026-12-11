@@ -12,7 +12,7 @@ import { ViaAgent } from "../../agent/AgentMenu";
 import { useLive } from "../../live/client";
 import { viaOf } from "../../agent/model";
 
-export const SHOW_HISTORY = "jirafhir:show-history";
+export const SHOW_HISTORY = "stoke:show-history";
 
 /**
  * The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x").

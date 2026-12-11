@@ -1,7 +1,7 @@
 // Publishes the conformance resources the data refers to: CodeSystems and ValueSets
 // for every coded value, a StructureDefinition for every extension, and an "issue"
 // profile on Task. Each canonical URL resolves on this server, e.g.
-// https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint is StructureDefinition/sprint.
+// https://stoke.exe.xyz/fhir/StructureDefinition/sprint is StructureDefinition/sprint.
 // Safe to re-run: everything is a PUT with a fixed id.
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
 import {
@@ -24,7 +24,7 @@ const CS_ISSUE_FIELD = `${NS}/CodeSystem/issue-field`;
 const CS_MEMBER_ROLE = `${NS}/CodeSystem/member-role`;
 const CS_FORM_ROLE = `${NS}/CodeSystem/connectathon-form`;
 const DATE = "2026-12-11";
-const PUBLISHER = "JiraFHIR";
+const PUBLISHER = "Stoke";
 
 async function fhir(method: string, path: string, body?: any) {
   const r = await fetch(`${FHIR}/${path}`, {
@@ -67,11 +67,11 @@ const LINK_TYPES: Code[] = [
 
 const codeSystems = [
   // Spaces were Basic resources with code "project" until Dec 2026; they are Groups now.
-  codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in JiraFHIR, in Basic.code.", [
+  codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in Stoke, in Basic.code.", [
     { code: "sprint", display: "Sprint", definition: "A sprint: subject is the space's Group; extensions hold its state, period and goal." },
-    { code: "filter", display: "Saved filter", definition: "A saved JQL search: code.text is its name, author its owner, and the jql extension its query." },
+    { code: "filter", display: "Saved filter", definition: "A saved search: code.text is its name, author its owner, and the query extension its query text." },
   ]),
-  codeSystem(CS_ISSUE_TYPE, "Issue type", "Jira issue types, carried in Task.code.",
+  codeSystem(CS_ISSUE_TYPE, "Issue type", "Issue types, carried in Task.code.",
     ISSUE_TYPES.map((t) => ({
       code: t.id, display: t.name,
       ...(t.id === "decision" ? { definition: "An open question to settle (a connectathon decision item): the question in Task.description, options, decision, rationale and source evidence in the note. Done means decided." } : {}),
@@ -88,7 +88,7 @@ const codeSystems = [
   codeSystem(CS_MEMBER_ROLE, "Space member role", "A member's role in a space, in the member-role extension on Group.member.", [
     { code: "lead", display: "Lead", definition: "Leads the space (a connectathon track lead)." },
   ]),
-  codeSystem(CS_FORM_ROLE, "Connectathon form", "What a Questionnaire is in the connectathon model, in the connectathon-form extension. The JiraFHIR proxy applies per-role rules to their responses.", [
+  codeSystem(CS_FORM_ROLE, "Connectathon form", "What a Questionnaire is in the connectathon model, in the connectathon-form extension. The Stoke proxy applies per-role rules to their responses.", [
     { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it. Its choices are the roles and scenarios on the track page, and the proxy rewrites it when that page is published." },
   ]),
   codeSystem(CS_WIKI, "Wiki page codes", "Codes for wiki pages (Composition): the page type (Composition.type), the home-page category (Composition.category) and the coded sections (Composition.section.code).", [
@@ -103,7 +103,7 @@ const codeSystems = [
     COLUMNS.map((c) => ({ code: c.id, display: c.name, property: [{ code: "task-status", valueCode: c.taskStatus }, { code: "category", valueCode: c.category }] })),
     { property: [
       { code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written alongside this column", type: "code" },
-      { code: "category", description: "Jira status category: new, indeterminate or done", type: "code" },
+      { code: "category", description: "Status category: new, indeterminate or done", type: "code" },
     ] }),
   codeSystem(CS_LINK_TYPE, "Issue link type", "How two issues are linked, in the type part of the issue-link extension.", LINK_TYPES),
   codeSystem(CS_SPRINT_STATE, "Sprint state", "Where a sprint is in its life cycle, in the sprint-state extension.", [
@@ -134,7 +134,7 @@ const defs: ExtDef[] = [
   { url: EXT.points, title: "Story points", description: "Estimate in story points.", context: "Task", max: "1", type: "decimal" },
   { url: EXT.rank, title: "Rank", description: "Order of the issue in the backlog and on the board; lower comes first. A decimal so an issue can be placed between two others without renumbering.", context: "Task", max: "1", type: "decimal" },
   { url: EXT.label, title: "Label", description: "A label on the issue. Repeats, one per label. Searchable as Task?label=.", context: "Task", max: "*", type: "Coding" },
-  { url: EXT.modifiedBy, title: "Last modified by", description: "The Practitioner who saved this version. Stamped by the JiraFHIR proxy on every write; the matching Provenance resource is the full audit record.", context: "Task", max: "1", type: "Reference", targets: ["Practitioner"] },
+  { url: EXT.modifiedBy, title: "Last modified by", description: "The Practitioner who saved this version. Stamped by the Stoke proxy on every write; the matching Provenance resource is the full audit record.", context: "Task", max: "1", type: "Reference", targets: ["Practitioner"] },
   // A space is a Group; its name is Group.name. The URLs say "project" because spaces began as projects.
   { url: EXT.projectDesc, title: "Space description", description: "Description of the space, in Markdown.", context: "Group", max: "1", type: "markdown" },
   { url: EXT.projectLead, title: "Space lead", description: "The space's lead.", context: "Group", max: "1", type: "Reference", targets: ["Practitioner"] },
@@ -144,18 +144,18 @@ const defs: ExtDef[] = [
   { url: EXT.sprintGoal, title: "Sprint goal", description: "What the sprint aims to achieve.", context: "Basic", max: "1", type: "string" },
   { url: EXT.sprintState, title: "Sprint state", description: "future, active or closed. Searchable as Basic?sprint-state=.", context: "Basic", max: "1", type: "code", binding: CS_SPRINT_STATE },
   { url: EXT.sprintPeriod, title: "Sprint period", description: "Start and end dates of the sprint.", context: "Basic", max: "1", type: "Period" },
-  { url: EXT.jql, title: "JQL", description: "The JQL text of a saved filter.", context: "Basic", max: "1", type: "string" },
+  { url: EXT.query, title: "Query", description: "The query text of a saved filter.", context: "Basic", max: "1", type: "string" },
   { url: EXT.githubLogin, title: "GitHub login", description: "The person's GitHub login, used for @mentions and the avatar.", context: "Practitioner", max: "1", type: "string" },
   // Forms (Questionnaire) and their responses.
-  { url: EXT_FORM.owner, title: "Form owner", description: "The person who owns the form: only they may edit it, add a version or delete it. Stamped by the JiraFHIR proxy when the form is created; Questionnaire.publisher holds their name.", context: "Questionnaire", max: "1", type: "Reference", targets: ["Practitioner"] },
+  { url: EXT_FORM.owner, title: "Form owner", description: "The person who owns the form: only they may edit it, add a version or delete it. Stamped by the Stoke proxy when the form is created; Questionnaire.publisher holds their name.", context: "Questionnaire", max: "1", type: "Reference", targets: ["Practitioner"] },
   { url: EXT_FORM.public, title: "Public form", description: "true: anyone with the link may submit a response without an account. The proxy records such responses with author \"Anonymous\" and a Provenance.", context: "Questionnaire", max: "1", type: "boolean" },
-  { url: EXT_FORM.responseIssue, title: "Issue created from this response", description: "The issue (Task) that submitting this response created, for a form with the form-creates-issue mapping. Written only by the JiraFHIR proxy, in the same transaction that creates the Task.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
+  { url: EXT_FORM.responseIssue, title: "Issue created from this response", description: "The issue (Task) that submitting this response created, for a form with the form-creates-issue mapping. Written only by the Stoke proxy, in the same transaction that creates the Task.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
   { url: EXT_FORM.request, title: "Form request answered", description: "The form request (a Task with code fill-form) this response answers. R4 QuestionnaireResponse.basedOn allows only CarePlan and ServiceRequest, so the link to the Task is this extension. Submitting the response moves the Task to Done.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
   // Connectathon (docs/connectathon-design.md).
   { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
   { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
   { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },
-  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: participation (a track's sign-up form). Responses to these forms follow per-role rules in the JiraFHIR proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
+  { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: participation (a track's sign-up form). Responses to these forms follow per-role rules in the Stoke proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
   // wiki pages (src/wiki/model.ts)
   { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
   { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
@@ -231,7 +231,7 @@ const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another iss
   ]);
 
 // form-creates-issue: how a submitted response becomes an issue (src/forms/extract.ts reads it).
-const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The JiraFHIR proxy applies it in the same transaction as the response (issue counter bump on the space's Group, Task create, response-issue link back).",
+const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The Stoke proxy applies it in the same transaction as the response (issue counter bump on the space's Group, Task create, response-issue link back).",
   [{ type: "element", expression: "Questionnaire" }], [
     { id: "Extension", path: "Extension", short: "Form creates an issue", definition: "How a submitted response becomes an issue.", min: 0, max: "1" },
     ...partsElements("Extension", "Extension", [
@@ -277,7 +277,7 @@ const taskExts: [string, string, string][] = [
 ];
 const issueProfile = {
   resourceType: "StructureDefinition",
-  ...common(PROFILE_ISSUE, "Issue", "A Jira issue as a Task: the key in identifier, the space key in groupIdentifier, the summary in description, the Markdown description in note, the column in businessStatus and the type in code."),
+  ...common(PROFILE_ISSUE, "Issue", "An issue as a Task: the key in identifier, the space key in groupIdentifier, the summary in description, the Markdown description in note, the column in businessStatus and the type in code."),
   fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "Task",
   baseDefinition: "http://hl7.org/fhir/StructureDefinition/Task", derivation: "constraint",
   differential: { element: [
@@ -315,13 +315,13 @@ const resources: any[] = [
 {
   const kindCs: any = codeSystems.find((c: any) => c.url === CS_KIND)!;
   if (!kindCs.concept.some((c: any) => c.code === AGENT_TOKEN_KIND)) {
-    kindCs.concept.push({ code: AGENT_TOKEN_KIND, display: "Agent token", definition: "An agent token: author is its owner (Practitioner), subject its Device; the agent-token extension holds the label, scope, created, expires, last used, revoked and an HMAC of the secret. Written only by the JiraFHIR server (/auth/agent-tokens), never through /fhir." });
+    kindCs.concept.push({ code: AGENT_TOKEN_KIND, display: "Agent token", definition: "An agent token: author is its owner (Practitioner), subject its Device; the agent-token extension holds the label, scope, created, expires, last used, revoked and an HMAC of the secret. Written only by the Stoke server (/auth/agent-tokens), never through /fhir." });
     kindCs.count = kindCs.concept.length;
   }
-  const deviceType = codeSystem(CS_DEVICE_TYPE, "Device type", "What a Device represents in JiraFHIR, in Device.type.", [
+  const deviceType = codeSystem(CS_DEVICE_TYPE, "Device type", "What a Device represents in Stoke, in Device.type.", [
     { code: "agent", display: "Agent", definition: "An LLM agent acting for a person with an agent token. deviceName is the token's label, note.authorReference the person, identifier (agent-token) the token's Basic id. Provenance names it as performer, onBehalfOf the person." },
   ]);
-  const authMethod = codeSystem(CS_AUTH_METHOD, "Authentication method", "How the JiraFHIR proxy established who made a write, on Provenance.agent (auth-method extension).",
+  const authMethod = codeSystem(CS_AUTH_METHOD, "Authentication method", "How the Stoke proxy established who made a write, on Provenance.agent (auth-method extension).",
     AUTH_METHODS.map((m) => ({ code: m.code, display: m.display, definition: m.definition })));
   const simple = (url: string, title: string, description: string, context: any[], max: "1" | "*", type: any, binding?: string) => sd(url, title, description, context, [
     { id: "Extension", path: "Extension", short: title, definition: description, min: 0, max },
@@ -329,7 +329,7 @@ const resources: any[] = [
     { id: "Extension.url", path: "Extension.url", fixedUri: url },
     { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [type], ...(binding ? { binding: { strength: "required", valueSet: vsOf(binding) } } : {}) },
   ]);
-  const viaSD = simple(EXT_AGENT.via, "Written via agent", "The agent (a Device of type agent) that wrote this version for the person named elsewhere (Task modified-by, Communication.sender, QuestionnaireResponse.author); display is the token's label. Stamped by the JiraFHIR proxy on writes made with an agent token and removed on any other write; the Provenance of the version is the full record.",
+  const viaSD = simple(EXT_AGENT.via, "Written via agent", "The agent (a Device of type agent) that wrote this version for the person named elsewhere (Task modified-by, Communication.sender, QuestionnaireResponse.author); display is the token's label. Stamped by the Stoke proxy on writes made with an agent token and removed on any other write; the Provenance of the version is the full record.",
     ["Task", "Communication", "QuestionnaireResponse"].map((expression) => ({ type: "element", expression })), "1",
     { code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Device"] });
   const authSD = simple(EXT_AUTH_METHOD, "Authentication method", "How the proxy established this agent's identity: a picked account (an unverified claim), a GitHub sign-in, an agent token, or anonymous.",
@@ -349,9 +349,9 @@ const resources: any[] = [
       { id: "Extension.url", path: "Extension.url", fixedUri: EXT_AGENT.token },
       { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
     ]);
-  const restoredSD = simple(EXT.restoredFrom, "Restored from", "This version restores an earlier version of the target (\"restore this version\" in the history): the relative URL Type/id/_history/n (a uri, since the FHIR server strips versions from stored references). Written only by the JiraFHIR proxy.",
+  const restoredSD = simple(EXT.restoredFrom, "Restored from", "This version restores an earlier version of the target (\"restore this version\" in the history): the relative URL Type/id/_history/n (a uri, since the FHIR server strips versions from stored references). Written only by the Stoke proxy.",
     [{ type: "element", expression: "Provenance" }], "1", { code: "uri" });
-  const patchSD = sd(EXT.patch, "Patch applied", "The patch a PATCH request sent (JSON Patch or FHIRPath Patch). The proxy applied it to the version it read, checked the write rules on the result and wrote the result; this records what was asked for. Written only by the JiraFHIR proxy.",
+  const patchSD = sd(EXT.patch, "Patch applied", "The patch a PATCH request sent (JSON Patch or FHIRPath Patch). The proxy applied it to the version it read, checked the write rules on the result and wrote the result; this records what was asked for. Written only by the Stoke proxy.",
     [{ type: "element", expression: "Provenance" }], [
       { id: "Extension", path: "Extension", short: "Patch applied", definition: "The patch a PATCH request sent.", min: 0, max: "1" },
       ...partsElements("Extension", "Extension", [
@@ -372,7 +372,7 @@ const resources: any[] = [
 const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0", date: DATE }));
 {
   const channel = codeSystem(CS_CHANNEL_TYPE, "Subscription channel type", "Custom channel types for Subscription.channel (backport-channel-type extension on channel.type).", [
-    { code: "sse", display: "Server-sent events (JiraFHIR $stream)", definition: "Notifications are read from GET /fhir/$stream?subscription=<id>,<id> as server-sent events (event: fhir-notification, heartbeat, gap). channel.type is rest-hook with this code in backport-channel-type; channel.endpoint is the $stream URL." },
+    { code: "sse", display: "Server-sent events (Stoke $stream)", definition: "Notifications are read from GET /fhir/$stream?subscription=<id>,<id> as server-sent events (event: fhir-notification, heartbeat, gap). channel.type is rest-hook with this code in backport-channel-type; channel.endpoint is the $stream URL." },
   ]);
   const ref = (url: string, title: string, description: string, targets: string[]) => sd(url, title, description, [{ type: "element", expression: "Subscription" }], [
     { id: "Extension", path: "Extension", short: title, definition: description, min: 0, max: "1" },
@@ -381,11 +381,11 @@ const topicResources: any[] = TOPICS.map((t) => topicBasic(t, { version: "1.0.0"
     { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) }] },
   ]);
   // Presence messages ($process-message; never stored): MessageHeader.eventCoding.
-  const presence = codeSystem(CS_PRESENCE, "Presence", "Presence events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (who, via, subject, space, session, state, ttl, section, cursor); the JiraFHIR proxy stamps who, via and space, fans the message out on the presence topic and never stores it.", PRESENCE_CONCEPTS);
+  const presence = codeSystem(CS_PRESENCE, "Presence", "Presence events, in MessageHeader.eventCoding of the message Bundles sent to POST /fhir/$process-message. The payload is a Parameters resource (who, via, subject, space, session, state, ttl, section, cursor); the Stoke proxy stamps who, via and space, fans the message out on the presence topic and never stores it.", PRESENCE_CONCEPTS);
   resources.push(
     presence, valueSet(presence),
     channel, valueSet(channel),
-    ref(EXT_SUB.owner, "Subscription owner", "Who owns this Subscription: the Practitioner who created it, or display \"Anonymous\". Stamped by the JiraFHIR proxy; only the owner may change, delete or stream it.", ["Practitioner"]),
+    ref(EXT_SUB.owner, "Subscription owner", "Who owns this Subscription: the Practitioner who created it, or display \"Anonymous\". Stamped by the Stoke proxy; only the owner may change, delete or stream it.", ["Practitioner"]),
     ref(EXT_SUB.token, "Subscription agent token", "The agent token (a Basic with code agent-token) this Subscription was created with. Stamped by the proxy; the Subscription stays inside the token's scope and stops when the token is revoked or expires.", ["Basic"]),
     sd(EXT_SUB.client, "Subscription client", "For a Subscription without an account: a keyed hash of the client's address, so the proxy can cap them per address and only that client may change or stream it. Stamped by the proxy.", [{ type: "element", expression: "Subscription" }], [
       { id: "Extension", path: "Extension", short: "Subscription client", definition: "A keyed hash of the client address.", min: 0, max: "1" },

@@ -29,7 +29,7 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 |---|---|---|
 | `token` | `Authorization: Bearer jft_<id>.<secret>`. The request acts as the token's owner, within its scope. | Verified |
 | `github` | A signed GitHub session cookie, when GitHub sign-in is configured. | Verified |
-| `picked` | `X-JiraFHIR-Acting-As: <Practitioner id>`. Anyone may act as any existing account. | A claim |
+| `picked` | `X-Stoke-Acting-As: <Practitioner id>`. Anyone may act as any existing account. | A claim |
 
 - Without any of these the request is anonymous. The only write an anonymous request can make is a completed response to a public form.
 - A header naming no account is refused (401); it doesn't fall back to anonymous. A bad token is refused too.
@@ -73,7 +73,7 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 See `docs/fhir-design.md`, "Architecture", and the comment block above `interface Write` in `server.ts`.
 - Only the types in `RULES` can be written. Each write addresses one resource by id; conditional or bulk URLs aren't accepted. Each type's rule decides ownership.
 - **PATCH** (JSON Patch with `test`, FHIRPath Patch; single or as transaction entries) never reaches HAPI as a patch. The proxy reads the current version, applies the patch itself (`src/patch.ts`) and treats the result as a `PUT` of that version: the type's rule, token scope, stamping and Provenance all run on the computed result. So a patch can't do anything the equivalent PUT couldn't: re-attributing a comment, moving an issue out of a space-scoped token's space, or changing a space's settings are all refused. The result is written with `If-Match` on the version read; a race re-reads and re-applies (bounded). A failed `test` is 409 with the path in `OperationOutcome.issue.expression`. Patches to Provenance, Device, agent-token Basics, Practitioner and any type outside `RULES` are refused like any other write. Conditional and bulk PATCH (a query URL, or no id) are refused.
-- **Restore** (`PUT Type/id` with `X-JiraFHIR-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
+- **Restore** (`PUT Type/id` with `X-Stoke-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
 
 **Wiki pages** (`Composition`, rules in `server.ts`, checks in `scripts/test-proxy.ts` "Wiki pages")
 - Any account may create a page or template in an existing space and write a page's draft (`Composition/<page id>-draft`, `draft-of` → the page, same space, type and category). A published page is changed only by `POST Composition/<id>/$publish`, which the proxy builds itself from the draft; a client PUT or PATCH of a published page is refused, so the published version always came through a draft and a named publisher.

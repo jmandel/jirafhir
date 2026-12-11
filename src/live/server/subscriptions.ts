@@ -313,7 +313,7 @@ export function subscriptions(d: Deps) {
           ...(ext(body.channel, BP.maxCount) ? [{ url: BP.maxCount, valuePositiveInt: Math.min(100, Math.max(1, Number(ext(body.channel, BP.maxCount).valuePositiveInt) || 20)) }] : []),
         ],
         type: "rest-hook",
-        ...(channel === "sse" ? { _type: { extension: [{ url: BP.channelType, valueCoding: { system: CS_CHANNEL_TYPE, code: "sse", display: "Server-sent events (JiraFHIR $stream)" } }] } } : {}),
+        ...(channel === "sse" ? { _type: { extension: [{ url: BP.channelType, valueCoding: { system: CS_CHANNEL_TYPE, code: "sse", display: "Server-sent events (Stoke $stream)" } }] } } : {}),
         endpoint: channel === "sse" ? streamUrl : body.channel.endpoint,
         payload: "application/fhir+json",
         _payload: { extension: [{ url: BP.payloadContent, valueCode: content }] },
@@ -429,7 +429,7 @@ export function subscriptions(d: Deps) {
   // ---------- rest-hook delivery ----------
   /** POST a bundle; undefined when the endpoint answered 2xx, else why not. */
   async function post(s: Sub, bundle: any): Promise<string | undefined> {
-    const headers: Record<string, string> = { "content-type": "application/fhir+json", "user-agent": "JiraFHIR-subscriptions" };
+    const headers: Record<string, string> = { "content-type": "application/fhir+json", "user-agent": "Stoke-subscriptions" };
     for (const h of s.headers) { const i = h.indexOf(":"); headers[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
     try {
       const r = await fetch(s.endpoint!, { method: "POST", headers, body: JSON.stringify(bundle), redirect: "manual", signal: AbortSignal.timeout(s.timeout * 1000) });

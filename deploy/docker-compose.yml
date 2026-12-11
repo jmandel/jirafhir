@@ -1,4 +1,4 @@
-# HAPI FHIR (R4) + Postgres for JiraFHIR. Postgres is only reachable on the internal
+# HAPI FHIR (R4) + Postgres for Stoke. Postgres is only reachable on the internal
 # compose network; HAPI listens on localhost:8080 and the Bun server proxies it.
 services:
   db:

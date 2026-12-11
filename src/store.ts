@@ -31,7 +31,7 @@ let state: State = {
   spaces: [],
   spacesLoaded: false,
   data: {},
-  me: localStorage.getItem("jirafhir.me") || "",
+  me: localStorage.getItem("stoke.me") || "",
   toasts: [],
   live: true,
   auth: { githubEnabled: false, user: null, loaded: false, canWrite: false },
@@ -116,8 +116,8 @@ export async function loadBase() {
 }
 
 export function setMe(id: string) {
-  if (id) localStorage.setItem("jirafhir.me", id);
-  else localStorage.removeItem("jirafhir.me");
+  if (id) localStorage.setItem("stoke.me", id);
+  else localStorage.removeItem("stoke.me");
   setActingAs(id);
   set({ me: id });
 }
@@ -536,11 +536,11 @@ export async function loadProvenance(target: string): Promise<Map<string, ProvIn
 }
 
 /**
- * Write an earlier version again as a new version (PUT with X-JiraFHIR-Restore-From; the proxy
+ * Write an earlier version again as a new version (PUT with X-Stoke-Restore-From; the proxy
  * reads that version, runs the usual rules and records the restore in Provenance).
  */
 export async function restoreVersion(target: string, versionId: string, current?: string): Promise<any> {
-  const r = await fhir("PUT", target, undefined, { "x-jirafhir-restore-from": versionId, ...(current ? { "if-match": `W/"${current}"` } : {}) });
+  const r = await fhir("PUT", target, undefined, { "x-stoke-restore-from": versionId, ...(current ? { "if-match": `W/"${current}"` } : {}) });
   if (r?.resourceType === "Task") putLocal(taskToIssue(r));
   return r;
 }

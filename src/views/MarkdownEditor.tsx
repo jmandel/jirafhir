@@ -110,7 +110,7 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
             }} />
           {items.length > 0 && (
             <div className="md-suggest" role="listbox">
-              <div className="jql-suggest-h">{trigger!.kind === "@" ? "Mention" : "Reference an issue"}<span>↵ or Tab to insert · Esc to dismiss</span></div>
+              <div className="query-suggest-h">{trigger!.kind === "@" ? "Mention" : "Reference an issue"}<span>↵ or Tab to insert · Esc to dismiss</span></div>
               {items.map((it, ix) => (
                 <div key={ix} role="option" aria-selected={ix === hi} className={`md-opt ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onMouseDown={(e) => { e.preventDefault(); accept(ix); }}>{it.node}</div>
               ))}

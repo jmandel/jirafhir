@@ -1,4 +1,4 @@
-// Context-aware JQL typeahead: decides what can come next at the cursor
+// Context-aware query typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS } from "./model";
 

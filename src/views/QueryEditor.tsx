@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FIELDS, suggest, type SuggestKind, type Vocab } from "../jqlSuggest";
+import { FIELDS, suggest, type SuggestKind, type Vocab } from "../querySuggest";
 import { useStore } from "../store";
 
 const KEYWORDS = new Set(["AND", "OR", "NOT", "IN", "IS", "EMPTY", "NULL", "ORDER", "BY", "ASC", "DESC"]);
@@ -21,7 +21,7 @@ function highlight(text: string): React.ReactNode[] {
 
 const KIND_LABEL: Record<SuggestKind, string> = { field: "Field", operator: "Op", value: "Value", keyword: "Keyword", function: "Fn" };
 
-export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: string; onChange: (v: string) => void; onSubmit: () => void; invalid: boolean }) {
+export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: string; onChange: (v: string) => void; onSubmit: () => void; invalid: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const hlRef = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState(value.length);
@@ -78,10 +78,10 @@ export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: strin
 
   const show = open && sugg.items.length > 0;
   return (
-    <div className={`jql-editor ${invalid ? "invalid" : ""}`}>
-      <div className="jql-input-wrap">
-        <div className="jql-hl" ref={hlRef} aria-hidden>{highlight(value)}{"​"}</div>
-        <textarea ref={ref} value={value} spellCheck={false} rows={1} aria-label="JQL query" aria-autocomplete="list" aria-expanded={show}
+    <div className={`query-editor ${invalid ? "invalid" : ""}`}>
+      <div className="query-input-wrap">
+        <div className="query-hl" ref={hlRef} aria-hidden>{highlight(value)}{"​"}</div>
+        <textarea ref={ref} value={value} spellCheck={false} rows={1} aria-label="Query" aria-autocomplete="list" aria-expanded={show}
           placeholder='project = SIG AND status != Done ORDER BY priority'
           onChange={(e) => { onChange(e.target.value); setCursor(e.target.selectionStart); setOpen(true); }}
           onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
@@ -105,10 +105,10 @@ export function JqlEditor({ value, onChange, onSubmit, invalid }: { value: strin
           }} />
       </div>
       {show && (
-        <div className="jql-suggest" role="listbox">
-          <div className="jql-suggest-h">{sugg.context ? `Suggestions · ${sugg.context}` : "Suggestions"}<span>Tab to insert · ↵ to search</span></div>
+        <div className="query-suggest" role="listbox">
+          <div className="query-suggest-h">{sugg.context ? `Suggestions · ${sugg.context}` : "Suggestions"}<span>Tab to insert · ↵ to search</span></div>
           {sugg.items.map((it, ix) => (
-            <div key={it.label + ix} role="option" aria-selected={ix === hi} className={`jql-opt ${ix === hi ? "hi" : ""}`}
+            <div key={it.label + ix} role="option" aria-selected={ix === hi} className={`query-opt ${ix === hi ? "hi" : ""}`}
               onMouseEnter={() => setHi(ix)} onMouseDown={(e) => { e.preventDefault(); accept(ix); }}>
               <span className={`kind kind-${it.kind}`}>{KIND_LABEL[it.kind]}</span>
               <span className="mono">{it.label}</span>

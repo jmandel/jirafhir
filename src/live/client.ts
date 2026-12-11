@@ -65,7 +65,7 @@ export function useLiveStatus(): LiveStatus {
   return useSyncExternalStore((f) => (statusSubs.add(f), () => statusSubs.delete(f)), () => status);
 }
 
-const headers = (extra: Record<string, string> = {}) => ({ accept: "application/fhir+json", "content-type": "application/fhir+json", ...(actingAs ? { "x-jirafhir-acting-as": actingAs } : {}), ...extra });
+const headers = (extra: Record<string, string> = {}) => ({ accept: "application/fhir+json", "content-type": "application/fhir+json", ...(actingAs ? { "x-stoke-acting-as": actingAs } : {}), ...extra });
 
 /** Who the tab acts as; Subscriptions belong to their owner, so a change of account starts over. */
 export function setLiveIdentity(id: string) {
@@ -267,7 +267,7 @@ function dropAll(who: string) {
   for (const k of SLOTS) {
     const id = slots[k].id;
     slots[k] = {};
-    if (id) fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-jirafhir-acting-as": who } : {}) } }).catch(() => {});
+    if (id) fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-stoke-acting-as": who } : {}) } }).catch(() => {});
   }
   lastEventId = undefined;
 }

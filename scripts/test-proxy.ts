@@ -1,4 +1,4 @@
-// Checks the proxy's write rules (server.ts) against a running JiraFHIR server: what the
+// Checks the proxy's write rules (server.ts) against a running Stoke server: what the
 // app needs still works, everything else is refused, and each write leaves a Provenance.
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
@@ -14,14 +14,14 @@ import { extensionParts, fhirPathPatch, fpOp } from "../src/patch";
 import { CS_PRESENCE, presenceBundle, readPresence } from "../src/live/presence";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
-if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
+if (/\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
 const A = "u-you", B = "u-joshbot";
 let failures = 0;
 
 async function req(as: string | null, method: string, path: string, body?: any, headers: Record<string, string> = {}) {
   const r = await fetch(`${FHIR}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-jirafhir-acting-as": as } : {}), ...headers },
+    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", ...(as ? { "x-stoke-acting-as": as } : {}), ...headers },
     body: typeof body === "string" ? body : body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
@@ -91,7 +91,7 @@ const sprint = r.json;
 r = await req(A, "PUT", `Basic/${sprint.id}`, { ...sprint, extension: [{ url: EXT.sprintState, valueCode: "active" }] });
 expect("anyone may edit a sprint", r.status, 200, r.json);
 
-r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.jql, valueString: "project = SIG" }] });
+r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "project = SIG" }] });
 expect("save filter", r.status, 201, r.json);
 const filter = r.json;
 assert("filter author is stamped with the actor", filter.author?.reference === `Practitioner/${A}`);
@@ -162,7 +162,7 @@ expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefine
 expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
 expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { text: "anything" } })).status, 403);
-expect("edit someone else's filter", (await req(B, "PUT", `Basic/${filter.id}`, { ...filter, extension: [{ url: EXT.jql, valueString: "x" }] })).status, 403);
+expect("edit someone else's filter", (await req(B, "PUT", `Basic/${filter.id}`, { ...filter, extension: [{ url: EXT.query, valueString: "x" }] })).status, 403);
 expect("delete someone else's filter", (await req(B, "DELETE", `Basic/${filter.id}`)).status, 403);
 
 // ---- forms: Questionnaire and QuestionnaireResponse ----
@@ -519,11 +519,11 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 {
   console.log("# Agent tokens and security layering");
   const UP = process.argv[3] ?? process.env.FHIR_UPSTREAM;
-  if (UP && /jirafhir\.exe\.xyz/.test(UP)) throw new Error("Refusing to run against production");
+  if (UP && /\.exe\.xyz/.test(UP)) throw new Error("Refusing to run against production");
   const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
   const tok = async (as: string | null, body: any, headers: Record<string, string> = {}) => {
-    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", ...(as ? { "x-jirafhir-acting-as": as } : {}), ...headers }, body: JSON.stringify(body) });
+    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", ...(as ? { "x-stoke-acting-as": as } : {}), ...headers }, body: JSON.stringify(body) });
     return { status: x.status, json: await x.json().catch(() => null) };
   };
   let rt: { status: number; json: any };
@@ -673,14 +673,14 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     expect("an issue token can't write pages", (await req(null, "POST", "Composition", page, bearer(tIssue.token))).status, 403);
     expect("delete the page", (await req(null, "DELETE", `Composition/${sp.id}`, undefined, bearer(tSpace.token))).status, 200);
   }
-  expect("a saved filter is outside any space", (await req(null, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "x" }, extension: [{ url: EXT.jql, valueString: "x" }] }, bearer(tSpace.token))).status, 403);
+  expect("a saved filter is outside any space", (await req(null, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "x" }, extension: [{ url: EXT.query, valueString: "x" }] }, bearer(tSpace.token))).status, 403);
 
   // account scope, writes count
   console.log("## account scope");
-  r = await req(null, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: `agent filter ${rnd2}` }, extension: [{ url: EXT.jql, valueString: "type = Bug" }] }, bearer(tAcct.token));
+  r = await req(null, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: `agent filter ${rnd2}` }, extension: [{ url: EXT.query, valueString: "type = Bug" }] }, bearer(tAcct.token));
   expect("account token saves a filter", r.status, 201, r.json);
   const af = r.json;
-  const list = await (await fetch(`${ORIGIN}/auth/agent-tokens`, { headers: { "x-jirafhir-acting-as": A } })).json();
+  const list = await (await fetch(`${ORIGIN}/auth/agent-tokens`, { headers: { "x-stoke-acting-as": A } })).json();
   const row = list.tokens.find((t: any) => t.id === tIssue.id);
   assert("the token list counts writes per token (Provenance by its Device)", row?.writes === 2, JSON.stringify(row));
   assert("the token list never shows a hash or secret", !JSON.stringify(list).includes("secretHash") && !JSON.stringify(list).includes(secret));
@@ -695,14 +695,14 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     await fetch(`${UP}/Basic/${tExp.id}`, { method: "PUT", headers: { "content-type": "application/fhir+json" }, body: JSON.stringify({ ...b, extension: [{ ...b.extension[0], extension: parts }] }) });
     expect("an expired token is refused", (await req(null, "POST", "Basic", { resourceType: "Basic" }, bearer(tExp.token))).status, 401);
   } else console.log("skip expired-token check (pass the FHIR server as the second argument)");
-  const rv = await fetch(`${ORIGIN}/auth/agent-tokens/${tIssue.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": B } });
+  const rv = await fetch(`${ORIGIN}/auth/agent-tokens/${tIssue.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": B } });
   expect("someone else cannot revoke your token", rv.status, 404);
-  const rv2 = await fetch(`${ORIGIN}/auth/agent-tokens/${tIssue.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  const rv2 = await fetch(`${ORIGIN}/auth/agent-tokens/${tIssue.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   expect("revoke", rv2.status, 200);
   expect("a revoked token is refused at once (write)", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], payload: [{ contentString: "x" }] }, bearer(tIssue.token))).status, 401);
   expect("…and for reads", (await req(null, "GET", `Task/${ti.id}`, undefined, bearer(tIssue.token))).status, 401);
   assert("its Device is now inactive", (await req(null, "GET", `Device/${tIssue.device}`)).json.status === "inactive");
-  const ra = await fetch(`${ORIGIN}/auth/agent-tokens/revoke-all`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  const ra = await fetch(`${ORIGIN}/auth/agent-tokens/revoke-all`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   expect("revoke all", ra.status, 200);
   expect("every token is dead after revoke all", (await req(null, "GET", `Task/${ti.id}`, undefined, bearer(tAcct.token))).status, 401);
 
@@ -836,7 +836,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const sp = r.json;
   expect("anyone patches a sprint", (await fp(A, `Basic/${sp.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.sprintState}').value`, { value: ["Code", "active"] })])).status, 200);
   expect("patch a sprint into another kind", (await jp(A, `Basic/${sp.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "project" }])).status, 403);
-  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.jql, valueString: "project = SIG" }] });
+  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "project = SIG" }] });
   const fl = r.json;
   expect("someone else patches your filter", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/code/text", value: "mine now" }])).status, 403);
   expect("…or its author", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/author", value: { reference: `Practitioner/${B}` } }])).status, 403);
@@ -847,7 +847,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   console.log("## Token scope applies to patches");
   const tok = async (scope: string, label: string) => {
-    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label }) });
+    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label }) });
     return x.json();
   };
   const tI = await tok(`issue:${tp.id}`, "Patch issue agent");
@@ -868,7 +868,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   if (tF?.token) expect("form token patches an issue", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tF.token))).status, 403);
 
   console.log("## Restore a version");
-  const rs = (as: string | null, path: string, v: string, h: Record<string, string> = {}) => req(as, "PUT", path, undefined, { "x-jirafhir-restore-from": v, ...h });
+  const rs = (as: string | null, path: string, v: string, h: Record<string, string> = {}) => req(as, "PUT", path, undefined, { "x-stoke-restore-from": v, ...h });
   r = await rs(A, `Task/${tp.id}`, "1");
   expect("restore version 1 of the issue", r.status, 200, r.json);
   assert("…the content is version 1's, as a new version", r.json?.description === "patch test issue" && r.json?.priority === "routine" && Number(r.json?.meta?.versionId) > 1 && !r.json.extension.some((e: any) => e.url === EXT.label));
@@ -880,10 +880,10 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("restore someone else's comment", (await rs(B, `Communication/${cA.id}`, "1")).status, 403);
   expect("the author restores their comment", (await rs(A, `Communication/${cA.id}`, "1")).status, 200);
   expect("restore an old version of a space (rules forbid)", (await rs(B, "Group/proj-sig", "1")).status, 403);
-  expect("restore header on a POST", (await req(A, "POST", "Task", { resourceType: "Task" }, { "x-jirafhir-restore-from": "1" })).status, 400);
+  expect("restore header on a POST", (await req(A, "POST", "Task", { resourceType: "Task" }, { "x-stoke-restore-from": "1" })).status, 400);
 
   console.log("## Clean up PATCH fixtures");
-  for (const t of [tI, tS, tF].filter((x) => x?.id)) await fetch(`${ORIGIN}/auth/agent-tokens/${t.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  for (const t of [tI, tS, tF].filter((x) => x?.id)) await fetch(`${ORIGIN}/auth/agent-tokens/${t.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   expect("delete the filter", (await req(A, "DELETE", `Basic/${fl.id}`)).status, 200);
   expect("delete the sprint", (await req(A, "DELETE", `Basic/${sp.id}`)).status, 200);
   r = await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Communication/${cA.id}` } }, { request: { method: "DELETE", url: `Task/${tp.id}` } }, { request: { method: "DELETE", url: `Task/${tq.id}` } }]));
@@ -935,13 +935,13 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   r = await req(A, "GET", `Subscription/${s1.id}/$status`);
   expect("its owner asks $status", r.status, 200, r.json);
   assert("$status is a searchset with a SubscriptionStatus Parameters", r.json.type === "searchset" && r.json.entry?.[0]?.resource?.parameter?.some((p: any) => p.name === "type" && p.valueCode === "query-status"));
-  const st = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-jirafhir-acting-as": B } });
+  const st = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-stoke-acting-as": B } });
   expect("someone else cannot stream it", st.status, 403);
   await st.body?.cancel().catch(() => {});
 
   // The stream
   const ac = new AbortController();
-  const sr = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-jirafhir-acting-as": A }, signal: ac.signal });
+  const sr = await fetch(`${FHIR}/$stream?subscription=${s1.id}`, { headers: { "x-stoke-acting-as": A }, signal: ac.signal });
   expect("its owner streams it", sr.status, 200);
   let text = "";
   const rd = sr.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -996,7 +996,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // Token scopes
   console.log("## Subscriptions with agent tokens");
-  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label: "Subscription test", expiresInDays: 1 }) })).json());
+  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Subscription test", expiresInDays: 1 }) })).json());
   const sigTask = (await req(null, "GET", "Task?group-identifier=SIG&_count=1&_elements=id")).json.entry[0].resource;
   const igpTask = (await req(null, "GET", "Task?group-identifier=IGP&_count=1&_elements=id")).json.entry[0].resource;
   const anyForm = (await req(null, "GET", "Questionnaire?status=active&_count=2&_elements=url")).json.entry.map((e: any) => e.resource.url);
@@ -1013,7 +1013,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("space token: the whole site", (await req(null, "POST", "Subscription", sub("site-activity", []), bearer(tS.token))).status, 403);
   expect("form token: responses to its form", (await create(null, sub("form-response-submitted", [`form=${anyForm[0]}`]), bearer(tF.token))).status, 201);
   if (anyForm[1]) expect("form token: another form", (await req(null, "POST", "Subscription", sub("form-response-submitted", [`form=${anyForm[1]}`]), bearer(tF.token))).status, 403);
-  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   const rs = await fetch(`${FHIR}/$stream?subscription=${tokSub.id}`, { headers: bearer(tI.token) });
   expect("a revoked token cannot stream", rs.status, 401);
   await rs.body?.cancel().catch(() => {});
@@ -1042,7 +1042,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // Clean up
   console.log("## Clean up Subscriptions");
-  await fetch(`${ORIGIN}/auth/agent-tokens/revoke-all`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  await fetch(`${ORIGIN}/auth/agent-tokens/revoke-all`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   let cleaned = 0;
   for (const m of made) {
     const owner = m.as ?? (m.headers?.authorization ? A : null);
@@ -1130,7 +1130,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("GET $process-message", (await req(A, "GET", "$process-message")).status, 405);
 
   // Token scope must cover the subject.
-  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-jirafhir-acting-as": A }, body: JSON.stringify({ scope, label: "Presence test", expiresInDays: 1 }) })).json());
+  const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Presence test", expiresInDays: 1 }) })).json());
   const tI = await mint(`issue:${sigTask.id}`), tS = await mint("space:proj-sig");
   r = await pm(null, msg(`Task/${sigTask.id}`, { session: "test-proxy-agent" }), bearer(tI.token));
   expect("issue token: presence on its Task", r.status, 200, r.json);
@@ -1141,9 +1141,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("space token: the space itself", (await pm(null, msg("Group/proj-sig"), bearer(tS.token))).status, 200);
   expect("space token: an issue in it", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tS.token))).status, 200);
   expect("space token: an issue in another space", (await pm(null, msg(`Task/${igpTask.id}`), bearer(tS.token))).status, 403);
-  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tI.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   expect("a revoked token cannot send presence", (await pm(null, msg(`Task/${sigTask.id}`), bearer(tI.token))).status, 401);
-  await fetch(`${ORIGIN}/auth/agent-tokens/${tS.id}/revoke`, { method: "POST", headers: { "x-jirafhir-acting-as": A } });
+  await fetch(`${ORIGIN}/auth/agent-tokens/${tS.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
 
   // left removes it from the replay buffer.
   expect("left", (await pm(A, msg(`Task/${sigTask.id}`, { state: "left" }))).status, 200);

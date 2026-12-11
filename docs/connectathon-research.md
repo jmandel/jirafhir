@@ -25,7 +25,7 @@ What stays the same across events: CAT42 [413053479], CAT43 [468259447] and CAT4
 - **Track lead(s)** [75169877, 45974061]:
   - Before the event: writes the proposal (a new one each event, with lessons learned), answers FMG, recruits participants and makes sure they fill in the survey, sets up a Zulip thread and keeps the registered-participant list current "ideally every few days".
   - TestScripts are expected for every scenario (older guidance mentions Touchstone accounts and AEGIS).
-  - During the event: runs Zulip, files Jira tickets, suggests bonus tasks, validates FMM 2 and chooses presenters for the session capture.
+  - During the event: runs Zulip, files HL7 Jira tickets, suggests bonus tasks, validates FMM 2 and chooses presenters for the session capture.
   - After the event: writes the report-out.
 - **Participant**: a system or organization testing one or more of the track's *system roles*. Registration, the survey and the kickoff call are expected beforehand [498537691].
 - **Observer**: listed separately in the report-out ("Observers (not actively testing)").
@@ -41,7 +41,7 @@ What stays the same across events: CAT42 [413053479], CAT43 [468259447] and CAT4
   - **4** Scope covered, scenarios executed, % of core elements, out of scope, realistic data.
   - **5** "Did ≥3 independently developed systems interoperate?", what success meant, per-scenario outcomes, partial evidence.
   - **6** Achievements.
-  - **7** Issues and Jira tickets.
+  - **7** Issues and HL7 Jira tickets.
   - **8** Links.
   - **9** Next steps.
   - **10** FMG submission (yes/no and link) and the lead's attestation.

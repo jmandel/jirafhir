@@ -9,7 +9,7 @@
 //
 // A completed QuestionnaireResponse whose form-request extension names the Task moves the Task
 // to Done (R4 QuestionnaireResponse.basedOn cannot point at a Task). The
-// JiraFHIR proxy does that in the same transaction as the response write (server.ts), so it
+// Stoke proxy does that in the same transaction as the response write (server.ts), so it
 // holds for any client. Pure functions: used by the browser and by the proxy.
 import { CS_ISSUE_TYPE, issueToTask, taskToIssue } from "../model";
 
