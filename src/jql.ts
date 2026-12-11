@@ -185,6 +185,9 @@ function compileClause(c: Clause, ctx: JqlContext): Leaf {
     case "commenter":
       if (!eqLike || neg) throw new Error("commenter supports = and IN");
       return { params: [["_has:Communication:part-of:sender", c.values.map(user).join(",")]], why: "commenter (_has reverse chain)" };
+    case "mentioned":
+      if (!eqLike || neg) throw new Error("mentioned supports = and IN");
+      return { params: [["_has:Communication:part-of:recipient", c.values.map(user).join(",")]], why: "mentioned (_has reverse chain)" };
     case "key": case "issuekey":
       if (!eqLike || neg) throw new Error("key supports = and IN");
       return { params: [["identifier", c.values.map((v) => v.toUpperCase()).join(",")]], why: "key" };
@@ -251,5 +254,6 @@ export const JQL_EXAMPLES: { name: string; jql: string }[] = [
   { name: "Mentions “canonical”", jql: `text ~ "canonical" ORDER BY created DESC` },
   { name: "Issues lloydbot nitpicked", jql: `commenter = lloydbot ORDER BY priority` },
   { name: "Grahame commented", jql: `commenter = grahamegrieve ORDER BY updated DESC` },
+  { name: "Where I'm @-mentioned", jql: `mentioned = currentUser() ORDER BY updated DESC` },
   { name: "Created in the last 30 days", jql: `created >= -30d ORDER BY created DESC` },
 ];

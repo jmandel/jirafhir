@@ -531,3 +531,37 @@ textarea.input { resize: vertical; line-height: 20px; }
 .saved-filter { display: flex; flex-direction: column; gap: 2px; }
 .icon-btn.tiny { width: 20px; height: 20px; opacity: 0; }
 .saved-filter:hover .icon-btn.tiny { opacity: 1; }
+
+/* markdown editor + references */
+.md-editor { display: flex; flex-direction: column; gap: 4px; position: relative; min-width: 0; }
+.md-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.md-tabs { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; }
+.md-tabs button { border: 0; background: var(--bg); padding: 2px 10px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-subtle); }
+.md-tabs button.on { background: var(--bg-neutral); color: var(--text); }
+.md-tools { display: flex; gap: 1px; flex-wrap: wrap; }
+.md-tools button { border: 0; background: none; min-width: 26px; height: 24px; border-radius: 3px; cursor: pointer; color: var(--text-subtle); font-size: 12px; font-weight: 700; }
+.md-tools button:hover { background: var(--bg-hover); color: var(--text); }
+.md-write { position: relative; }
+.md-write textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.md-preview { border: 2px solid var(--border); border-radius: var(--radius); padding: 8px 10px; min-height: 80px; }
+.md-help { font-size: 11px; }
+.md-suggest { position: absolute; left: 0; top: 100%; margin-top: 2px; width: min(460px, 100%); background: var(--bg); box-shadow: var(--shadow-overlay); border-radius: var(--radius); z-index: 60; padding: 4px 0; }
+.md-opt { display: flex; gap: 8px; align-items: center; padding: 5px 12px; cursor: pointer; min-width: 0; }
+.md-opt.hi { background: var(--blue-subtle); box-shadow: inset 2px 0 0 var(--blue); }
+.markdown a.issue-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--blue-subtle); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
+.markdown a.issue-ref.is-done { text-decoration: line-through; color: var(--text-subtle); background: var(--bg-neutral); }
+.markdown a.mention { background: #f3f0ff; color: #5e4db2; border-radius: 3px; padding: 0 3px; font-weight: 500; }
+.markdown input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
+.markdown li:has(> input[type="checkbox"]) { list-style: none; margin-left: -18px; }
+.markdown details { border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 10px; margin-bottom: 10px; }
+.markdown summary { cursor: pointer; font-weight: 500; }
+.markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+.markdown kbd { font-size: 11px; }
+.about-page { max-width: 920px; }
+.about-doc h1 { font-size: 26px; line-height: 32px; margin: 4px 0 12px; }
+.about-doc h2 { font-size: 19px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.about-doc h3 { font-size: 15px; margin: 18px 0 8px; }
+.about-doc table { display: table; width: 100%; }
+.about-doc td:first-child { white-space: nowrap; font-weight: 500; }
+.about-doc li { margin: 3px 0; }
+.md-opt b { white-space: nowrap; flex-shrink: 0; }

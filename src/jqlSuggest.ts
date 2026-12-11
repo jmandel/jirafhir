@@ -21,6 +21,7 @@ export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "reporter", hint: "Task.requester", ops: ["=", "in"] },
   { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
+  { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "sprint", hint: "Sprint (Basic)", ops: ["=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "parent", hint: "Epic / parent (part-of)", ops: ["=", "in", "is EMPTY"] },
@@ -69,7 +70,7 @@ function values(field: string, vocab: Vocab): Suggestion[] {
     case "status": return COLUMNS.map((c) => v(c.name, c.category === "done" ? "done category" : c.category === "new" ? "to-do category" : "in-progress category"));
     case "type": case "issuetype": return ISSUE_TYPES.map((t) => v(t.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
-    case "assignee": case "reporter": case "commenter":
+    case "assignee": case "reporter": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
     case "labels": case "label": return vocab.labels.map((l) => v(l));
     case "sprint":

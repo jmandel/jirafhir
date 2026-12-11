@@ -14,6 +14,8 @@ import { IssueModal, IssuePage } from "./views/Issue";
 import { Reports } from "./views/Reports";
 import { Home } from "./views/Home";
 import { FhirConsole } from "./views/FhirConsole";
+import { About } from "./views/About";
+import { MarkdownEditor } from "./views/MarkdownEditor";
 
 // ---------- shell ----------
 function App() {
@@ -62,6 +64,7 @@ function App() {
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
   else if (path === "/fhir-console") page = <FhirConsole />;
+  else if (path === "/about") page = <About />;
   else if (proj) {
     const view = proj.view ?? "board";
     page = view === "backlog" ? <Backlog projectKey={proj.key} /> : view === "reports" ? <Reports projectKey={proj.key} /> : view === "issues" ? <SearchView projectKey={proj.key} /> : <Board projectKey={proj.key} />;
@@ -106,6 +109,7 @@ function TopBar({ onCreate, onSearch, inspector, toggleInspector, onHelp }: { on
         <Link to="/">Your work</Link>
         <Link to="/issues">Filters</Link>
         <Link to="/fhir-console">FHIR console</Link>
+        <Link to="/about">How it works</Link>
       </nav>
       <button className="btn btn-primary create-btn" onClick={onCreate} title="Create issue (c)"><Icon name="plus" /> <span>Create</span></button>
       <div className="grow" />
@@ -159,6 +163,7 @@ function Sidebar({ projectKey, path }: { projectKey?: string; path: string }) {
           {item("/", "home", "Your work")}
           {item("/issues", "filter", "Filters & search")}
           {item("/fhir-console", "fhir", "FHIR console")}
+          {item("/about", "list", "How it works")}
         </>
       )}
       <div className="side-section">Projects</div>
@@ -322,7 +327,7 @@ function CreateIssue({ defaultProject, onClose }: { defaultProject?: string; onC
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
             <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
             <label htmlFor="c-desc">Description</label>
-            <textarea id="c-desc" className="input" rows={6} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Markdown supported" />
+            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} project={project} minRows={5} onSubmit={submit} />
             <label>Assignee</label>
             <div className="row gap">
               <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>

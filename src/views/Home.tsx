@@ -33,7 +33,7 @@ export function Home() {
   return (
     <div className="page home-page">
       <div className="page-head"><h1>Your work</h1>
-        <p className="muted">Hi {auth.user ? auth.user.name : <UserName id={me} />}. Every project, issue, sprint, comment and user here is a resource on a plain FHIR R4 server.</p>
+        <p className="muted">Hi {auth.user ? auth.user.name : <UserName id={me} />}. Every project, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
       </div>
       <h2 className="section-h">Projects</h2>
       <div className="project-cards">

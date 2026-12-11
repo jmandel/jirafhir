@@ -1,7 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type IssueType, type Priority, type User } from "./model";
 import { useStore } from "./store";
 
@@ -125,11 +123,7 @@ export function Label({ name, onRemove }: { name: string; onRemove?: () => void 
 }
 
 // ---------- markdown ----------
-marked.setOptions({ gfm: true, breaks: true });
-export function Markdown({ text, className = "" }: { text: string; className?: string }) {
-  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text || "") as string, { ADD_ATTR: ["target"] }), [text]);
-  return <div className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
-}
+export { Markdown } from "./markdown";
 
 // ---------- popover / select ----------
 export function Popover({ anchor, onClose, children, width = 260, align = "left" }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode; width?: number; align?: "left" | "right" }) {

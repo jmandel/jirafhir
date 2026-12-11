@@ -300,10 +300,28 @@ export async function loadComments(issueId: string): Promise<Comment[]> {
   return cs.map(commToComment);
 }
 
+/** @handles in a comment become Communication.recipient, so mentions are searchable (recipient=Practitioner/x). */
+function mentioned(body: string) {
+  const byHandle = new Map<string, string>();
+  for (const u of state.users.values()) {
+    if (u.login) byHandle.set(u.login.toLowerCase(), u.id);
+    if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id);
+  }
+  const ids = new Set<string>();
+  const prose = body.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+  for (const m of prose.matchAll(/(?:^|[^\w`])@([A-Za-z0-9][\w-]{0,38})/g)) {
+    const id = byHandle.get(m[1].toLowerCase());
+    if (id) ids.add(id);
+  }
+  return [...ids].map((id) => ({ reference: `Practitioner/${id}` }));
+}
+
 export async function addComment(issueId: string, body: string): Promise<Comment> {
+  const recipient = mentioned(body);
   const c = await fhir("POST", "Communication", {
     resourceType: "Communication", status: "completed",
     partOf: [{ reference: `Task/${issueId}` }],
+    ...(recipient.length ? { recipient } : {}),
     sender: { reference: `Practitioner/${state.me}` },
     sent: new Date().toISOString(),
     payload: [{ contentString: body }],
@@ -312,7 +330,9 @@ export async function addComment(issueId: string, body: string): Promise<Comment
 }
 
 export async function editComment(c: Comment, body: string): Promise<Comment> {
-  const res = await update({ ...c.raw, payload: [{ contentString: body }] });
+  const recipient = mentioned(body);
+  const { recipient: _old, ...rest } = c.raw;
+  const res = await update({ ...rest, ...(recipient.length ? { recipient } : {}), payload: [{ contentString: body }] });
   return commToComment(res);
 }
 

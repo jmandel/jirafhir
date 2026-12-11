@@ -10,6 +10,7 @@ import {
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
 import { epicColor } from "./common";
+import { MarkdownEditor } from "./MarkdownEditor";
 
 function useIssue(issueKey: string) {
   const issue = useStore(() => findIssueByKey(issueKey));
@@ -229,18 +230,18 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
   if (!editing) {
     return (
       <div className={`description ${writable ? "editable" : ""}`} onClick={(e) => { if (writable && !(e.target as HTMLElement).closest("a")) setEditing(true); }}>
-        {issue.description ? <Markdown text={issue.description} /> : <span className="muted">{writable ? "Add a description…" : "No description"}</span>}
+        {issue.description ? <Markdown text={issue.description} project={issue.project} /> : <span className="muted">{writable ? "Add a description…" : "No description"}</span>}
       </div>
     );
   }
   return (
     <div className="desc-editor">
-      <textarea autoFocus className="input" rows={Math.min(24, Math.max(6, v.split("\n").length + 1))} value={v} onChange={(e) => setV(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { onSave(v); setEditing(false); } if (e.key === "Escape") { e.stopPropagation(); setEditing(false); } }} />
+      <MarkdownEditor autoFocus value={v} onChange={setV} project={issue.project} minRows={6}
+        onSubmit={() => { onSave(v); setEditing(false); }} onCancel={() => setEditing(false)} />
       <div className="row gap-sm">
         <button className="btn btn-primary btn-sm" onClick={() => { onSave(v); setEditing(false); }}>Save</button>
         <button className="btn btn-sm" onClick={() => setEditing(false)}>Cancel</button>
-        <span className="muted small">Markdown · ⌘↵ to save</span>
+        <span className="muted small">⌘↵ to save · Esc to cancel</span>
       </div>
     </div>
   );
@@ -267,9 +268,10 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
         <div className="comment-new">
           <Avatar id={me} size={32} />
           <div className="grow">
-            <textarea className="input" rows={focused ? 4 : 1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) post(); }} />
-            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim()}>Save</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">Saved as a FHIR Communication</span></div>}
+            {focused
+              ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} project={issue.project} minRows={3} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
+              : <textarea className="input" rows={1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} readOnly />}
+            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim()}>Save</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
           </div>
         </div>
       )}
@@ -280,13 +282,13 @@ function Comments({ issue, writable }: { issue: Issue; writable: boolean }) {
             <div className="comment-head"><b><UserName id={c.author} /></b> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span></div>
             {edit?.id === c.id ? (
               <div>
-                <textarea className="input" rows={4} value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} autoFocus />
+                <MarkdownEditor autoFocus value={edit.text} onChange={(text) => setEdit({ ...edit, text })} project={issue.project} minRows={3} onCancel={() => setEdit(null)} />
                 <div className="row gap-sm">
                   <button className="btn btn-primary btn-sm" onClick={async () => { const n = await editComment(c, edit.text); setList(list.map((x) => (x.id === c.id ? n : x))); setEdit(null); }}>Save</button>
                   <button className="btn btn-sm" onClick={() => setEdit(null)}>Cancel</button>
                 </div>
               </div>
-            ) : <Markdown text={c.body} />}
+            ) : <Markdown text={c.body} project={issue.project} />}
             {writable && c.author === me && edit?.id !== c.id && (
               <div className="comment-actions">
                 <button className="link-btn small" onClick={() => setEdit({ id: c.id, text: c.body })}>Edit</button> ·{" "}

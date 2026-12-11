@@ -18,7 +18,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Jira concept | FHIR | Detail |
 |---|---|---|
 | Issue | `Task` | One resource per issue (table below) |
-| Comment | `Communication` | `partOf` → Task, `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown) |
+| Comment | `Communication` | `partOf` → Task, `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown), `recipient` → each @-mentioned Practitioner |
 | User / account | `Practitioner` | `name.text`, optional GitHub login (extension + identifier) and avatar in `photo`. Anyone can pick or create one; no passwords |
 | Project | `Basic` (code `project`) | `identifier` = project key; extensions for name, description, lead, colour, source, issue counter |
 | Sprint | `Basic` (code `sprint`) | `subject` → project; extensions for state (future/active/closed), period, goal |
@@ -51,7 +51,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 - **Search:**
   - token, reference and string searches, with `:contains`, `:not` and `:missing`
   - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints")
-  - reverse chaining: `_has:Communication:part-of:sender=…` (JQL `commenter = x`)
+  - reverse chaining: `_has:Communication:part-of:sender=…` (JQL `commenter = x`) and `_has:Communication:part-of:recipient=…` (JQL `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
   - `_lastUpdated=gt…` polled every 7 s for the live board
@@ -66,6 +66,26 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
   - Completing a sprint moves every open issue in one Bundle, each entry with `ifMatch`.
   - Deleting an issue removes the Task and its Communications together.
 - **History:** server versioning provides the audit trail and the activity feed with no extra code on the server.
+
+## Rich text
+
+**Where text lives**
+- Descriptions are Markdown in `Task.note[0].text`. `Annotation.text` is FHIR's `markdown` type, so this is a true fit.
+- Comments are Markdown in `Communication.payload.contentString`. In R4 that's a plain `string`, so other FHIR clients see raw Markdown with no type telling them so.
+- Summaries (`Task.description`) are plain text.
+
+**What renders**
+- GitHub-flavoured Markdown: headings, emphasis, strikethrough, lists, task lists, tables, code blocks, quotes, autolinks, images by URL, and sanitized inline HTML such as `<details>` and `<kbd>`.
+- Tracker references:
+  - Issue keys (`SIG-23`) become live links that open the issue, struck through when Done.
+  - In GitHub-imported projects, `#123` resolves to that project's issue, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its project is loaded in the browser.
+  - `@login` becomes a mention.
+- Editors have Write/Preview tabs, a toolbar, and `#` / `@` autocomplete.
+
+**Limits**
+- References in prose are text, not FHIR `Reference`s. Only the explicit issue links (extension) and mentions (`Communication.recipient`) are machine-readable, and descriptions have no recipient equivalent, so mentions there aren't searchable.
+- There are no attachments. Images must be external URLs, although `Attachment` / `DocumentReference` / `Binary` would fit.
+- Task-list checkboxes are read-only. There's no syntax highlighting, and Jira wiki markup and emoji shortcodes aren't supported.
 
 ## How it worked
 
