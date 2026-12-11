@@ -1,6 +1,6 @@
 # Next round: live events, subscriptions, presence, co-editing (and a path to wiki pages)
 
-Status: proposal (Dec 2026). Builds on `docs/live-events-design.md` (presence decisions) and `docs/security-model.md`.
+Status: decided Dec 2026: build phases A–D this round. Decisions: **stored Subscriptions everywhere** (browser tabs too); **Markdown source editor** (CodeMirror-style with live preview, also for the future wiki); first co-editing target is **the shared Connectathon form pages**. Builds on `docs/live-events-design.md` (presence decisions) and `docs/security-model.md`.
 
 ## Principles
 
@@ -50,7 +50,11 @@ Status: proposal (Dec 2026). Builds on `docs/live-events-design.md` (presence de
     - The owner is the principal. A token's scope limits which topics and filters it may subscribe to, and there's a per-principal cap.
     - Channels: `rest-hook` (the proxy POSTs notification Bundles to an HTTPS endpoint, with retries) or our custom `sse` channel.
     - `$status` and `$events` are supported.
-  - **Session streams**, for browser tabs. Virtual subscriptions declared on the stream URL (topics and filters). They are not stored in HAPI, which avoids one Subscription resource per tab.
+  - **Browser tabs also use stored Subscriptions** (decided).
+    - Each tab creates a `Subscription` through the proxy, with channel `sse`, its topics and filters, and a short `end` (about 15 minutes from now). The proxy renews `end` while the tab's stream is connected; the tab deletes the Subscription when it leaves.
+    - A sweeper deletes ended or long-disconnected Subscriptions.
+    - Visitors without an account may create them too: owned by "anonymous", capped per IP, and limited to read-visible topics.
+    - Uniform and inspectable: `GET /fhir/Subscription?status=active` shows who is listening to what.
 - **The SSE channel:**
   - `GET /fhir/$stream?topic=…&filter=…`, or `?subscription=<id>,<id>` for durable ones.
   - Auth via the `Authorization` header (browsers read it with `fetch()`). For `EventSource`, a short-lived single-use binding token is obtained like `$get-ws-binding-token`.
@@ -101,7 +105,7 @@ Status: proposal (Dec 2026). Builds on `docs/live-events-design.md` (presence de
   - Other fields are refreshed.
   - The next checkpoint uses the new base.
 - **Crash safety:** a last-leave checkpoint, a local copy in each browser (IndexedDB) offered back on return, and durable drafts for forms. At worst, a few seconds of typing are lost if everyone leaves at once and the server restarts.
-- **Editor:** Markdown storage, edited in a CodeMirror- or ProseMirror-based editor bound to the CRDT. Rich-text editing (ProseMirror/TipTap) would still store Markdown.
+- **Editor (decided):** a Markdown source editor (CodeMirror-style) with live preview, bound to the CRDT, storing Markdown. The future wiki uses the same editor.
 
 ## 6. Path to Confluence-like wiki pages (future, designed for now)
 

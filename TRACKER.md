@@ -50,3 +50,15 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 Open: the report-out's FMM 2 panel for a new report reflects the prefill, not unsaved typing; FMG acceptance of standalone-event evidence (decision D10) is unresolved; calendar, Confluence write-back and registration stay out of scope.
 
 Follow-ups: agent menu on the space Forms list; live updates / presence designs (proxy events over SSE, topic-based Subscriptions with a custom SSE channel, presence as Device sessions + Task edit leases) are explored, not decided.
+
+# Realtime round (Dec 2026)
+
+Design: docs/realtime-design.md (decided: stored Subscriptions everywhere; Markdown source editor; phases A–D; Connectathon form pages first for co-editing).
+
+| Stream | Scope | Depends on | Status |
+|---|---|---|---|
+| E1 | event bus, topics, stored Subscriptions (tabs + agents), SSE channel, rest-hook, $status/$events, sweeper, backstop reader, browser client replacing polling, agent prompts/llms.txt that subscribe | - | planned |
+| E2 | PATCH via proxy (JSON Patch with test, FHIRPath Patch), field intents in the app, per-field blame, version diff and restore | - | planned |
+| E3 | presence: $process-message, replay buffer, avatars per page/section, advisory editing | E1 | after E1 |
+| E4 | co-editing: CRDT docs over doc-update messages, shared Connectathon form pages (draft + Publish), then issue descriptions | E3 | after E3 |
+| Audit | independent adversarial security audit (covers this round) | E4 | after E4 |
