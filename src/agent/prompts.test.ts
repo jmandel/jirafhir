@@ -1,0 +1,152 @@
+// bun test src/agent
+import { describe, expect, test } from "bun:test";
+import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
+import { igpBugReport, signatureReport } from "../forms/samples";
+import { compileJql } from "../jql";
+import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
+import { consolePrompt, curlFor, formPrompt, issuePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
+
+const O = "https://jf.test";
+const form = (): Questionnaire => ({ ...igpBugReport(), id: "igp-bug" });
+const withToken = (scope: string): PromptContext => ({ origin: O, token: TOKEN_PLACEHOLDER, scope, ownerName: "Demo User", label: "Claude in VS Code", expires: "2027-12-11T00:00:00Z" });
+const SECTIONS = ["# Goal", "# Pointers", "# Requests", "# Rules", "# Auth", "# Verify"];
+/** Every ```http block's JSON body. */
+const bodies = (p: string) => [...p.matchAll(/```http\n[\s\S]*?\n\n(\{[\s\S]*?\n\})\n```/g)].map((m) => JSON.parse(m[1]));
+/** Leaf string values of a JSON value. */
+const leaves = (v: any): any[] => (v && typeof v === "object" ? Object.values(v).flatMap(leaves) : [v]);
+
+describe("form prompt", () => {
+  const q = form();
+  const p = formPrompt(withToken(`form:${q.url}`), { form: q });
+
+  test("has the six sections in order", () => {
+    const at = SECTIONS.map((s) => p.indexOf(s));
+    expect(at.every((x) => x >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  test("validate, show the user, submit only after they confirm", () => {
+    const v = p.indexOf("$validate"), show = p.indexOf("Show me every answer"), submit = p.indexOf("POST https://jf.test/fhir/QuestionnaireResponse\n");
+    expect(v).toBeGreaterThan(0);
+    expect(show).toBeGreaterThan(v);
+    expect(submit).toBeGreaterThan(show);
+    expect(p).toContain("Do not submit before I say so");
+  });
+
+  test("the skeleton is this exact form version with every linkId and no invented values", () => {
+    const [sk] = bodies(p);
+    expect(sk.resourceType).toBe("QuestionnaireResponse");
+    expect(sk.questionnaire).toBe(canonicalOf(q));
+    const ids = new Set<string>();
+    const walk = (items: any[]) => items?.forEach((i) => { ids.add(i.linkId); walk(i.item); i.answer?.forEach((a: any) => walk(a.item)); });
+    walk(sk.item);
+    const want: string[] = [];
+    walkItems(q.item, (i) => { if (i.type !== "display") want.push(i.linkId); });
+    expect(want.length).toBeGreaterThan(5);
+    for (const id of want) expect(ids.has(id)).toBe(true);
+    // Every answer value is a <slot> or a system taken from the form's own options.
+    const answerValues = leaves(sk.item.flatMap((i: any) => i.answer ?? [])).filter((x) => typeof x === "string" && !x.startsWith("http"));
+    for (const x of answerValues) expect(x).toMatch(/^<.*>$/);
+  });
+
+  test("required questions and conditions in plain words", () => {
+    expect(p).toContain("REQUIRED");
+    expect(p).toMatch(/“Deadline” \(deadline\): date; asked only when/);
+    expect(p).toContain("Required questions: “One-line summary” (summary)");
+  });
+
+  test("auth names the scope, attribution and lifetime; requests carry the token only on writes", () => {
+    expect(p).toContain(`Authorization: Bearer ${TOKEN_PLACEHOLDER}`);
+    expect(p).toContain('"Demo User via agent (Claude in VS Code)"');
+    expect(p).toContain("2027-12-11");
+    const validateBlock = /POST [^\n]*\$validate\n([\s\S]*?)```/.exec(p)![1];
+    expect(validateBlock).not.toContain("Authorization");
+    expect(p).toContain(`${O}/llms.txt`);
+    expect(p).toContain(`${O}/llms-full.txt?section=forms`);
+  });
+
+  test("a form request keeps its extension and the request closes", () => {
+    const r = formPrompt(withToken(`form:${q.url}`), { form: q, request: { ref: "Task/req1", key: "IGP-9" } });
+    expect(bodies(r)[0].extension[0].valueReference.reference).toBe("Task/req1");
+    expect(r).toContain("moves that request to Done");
+  });
+
+  test("without a token the prompt says so", () => {
+    const r = formPrompt({ origin: O }, { form: q });
+    expect(r).toContain("You have no token");
+  });
+
+  test("skeleton of the signature form", () => {
+    const s = signatureReport();
+    const sk = responseSkeleton(s);
+    expect(sk.questionnaire).toBe(canonicalOf(s));
+    expect(sk.status).toBe("completed");
+  });
+});
+
+describe("issue prompt", () => {
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, priority: "asap", groupIdentifier: { value: "SIG" }, businessStatus: { coding: [{ code: "todo" }] } };
+  const p = issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "Fix the thing" });
+  test("If-Match uses the version read", () => expect(p).toContain('If-Match: W/"7"'));
+  test("comment skeleton points at the Task", () => {
+    const [c] = bodies(p);
+    expect(c.resourceType).toBe("Communication");
+    expect(c.partOf[0].reference).toBe("Task/t42");
+  });
+  test("status mapping comes from the columns", () => expect(p).toContain("inprogress (In Progress) → status in-progress"));
+  test("site and FHIR pointers", () => { expect(p).toContain(`${O}/browse/SIG-4`); expect(p).toContain(`${O}/fhir/Task/t42`); });
+});
+
+describe("other prompts", () => {
+  test("space", () => {
+    const p = spacePrompt(withToken("space:g1"), { group: { id: "g1" }, key: "SIG", name: "Signatures" });
+    expect(p).toContain("Task?group-identifier=SIG");
+    expect(p).toContain(`${O}/s/SIG`);
+  });
+  test("search: one query, and OR branches", () => {
+    const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k };
+    const one = searchPrompt({ origin: O }, { jql: "type = Bug", compiled: compileJql("type = Bug", ctx) });
+    expect(one).toContain(`GET ${O}/fhir/Task?`);
+    const q = "(project = A AND type = Bug) OR (project = B AND type = Story)";
+    const two = searchPrompt({ origin: O }, { jql: q, compiled: compileJql(q, ctx) });
+    expect(two).toContain("Branch 1 of 2");
+  });
+  test("console and about", () => {
+    expect(consolePrompt({ origin: O }, { path: "Task?_count=5" })).toContain(`GET ${O}/fhir/Task?_count=5`);
+    expect(aboutPrompt({ origin: O })).toContain(`${O}/llms-full.txt`);
+  });
+  test("response prompt amends with If-Match", () => {
+    const p = responsePrompt(withToken("form:https://x/q"), { response: { resourceType: "QuestionnaireResponse", id: "r1", status: "completed", questionnaire: "https://x/q|2", meta: { versionId: "3" } } as any });
+    expect(p).toContain('If-Match: W/"3"');
+    expect(p).toContain('"status": "amended"');
+  });
+  test("curl puts the token in a header from the environment", () => {
+    const c = curlFor("POST", `${O}/fhir/Communication`, { body: { a: 1 }, auth: true });
+    expect(c).toContain('Authorization: Bearer $JIRAFHIR_TOKEN');
+    expect(c).not.toContain("jft_");
+  });
+});
+
+describe("token model", () => {
+  test("scopes parse and format", () => {
+    for (const s of ["account", "issue:t-1", "space:g1", "form:https://x.test/fhir/Questionnaire/a"]) expect(formatScope(parseScope(s)!)).toBe(s);
+    for (const s of ["form:nope", "issue:", "space:a/b", "everything", "form:https://x|1"]) expect(parseScope(s)).toBeUndefined();
+    expect(scopeSummary("issue:t1")).toContain("Task/t1");
+  });
+  test("token record round-trips through Basic and states", () => {
+    const t = { id: "at-1", device: "agent-1", label: "L", scope: "account", owner: "u", created: "2026-01-01T00:00:00Z", expires: "2027-01-01T00:00:00Z", secretHash: "h" };
+    const back = basicToToken(tokenToBasic(t));
+    expect(back).toMatchObject(t);
+    expect(tokenState(t, Date.parse("2026-06-01"))).toBe("active");
+    expect(tokenState(t, Date.parse("2027-06-01"))).toBe("expired");
+    expect(tokenState({ ...t, revoked: "2026-02-01" })).toBe("revoked");
+  });
+  test("via stamp set and cleared", () => {
+    const r: any = { resourceType: "Task", extension: [{ url: "x", valueString: "keep" }] };
+    setVia(r, { device: "agent-1", label: "Claude" });
+    expect(viaOf(r)).toEqual({ device: "agent-1", label: "Claude" });
+    setVia(r);
+    expect(viaOf(r)).toBeUndefined();
+    expect(r.extension).toEqual([{ url: "x", valueString: "keep" }]);
+  });
+});

@@ -139,7 +139,7 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
   walkItems(q.item, (i) => { if (i.required && i.type !== "display") required.push(quoted(i)); });
   const body = responseSkeleton(q, { request: x.request?.ref });
   return assemble(c, {
-    section: "forms", writes: Boolean(c.token),
+    section: "forms", writes: true,
     goal: `Fill in the form “${title}” (version ${q.version ?? "1"}) using the context I give you. Draft the answers, validate them, then show me every answer and submit only after I confirm.${x.request ? ` This answers the form request ${x.request.key ?? x.request.ref}.` : ""}`,
     pointers: [
       `The form: ${f}/Questionnaire/${q.id} (url ${q.url}, version ${q.version ?? "1"}, status ${q.status})`,
@@ -157,6 +157,7 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
     rules: [
       `Required questions: ${required.length ? required.join(", ") : "none"}.`,
       "Answer only from what I tell you or what you can verify; if a required answer is unknown, ask me rather than guess.",
+      "Replace every <angle-bracket> slot with a real value of the JSON type its key names (valueBoolean true/false and valueInteger/valueDecimal numbers unquoted); a question that repeats takes one answer entry per value.",
       `questionnaire must stay "${canonicalOf(q)}" (this exact version).`,
       "The server sets author (you act as the token's owner) and authored; don't send them.",
       ...(q.status !== "active" ? [`The form is ${q.status}, so the server will refuse new responses.`] : []),
@@ -178,7 +179,7 @@ export function responsePrompt(c: PromptContext, x: { response: QuestionnaireRes
   const qr = x.response, f = fhirBase(c);
   const title = x.form ? formTitle(x.form) : qr.questionnaire;
   return assemble(c, {
-    section: "forms", writes: Boolean(c.token),
+    section: "forms", writes: true,
     goal: `Review this response to “${title}” using the context I give you. If something needs changing, draft the amended answers, validate them, show me every change and save only after I confirm.`,
     pointers: [
       `The response: ${f}/QuestionnaireResponse/${qr.id} (status ${qr.status}, version ${qr.meta?.versionId ?? "?"})`,
@@ -216,7 +217,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const statusMap = COLUMNS.map((col) => `${col.id} (${col.name}) → status ${col.taskStatus}`).join("; ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
-    section: "issues", writes: Boolean(c.token),
+    section: "issues", writes: true,
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, column ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
@@ -267,7 +268,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   const cat = /connectathon/i.test(kind);
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
-    section: cat ? "connectathon" : "spaces", writes: Boolean(c.token),
+    section: cat ? "connectathon" : "spaces", writes: true,
     goal: x.goal ?? `Summarize or triage the ${kind} “${x.name}” (${x.key}) as I ask: what is open, what is stuck, what needs a decision. Read with the searches below; change things only when I ask.`,
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
@@ -303,7 +304,7 @@ export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compi
        request(c, "GET", `${f}/Task?_id=<the ids found, comma-separated>&_sort=${comp.sort}`, { note: "Then sort and page the union:" })]
     : [request(c, "GET", `${f}/${comp.query}`, { note: "The query (follow the Bundle's next link for more pages):" })];
   return assemble(c, {
-    section: "jql", writes: Boolean(c.token),
+    section: "jql", writes: true,
     goal: `Here is a JiraFHIR search as FHIR. For each issue it returns: <describe what to do with each result>. Report back with the issue keys.`,
     pointers: [
       `The search as JQL: ${x.jql}`,
