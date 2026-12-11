@@ -126,7 +126,10 @@ async function upstream(method: string, path: string, body?: any) {
 //      - event page, track page and report-out are shared pages: any account may create one
 //        (at most one per subject, a Group) and amend it; author stays the original author, and
 //        each editor is recorded by the Provenance of their version;
-//      - participation and result: the usual rules (any account creates, only the author edits).
+//      - participation and result: the usual rules (any account creates, only the author edits);
+//      - a response's subject never changes, and only its author may delete it.
+//    Questionnaire writes to connectathon forms are refused this round: the import regenerates a track's
+//    participation and result forms from its page, so a hand edit would be overwritten (and drift from it).
 //  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
@@ -349,6 +352,7 @@ const RULES: Record<string, Rule> = {
     if (cur) {
       if (!shared && (!author || author !== who)) throw new Denied(403, `Only the author of a response can change it (QuestionnaireResponse/${w.id} is by ${author ?? cur.author?.display ?? "nobody"})`);
       if (r.questionnaire !== cur.questionnaire) throw new Denied(403, "A response's form (questionnaire) cannot change");
+      if (role && (r.subject?.reference ?? "") !== (cur.subject?.reference ?? "")) throw new Denied(403, `A ${role} response's subject cannot change (${cur.subject?.reference ?? "none"})`);
       const next = STATUS_NEXT[cur.status] ?? [];
       if (!next.includes(r.status)) throw new Denied(403, `A ${cur.status} response can become ${next.join(" or ") || "nothing else"}, not ${r.status}`);
       r.author = cur.author;

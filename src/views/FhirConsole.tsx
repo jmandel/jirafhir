@@ -29,7 +29,7 @@ const MAPPING = [
   ["Issue", "Task", "identifier = issue key, groupIdentifier = space key, description = summary, note = description"],
   ["Status / column", "Task.status + Task.businessStatus", "column code in businessStatus; status mirrors it (draft, ready, in-progress, completed)"],
   ["Priority", "Task.priority", "stat / asap / urgent / routine shown as Highest / High / Medium / Low"],
-  ["Type", "Task.code", "epic, story, task, bug, improvement, sub-task"],
+  ["Type", "Task.code", "epic, story, task, bug, improvement, sub-task, decision, form request"],
   ["Assignee / reporter", "Task.owner / Task.requester", "→ Practitioner"],
   ["Epic / parent", "Task.partOf", "searchable with part-of"],
   ["Sprint", "Basic (code = sprint, subject = Group) + Task extension", "custom SearchParameters: sprint, sprint-state"],
