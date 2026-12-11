@@ -247,7 +247,7 @@ function NavLinks({ spaceKey, path, both = false }: { spaceKey?: string; path: s
           <span className="proj-avatar" style={{ background: event.color }}>{event.key.slice(0, 2)}</span>
           <div><div className="side-project-name">{event.name}</div><div className="muted small">{tracks.length} track{tracks.length === 1 ? "" : "s"}</div></div>
         </Link>
-        {item(spacePagesUrl(event.key), "list", "Pages")}
+        {onEvent && item(spacePagesUrl(event.key), "list", "Pages")}
         {!onEvent && <nav className="side-tracks" aria-label="Tracks">
           {tracks.map((x) => {
             const on = x.key === spaceKey;

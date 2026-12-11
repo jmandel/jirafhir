@@ -105,7 +105,7 @@ describe.skipIf(!hasData)("track and event pages", () => {
   test("SMART Imaging: 8 proposed roles", () => {
     const p = asPage(trackSections(smartImagingTrack(smart)));
     expect(entryNames(sectionOf(p, "roles")).length).toBe(8);
-    expect(sectionOf(p, "roles")!.sections!.every((r) => r.markdown.includes("Status: proposed"))).toBe(true);
+    expect(sectionOf(p, "roles")!.sections!.every((r) => r.markdown.includes("<!-- Status: proposed"))).toBe(true);
   });
 
   test("event key dates: dated items in order, with their Join links", () => {

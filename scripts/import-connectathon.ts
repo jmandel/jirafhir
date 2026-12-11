@@ -141,6 +141,8 @@ const OVERWRITE = args.includes("--overwrite-edits");
 /** A page published in the app (its attester is not the importer). */
 const editedInApp = (c: any) => (c.attester || []).some((a: any) => a.party?.reference && a.party.reference !== `Practitioner/${IMPORTER}`);
 const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+/** Same title and sections (a page's content). */
+const sameContent = (a: any, b: any) => same({ t: a.title, s: a.section }, { t: b.title, s: b.section });
 
 /**
  * Keep what the app may have changed since the last import: a space's issue counter and its non-lead members;
@@ -150,6 +152,8 @@ const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(can
 function merge(r: any, cur: any) {
   if (!cur) return r;
   if (!OVERWRITE && r.resourceType === "Composition" && editedInApp(cur)) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  // A template whose headings and hints are as generated stays as it is (whatever its other metadata).
+  if (r.resourceType === "Composition" && r.type?.coding?.[0]?.code === "wiki-template" && sameContent(cur, r)) return cur;
   const by = cur.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference;
   if (!OVERWRITE && r.resourceType === "Task" && by && by !== `Practitioner/${IMPORTER}`) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
   if (r.resourceType !== "Group") return r;
@@ -173,7 +177,7 @@ async function templateFor(eventId: string) {
   const t = page(pageComposition({ id, title: "Track page", space: eventId, type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate), author: IMPORTER, date: FORM_DATE }), { ...tplSource, note: "Track page template (headings and hints from templates.json)" });
   const cur = await req("GET", `Composition/${id}`);
   const v = cur.ok ? Number(cur.json.meta.versionId) : 0;
-  tplVersion.set(eventId, cur.ok && (!OVERWRITE && editedInApp(cur.json) || same(cur.json, clean(t))) ? v : v + 1);
+  tplVersion.set(eventId, cur.ok && (!OVERWRITE && editedInApp(cur.json) || sameContent(cur.json, clean(t))) ? v : v + 1);
   return `Composition/${id}/_history/${tplVersion.get(eventId)}`;
 }
 const pageDate = (d?: string) => d ?? `${IMPORTED}T00:00:00Z`;

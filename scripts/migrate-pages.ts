@@ -236,7 +236,8 @@ for (const [groupId, { qr, kind }] of byGroup) {
         templates.set(ev, cur ?? { new: pageComposition({ id: tid, title: "Track page", space: ev, type: "wiki-template", sections: trackTemplateSections(tplJson?.trackTemplate), author: IMPORTER, date: FORM_DATE }) });
       }
       const t0 = templates.get(ev);
-      fromTemplate = `Composition/${tid}/_history/${t0.new ? 1 : t0.meta.versionId}`;
+      // A new template's version is known once it is written (HAPI continues the count of a deleted id).
+      fromTemplate = `Composition/${tid}/_history/${t0.new ? "{new}" : t0.meta.versionId}`;
     }
   }
   const c = homePage(groupId, title, sections, { author: last, date, fromTemplate });
@@ -290,8 +291,17 @@ if (DRY) process.exit(0);
 
 // ---------- write ----------
 // 1. Templates and pages (each with a Provenance), comments moved, participation forms regenerated.
+if (newTemplates.length) {
+  const res = await tx(newTemplates.flatMap((t) => [
+    { resource: t, request: { method: "PUT", url: ref(t) } },
+    { resource: provenance(ref(t), "CREATE", "track page template"), request: { method: "POST", url: "Provenance" } },
+  ]));
+  newTemplates.forEach((t, i) => {
+    const v = /_history\/(\d+)/.exec(res.entry[i * 2].response.location)?.[1];
+    for (const { c } of pages) for (const e of c.extension || []) if (e.valueUri === `${ref(t)}/_history/{new}`) e.valueUri = `${ref(t)}/_history/${v}`;
+  });
+}
 const writes: any[] = [
-  ...newTemplates.map((t) => ({ r: t, activity: "CREATE" as const, source: "track page template" })),
   ...pages.map(({ c, qr }) => ({ r: c, activity: "CREATE" as const, source: `${ref(qr)}/_history/${qr.meta?.versionId}` })),
   ...comments.map((m) => ({ r: { ...m, partOf: [{ reference: pageOfQr.get(m.partOf[0].reference) ?? m.partOf[0].reference }] }, activity: "UPDATE" as const })),
   ...forms2.map((q) => ({ r: q, activity: "UPDATE" as const, source: "regenerated from the track page" })),

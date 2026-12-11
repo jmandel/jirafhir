@@ -79,7 +79,8 @@ export function trackSections(t: Track, opts: { confluenceUrl?: string } = {}): 
   // Unfilled template rows stay in the source as hints: not shown, not sign-up choices.
   const placeholderRole = (r: Track["roles"][number]) => isTemplateText(r.name) && !has(r.description);
   const placeholderScenario = (s: Track["scenarios"][number]) => isTemplateText(s.name) && s.steps.every((st) => [st.action, st.successCriteria].every((v) => !has(v) || isTemplateText(v)));
-  const status = (s?: string) => (s === "proposed" ? "Status: proposed (drafted from sources, not yet agreed by the track)." : s === "confirmed" ? "Status: confirmed." : "");
+  // The status is a note for editors (the page never showed it): kept in the source, not rendered.
+  const status = (s?: string) => (s === "proposed" ? hint("Status: proposed (drafted from sources, not yet agreed by the track)") : s === "confirmed" ? hint("Status: confirmed") : "");
   const roles: Section[] = t.roles.filter((r) => has(r.name) && !placeholderRole(r)).map((r) => ({ title: r.name.trim(), code: "role", markdown: join(r.description, status(r.status)) }));
   const scenarios: Section[] = t.scenarios.filter((s) => has(s.name) && !placeholderScenario(s)).map((s) => {
     const steps = s.steps.map(stepText).filter((x) => x.length);

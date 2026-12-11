@@ -1101,3 +1101,4 @@ thead .fr-sticky { background: var(--bg-sunken); }
 }
 
 .side-page.d1 { padding-left: 26px; } .side-page.d2 { padding-left: 40px; } .side-page.d3, .side-page.d4 { padding-left: 54px; }
+.cat-details + .cat-footnote { margin-top: 16px !important; }
