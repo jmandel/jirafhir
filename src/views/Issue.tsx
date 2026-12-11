@@ -298,15 +298,20 @@ function AddChild({ issue }: { issue: Issue }) {
 function LinkIssue({ issue }: { issue: Issue }) {
   const data = useStore((s) => s.data[issue.space]);
   const [type, setType] = useState<IssueLink["type"]>("relates to");
+  const [open, setOpen] = useState(false);
   const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} /> })) : [];
+  // The link type only shows once you start linking: "This issue [blocks ▾] [Choose an issue]".
+  if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="link" size={12} /> Link issue</button>;
   return (
     <div className="row gap-sm">
+      <span className="small muted">This issue</span>
       <select className="select select-sm" value={type} onChange={(e) => setType(e.target.value as any)} aria-label="Link type">
         <option>relates to</option><option>blocks</option><option>is blocked by</option><option>duplicates</option><option>is duplicated by</option>
       </select>
-      <Picker options={options} onPick={(target) => saveIssue(issue, { links: [...issue.links, { type, target }] })} className="btn btn-sm" width={380} placeholder="Find an issue by key or summary">
-        <Icon name="link" size={12} /> Link issue
+      <Picker options={options} onPick={(target) => { setOpen(false); saveIssue(issue, { links: [...issue.links, { type, target }] }); }} className="btn btn-sm" width={380} placeholder="Find an issue by key or summary">
+        Choose an issue
       </Picker>
+      <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Cancel linking"><Icon name="close" size={14} /></button>
     </div>
   );
 }

@@ -4,53 +4,36 @@ import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
 import { spaceHome } from "./common";
 import { requireAccount, useStore } from "../store";
-import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
+import { Avatar, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
 import { ViaAgent } from "../agent/AgentMenu";
 import { viaOf } from "../agent/model";
 import { kindOfSpace, tracksOfEvent } from "../connectathon/data";
 
-/** Home: every space, then your work. */
+/** Home: every space (one row each), then your work. */
 export function Home() {
   // Connectathon tracks are listed on their event's page, not here.
   const all = useStore((s) => s.spaces);
   const spaces = all.filter((p) => kindOfSpace(p) !== "track");
-  const me = useStore((s) => s.me);
-  const auth = useStore((s) => s.auth);
-  const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
-  useEffect(() => {
-    spaces.forEach(async (p) => {
-      // An event's issues live in its tracks.
-      const keys = [p.key, ...(kindOfSpace(p) === "event" ? tracksOfEvent(all, p).map((t) => t.key) : [])].join(",");
-      const [total, open] = await Promise.all([
-        fhir("GET", `Task?group-identifier=${keys}&_summary=count`),
-        fhir("GET", `Task?group-identifier=${keys}&status:not=completed,cancelled&_summary=count`),
-      ]);
-      setCounts((c) => ({ ...c, [p.key]: { open: open.total, total: total.total } }));
-    });
-  }, [all.length]);
   return (
     <div className="page w-list home-page">
-      <div className="page-head"><h1>Your work</h1>
-        <p className="muted">Hi {auth.user ? auth.user.name : me ? <UserName id={me} /> : "there"}. Every space, issue, sprint, comment and user here is a resource on a plain FHIR R4 server. <Link to="/about">How it works</Link></p>
-      </div>
+      <div className="page-head"><h1>Home</h1></div>
       <h2 className="section-h">Spaces</h2>
-      <div className="project-cards">
-        {spaces.map((p) => (
-          <Link key={p.id} to={spaceHome(p.key)} className="project-card">
-            <div className="row gap-sm">
-              <span className="proj-avatar lg" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
-              <div><div className="pc-name">{p.name}</div><div className="muted small">{p.key}{kindOfSpace(p) === "event" ? ` · connectathon · ${tracksOfEvent(all, p).length} track${tracksOfEvent(all, p).length === 1 ? "" : "s"}` : <> · lead <UserName id={p.lead} /></>}</div></div>
-            </div>
-            <Markdown className="pc-desc" text={p.description.split("\n\n")[0]} />
-            <div className="pc-stats">
-              {counts[p.key] ? <><span><b>{counts[p.key].open}</b> open</span><span><b>{counts[p.key].total}</b> total</span></> : <span className="muted small">counting…</span>}
-              <span className="grow" />
-              {kindOfSpace(p) !== "event" && <span className="pc-links"><span>Board</span> · <span>Backlog</span></span>}
-            </div>
-          </Link>
-        ))}
-      </div>
+      <ul className="space-list">
+        {spaces.map((p) => {
+          const n = kindOfSpace(p) === "event" ? tracksOfEvent(all, p).length : 0;
+          return (
+            <li key={p.id}>
+              <Link to={spaceHome(p.key)} className="space-row">
+                <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>
+                <span className="space-row-name ellipsis">{p.name}</span>
+                <span className="muted small nowrap">{n ? `${n} track${n === 1 ? "" : "s"}` : p.key}</span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+      <h2 className="section-h">Your work</h2>
       <YourWork />
     </div>
   );
@@ -63,7 +46,7 @@ export function Home() {
 export function Inbox() {
   return (
     <div className="page w-list home-page">
-      <div className="page-head"><h1>Inbox</h1><p className="muted">Issues assigned to you, forms you were asked to fill in, recent activity, and where you were mentioned, across every space.</p></div>
+      <div className="page-head"><h1>Inbox</h1></div>
       <YourWork />
     </div>
   );
@@ -128,7 +111,6 @@ function YourWork({ forms = true }: { forms?: boolean }) {
                 ))}
               </div>
             )}
-            <p className="muted small mention-q">From <code>GET {mentionQuery}</code></p>
           </>
         )
       ) : !list ? <Spinner /> : !list.length ? (

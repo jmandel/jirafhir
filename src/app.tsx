@@ -382,7 +382,7 @@ function AccountMenu(_: { onHelp: () => void }) {
   const user = useStore((s) => s.users.get(s.me));
   const live = useStore((s) => s.live);
   const name = user?.name ?? me;
-  if (!me) return <button className="btn btn-primary-subtle" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>;
+  if (!me) return <button className="btn btn-primary-subtle" aria-label="Choose account" onClick={() => requireAccount()}><Icon name="user" /> <span>Choose account</span></button>;
   const items: MenuItem[] = [
     { label: "My open issues", run: () => navigate(`/issues?q=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
     { label: "My agent tokens", run: () => navigate("/settings/agent-tokens") },

@@ -41,7 +41,6 @@ export const fillUrl = (q: Questionnaire, opts: { request?: string; response?: s
   if (opts.response) u.set("response", opts.response);
   return `/forms/${q.id}/fill${u.size ? `?${u}` : ""}`;
 };
-const firstPara = (s?: string) => (s ?? "").split(/\n\s*\n/)[0].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").trim();
 const isDone = (qr: QuestionnaireResponse) => qr.status === "completed" || qr.status === "amended";
 
 /** Issue keys for "Task/<id>" references (the issues responses became, requests). */
@@ -62,15 +61,12 @@ async function deleteWithComments(ref: string) {
 }
 
 // ---------- a space's forms ----------
-type FormsView = "gallery" | "list";
-
 export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((p) => p.key === spaceKey));
   const data = useStore((s) => s.data[spaceKey]);
   const [forms, setForms] = useState<Questionnaire[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<FormsView>(() => (localStorage.getItem("stoke.formsView") as FormsView) || "gallery");
   const [retired, setRetired] = useState(false);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -85,7 +81,6 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
     return () => { live = false; };
   }, [space?.id]);
   useEffect(() => { loadSpace(spaceKey); }, [spaceKey]);
-  const pick = (v: FormsView) => { setView(v); localStorage.setItem("stoke.formsView", v); };
   if (!space) return null;
   const shown = (forms ?? []).filter((f) => retired || f.status !== "retired");
   const nRetired = (forms ?? []).filter((f) => f.status === "retired").length;
@@ -104,43 +99,17 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
       <div className="page-head">
         <div className="crumbs"><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / <span>Forms</span></div>
         <PageHeader title={<h1>Forms</h1>} space={space.key} fhir="Questionnaire?_sort=-_lastUpdated"
-          actions={<>
-            <div className="seg" role="group" aria-label="Show forms as">
-              <button className={view === "gallery" ? "on" : ""} aria-pressed={view === "gallery"} onClick={() => pick("gallery")}>Gallery</button>
-              <button className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => pick("list")}>List</button>
-            </div>
-            <button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>
-          </>} />
-        <p className="muted small">Questionnaires whose <code>useContext</code> is <code>Group/{space.id}</code>, latest version of each.</p>
+          actions={<button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>} />
       </div>
       {error && <p className="ff-notice error" role="alert">Could not load forms: {error}</p>}
       {!forms ? <Spinner /> : !shown.length ? (
         <div className="empty-state small"><p className="muted">No forms in {space.name} yet.</p></div>
-      ) : view === "gallery" ? (
-        <div className="form-cards">
-          {shown.map((f) => (
-            <Link key={f.id} to={`/forms/${f.id}`} className="project-card form-card">
-              <div className="row gap-sm"><Icon name="form" /><span className="pc-name grow min0 ellipsis">{formTitle(f)}</span>{formLozenge(f.status)}</div>
-              {f.description && <p className="muted small form-card-desc">{firstPara(f.description)}</p>}
-              <div className="form-card-badges">
-                {isPublic(f) && <span className="chip">Public link</span>}
-                {readMapping(f) && <span className="chip">Creates issues{readMapping(f)!.space ? ` in ${readMapping(f)!.space}` : ""}</span>}
-                {Number(f.version) > 1 && <span className="chip">v{f.version}</span>}
-              </div>
-              <div className="pc-stats">
-                <span><b>{counts[f.url!] ?? "…"}</b> response{counts[f.url!] === 1 ? "" : "s"}</span>
-                <span className="grow" />
-                <span className="row gap-sm small muted"><Avatar id={ownerOf(f)} size={20} /> <UserName id={ownerOf(f)} /></span>
-              </div>
-            </Link>
-          ))}
-        </div>
       ) : (
         <ListView rows={shown} columns={columns} rowId={(f) => f.id!} rowLabel={formTitle} onOpen={(f) => navigate(`/forms/${f.id}`)} className="forms-list" />
       )}
       {nRetired > 0 && <label className="check-label forms-retired"><input type="checkbox" checked={retired} onChange={(e) => setRetired(e.target.checked)} /> Show {nRetired} retired form{nRetired === 1 ? "" : "s"}</label>}
-      <h2 className="section-h">Open form requests <span className="muted small">{requests.length}</span></h2>
-      {!data?.loaded ? <Spinner /> : !requests.length ? <p className="muted small">Nobody has been asked to fill in a form here. Open a form and use “Ask someone to fill this”.</p> : (
+      {requests.length > 0 && <>
+        <h2 className="section-h">Open form requests <span className="count">{requests.length}</span></h2>
         <div className="work-list">
           {requests.map((i) => {
             const f = formByUrl.get(requestedForm(i.raw)?.split("|")[0]);
@@ -154,7 +123,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
             );
           })}
         </div>
-      )}
+      </>}
       {creating && <NewFormDialog spaceId={space.id} onClose={() => setCreating(false)} />}
     </div>
   );
