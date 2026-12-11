@@ -259,6 +259,12 @@ export function subscriptions(d: Deps) {
       if (bad) throw deny(422, bad, "invalid");
       const hs = body.channel?.header || [];
       if (hs.length > 5 || hs.some((h: any) => typeof h !== "string" || h.length > 1000 || !/^[A-Za-z0-9-]+:\s?.+$/.test(h) || /[\r\n]/.test(h))) throw deny(422, "channel.header: at most 5 \"Name: value\" strings", "invalid");
+      // A sealed value (as stored, and as anyone can read it) is kept only on the Subscription it
+      // was sealed for, going to the same endpoint: copied anywhere else, the server would unseal it
+      // and send the secret to whoever chose that endpoint.
+      const sealed = hs.filter((h: string) => /^[^:]+:\s*enc1:/.test(h));
+      const keeps = cur && cur.endpoint === body.channel?.endpoint ? (cur.raw?.channel?.header || []) as string[] : [];
+      if (sealed.some((h: string) => !keeps.includes(h))) throw deny(422, "channel.header: an encrypted value (enc1:…) can only be kept on its own Subscription with the same endpoint; send the header's value in plain text", "invalid");
     }
     const content: Content = body.channel?._payload?.extension?.find((e: any) => e.url === BP.payloadContent)?.valueCode ?? "id-only";
     if (!["empty", "id-only", "full-resource"].includes(content)) throw deny(422, "backport-payload-content must be empty, id-only or full-resource", "invalid");

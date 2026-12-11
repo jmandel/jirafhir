@@ -27,6 +27,12 @@ import type { factsBuilder } from "./facts";
 
 export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
+/**
+ * All docs' state together. A Y.Doc in memory takes ~20x its encoded size when its updates are
+ * many unmergeable 1-character items (each from its own client id), so 300 docs at the 2 MB cap
+ * could take ~13 GB; this keeps the worst case under ~1 GB. Real pages are tens of kB.
+ */
+export const MAX_TOTAL_STATE = 40_000_000;
 export const EDITOR_TTL_MS = 45_000;
 export const SESSION_IDLE_MS = 90_000;
 /** Replay cursors only of editors heard from this recently (a tab renews every RENEW_MS, src/wiki/coedit.ts). */
@@ -149,6 +155,9 @@ export function docService(d: Deps) {
       s.approx = Y.encodeStateAsUpdate(s.ydoc).length;
       if (s.approx + u.length > MAX_STATE) throw new DocError(413, `A doc's state is at most ${MAX_STATE} bytes`, "too-costly");
     }
+    const total = () => { let n = u.length; for (const x of sessions.values()) n += x.approx; return n; };
+    if (total() > MAX_TOTAL_STATE) s.approx = Y.encodeStateAsUpdate(s.ydoc).length; // approx overcounts typing; measure this one
+    if (total() > MAX_TOTAL_STATE) throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
     try { Y.applyUpdate(s.ydoc, u, "remote"); } catch { throw new DocError(422, "update is not a Yjs update"); }
     s.approx += u.length;
   }

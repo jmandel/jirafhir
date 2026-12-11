@@ -43,8 +43,8 @@ export function agentAuth(d: Deps) {
   const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
   const cache = new Map<string, { t: TokenRecord; at: number }>();
 
-  async function put(path: string, body: any) {
-    const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) });
+  async function put(path: string, body: any, ifMatch?: string) {
+    const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", ...(ifMatch ? { "if-match": `W/"${ifMatch}"` } : {}) }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error(`PUT ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
     return r.json();
   }
@@ -81,7 +81,8 @@ export function agentAuth(d: Deps) {
     // Last used, at most every few minutes (a write to the FHIR server per request would be wasteful).
     if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
       t.lastUsed = new Date().toISOString();
-      load(t.id, true).then((cur) => cur && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }))).catch(() => {});
+      // If-Match: a revocation saved in between must not be overwritten by this stale copy.
+      load(t.id, true).then((cur) => cur && !cur.revoked && cur.versionId && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }), cur.versionId)).catch(() => {});
     }
     return { token: t.id, device: t.device, label: t.label, owner: t.owner, scope };
   }
