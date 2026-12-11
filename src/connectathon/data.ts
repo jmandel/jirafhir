@@ -1,23 +1,18 @@
-// Loading connectathon data for the screens (src/connectathon/views/*): an event with its tracks,
-// or one track with its page, sign-ups, results and report-out. Everything is read through the app's
-// FHIR client (the proxy, logged in the inspector) and computed with the pure modules
-// (model.ts, readiness.ts, fmm.ts).
+// Loading connectathon data for the screens: an event with its tracks, or one track with its page
+// and sign-ups. Everything is read through the app's FHIR client (the proxy, logged in the inspector).
 //
 // Reads per screen:
-//   track: QuestionnaireResponse?subject=Group/<track>  (page, sign-ups, results, report-out in one search)
-//          Questionnaire?url=<track page>,<participation>,<result>,<report-out>
-//          QuestionnaireResponse?questionnaire=<event page>&subject=Group/<event>
+//   track: QuestionnaireResponse?subject=Group/<track>  (page and sign-ups in one search)
+//          Questionnaire?url=<track page>,<participation>
 //   event: QuestionnaireResponse?subject=Group/<t1>,Group/<t2>,…  (every track's responses)
 //          plus the event page and its form
 import { useCallback, useEffect, useState } from "react";
 import { searchAll } from "../fhir";
 import type { Space } from "../model";
-import { localDay, useStore } from "../store";
+import { useStore } from "../store";
 import type { Questionnaire, QuestionnaireResponse } from "../forms/model";
-import { eventDates, eventFromResponse, eventOfTrack, importSourceOf, spaceKindOf, trackFromResponse, emptyTrack, type EventDates, type EventPage, type ImportSource, type Track } from "./model";
-import { Q_URL, participationUrl, resultUrl } from "./questionnaires";
-import { readiness, readinessScore, type Check } from "./readiness";
-import { fmm2Check, participantFromResponse, resolveResults, resultFromResponse, roster, scenarioOutcomes, type Fmm2Check, type Participant, type Result, type Roster, type ScenarioOutcome } from "./fmm";
+import { eventFromResponse, eventOfTrack, importSourceOf, participantFromResponse, spaceKindOf, trackFromResponse, emptyTrack, type EventPage, type ImportSource, type Participant, type Track } from "./model";
+import { Q_URL, participationUrl } from "./questionnaires";
 
 // ---------- spaces ----------
 export const kindOfSpace = (s?: Space) => spaceKindOf(s?.raw);
@@ -29,9 +24,6 @@ export const eventSpaceOf = (spaces: Space[], track?: Space) => {
 /** An event's track spaces, by name. */
 export const tracksOfEvent = (spaces: Space[], event?: Space) =>
   event ? spaces.filter((s) => kindOfSpace(s) === "track" && eventOfTrack(s.raw) === event.id).sort((a, b) => a.name.localeCompare(b.name)) : [];
-export function useSpaceKind(key?: string) {
-  return useStore((s) => kindOfSpace(s.spaces.find((x) => x.key === key)));
-}
 
 // ---------- responses ----------
 const live = (qr: QuestionnaireResponse) => qr.status !== "entered-in-error" && qr.status !== "stopped";
@@ -42,33 +34,17 @@ const pick = (qrs: QuestionnaireResponse[], url: string) => qrs.filter((q) => ur
 const latestVersion = (qs: Questionnaire[], url: string) =>
   qs.filter((q) => q.url === url).sort((a, b) => (parseInt(b.version ?? "1", 10) || 1) - (parseInt(a.version ?? "1", 10) || 1))[0];
 
-/** Report-out state for the dashboard and the track's Report-out page. */
-export type ReportStatus = "none" | "draft" | "submitted";
-const reportStatus = (qr?: QuestionnaireResponse): ReportStatus => (!qr ? "none" : qr.status === "in-progress" ? "draft" : "submitted");
-
 /** Everything the screens compute for one track. */
 export interface TrackData {
   group: any; track: Track; page?: QuestionnaireResponse; source?: ImportSource;
-  checks: Check[]; score: number;
-  participationQrs: QuestionnaireResponse[]; resultQrs: QuestionnaireResponse[];
-  participants: Participant[]; results: Result[]; roster: Roster; outcomes: ScenarioOutcome[]; fmm: Fmm2Check;
-  report?: QuestionnaireResponse; reportStatus: ReportStatus;
+  participationQrs: QuestionnaireResponse[]; participants: Participant[];
 }
-export function computeTrack(group: any, qrs: QuestionnaireResponse[], ev: EventDates, asOf: string): TrackData {
+export function computeTrack(group: any, qrs: QuestionnaireResponse[]): TrackData {
   const page = pick(qrs, Q_URL.trackPage);
-  const track = page ? trackFromResponse(page) : emptyTrack(group.name ?? group.id);
   const participationQrs = qrs.filter((q) => urlOf(q.questionnaire) === participationUrl(group.id) && live(q)).sort(latestFirst);
-  const resultQrs = qrs.filter((q) => urlOf(q.questionnaire) === resultUrl(group.id) && live(q)).sort(latestFirst);
-  const participants = participationQrs.map(participantFromResponse);
-  const r = roster(track, participants);
-  const results = resolveResults(resultQrs.map(resultFromResponse), r.participants);
-  const outcomes = scenarioOutcomes(track, r, results);
-  const report = pick(qrs, Q_URL.reportOut);
-  const checks = readiness(track, ev, asOf);
   return {
-    group, track, page, source: importSourceOf(page) ?? importSourceOf(group), checks, score: readinessScore(checks),
-    participationQrs, resultQrs, participants, results, roster: r, outcomes, fmm: fmm2Check(r, outcomes, report),
-    report, reportStatus: reportStatus(report),
+    group, track: page ? trackFromResponse(page) : emptyTrack(group.name ?? group.id), page, source: importSourceOf(page) ?? importSourceOf(group),
+    participationQrs, participants: participationQrs.map(participantFromResponse),
   };
 }
 
@@ -98,31 +74,30 @@ async function loadEventPage(eventId?: string) {
 
 // ---------- one track ----------
 export interface TrackBundle extends TrackData {
-  event?: Space; eventPage?: EventPage; evDates: EventDates;
-  forms: { page?: Questionnaire; participation?: Questionnaire; result?: Questionnaire; reportOut?: Questionnaire };
+  event?: Space; eventPage?: EventPage;
+  forms: { page?: Questionnaire; participation?: Questionnaire };
 }
 export function useTrack(space?: Space) {
   const spaces = useStore((s) => s.spaces);
   const event = eventSpaceOf(spaces, space);
   return useLoader<TrackBundle>(space?.id, async () => {
     const g = space!.raw;
-    const urls = [Q_URL.trackPage, participationUrl(g.id), resultUrl(g.id), Q_URL.reportOut];
+    const urls = [Q_URL.trackPage, participationUrl(g.id)];
     const [qrs, forms, ev] = await Promise.all([
       searchAll(`QuestionnaireResponse?subject=Group/${g.id}&_count=500`, true),
       searchAll(`Questionnaire?url=${urls.map(encodeURIComponent).join(",")}&_count=50`, true),
       loadEventPage(event?.id),
     ]);
-    const evDates = ev.eventPage ? eventDates(ev.eventPage) : {};
     return {
-      ...computeTrack(g, qrs, evDates, localDay()), event, eventPage: ev.eventPage, evDates,
-      forms: { page: latestVersion(forms, urls[0]), participation: latestVersion(forms, urls[1]), result: latestVersion(forms, urls[2]), reportOut: latestVersion(forms, urls[3]) },
+      ...computeTrack(g, qrs), event, eventPage: ev.eventPage,
+      forms: { page: latestVersion(forms, urls[0]), participation: latestVersion(forms, urls[1]) },
     };
   });
 }
 
 // ---------- an event ----------
 export interface EventBundle {
-  eventPage?: EventPage; eventPageQr?: QuestionnaireResponse; eventPageForm?: Questionnaire; evDates: EventDates;
+  eventPage?: EventPage; eventPageQr?: QuestionnaireResponse; eventPageForm?: Questionnaire;
   tracks: { space: Space; data: TrackData }[];
 }
 export function useEvent(space?: Space) {
@@ -136,11 +111,9 @@ export function useEvent(space?: Space) {
         searchAll(`QuestionnaireResponse?subject=${tracks.slice(i * 15, i * 15 + 15).map((t) => `Group/${t.id}`).join(",")}&_count=1000`, true)),
     ]);
     const qrs = (chunks as QuestionnaireResponse[][]).flat();
-    const evDates = ev.eventPage ? eventDates(ev.eventPage) : {};
-    const asOf = localDay();
     return {
-      ...ev, evDates,
-      tracks: tracks.map((t) => ({ space: t, data: computeTrack(t.raw, qrs.filter((q) => q.subject?.reference === `Group/${t.id}`), evDates, asOf) })),
+      ...ev,
+      tracks: tracks.map((t) => ({ space: t, data: computeTrack(t.raw, qrs.filter((q) => q.subject?.reference === `Group/${t.id}`)) })),
     };
   });
 }

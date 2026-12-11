@@ -105,4 +105,3 @@ export function fshSurvey(): Questionnaire {
     ]);
 }
 
-export const SAMPLE_FORMS = () => [signatureReport(), igpBugReport(), fshSurvey()];

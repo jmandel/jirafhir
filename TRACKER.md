@@ -49,6 +49,8 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 
 Open: the report-out's FMM 2 panel for a new report reflects the prefill, not unsaved typing; FMG acceptance of standalone-event evidence (decision D10) is unresolved; calendar, Confluence write-back and registration stay out of scope.
 
+Simplified (branch ws-cath-simplify): the event page is title, dates, next key date and a plain track list; the track page is one readable page (summary, leads, links, description, roles, scenarios, sign-up); Participants is a plain list; the sidebar inside an event lists only its tracks. Deleted: tracks dashboard, readiness checks, results matrix, report-out and FMM 2 check, the Decisions page (decision issues stay), the Result and Report-out forms and example results. Production cleanup still to run (with a backup): `bun scripts/cleanup-connectathon.ts <hapi> --yes`, then re-run the import (updates the participation and track page forms).
+
 Follow-ups: agent menu on the space Forms list; live updates / presence designs (proxy events over SSE, topic-based Subscriptions with a custom SSE channel, presence as Device sessions + Task edit leases) are explored, not decided.
 
 # Realtime round (Dec 2026)

@@ -4,7 +4,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { Markdown } from "../markdown";
 import { saveResponse } from "./api";
 import {
-  EXT_FORM, buildItems, canonicalOf, childItems, enabledPath, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
+  EXT_FORM, buildItems, canonicalOf, childItems, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
   keyOf, optionAnswer, optionLabel, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
   walkItems, type Answer, type PrefillValues, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
@@ -405,4 +405,3 @@ function NumberInput({ item, common, value, onChange }: { item: QItem; common: a
 }
 
 /** True when the item at this key is shown with the current answers (for callers that render their own views). */
-export const itemShown = (q: Questionnaire, key: string, s: FillState) => enabledPath(q, key, s);

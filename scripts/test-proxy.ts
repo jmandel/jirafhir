@@ -7,7 +7,7 @@ import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
 import { requestInput, requestedForm } from "../src/forms/requests";
 import { CAT_EXT_GROUP } from "../src/connectathon/model";
-import { Q_URL, participationUrl, resultUrl } from "../src/connectathon/questionnaires";
+import { Q_URL, participationUrl } from "../src/connectathon/questionnaires";
 
 const FHIR = process.argv[2] ?? "http://localhost:8103/fhir";
 if (/jirafhir\.exe\.xyz/.test(FHIR)) throw new Error("Refusing to run against production");
@@ -389,7 +389,7 @@ const SIA = "smart-imaging-2027-01-track";
   expect("add a version of the Track page form", (await req(A, "POST", "Questionnaire", { ...tp, id: undefined, meta: undefined, version: "99" })).status, 403);
   expect("create a new form claiming to be a connectathon form", (await req(A, "POST", "Questionnaire", { ...tp, id: undefined, meta: undefined, url: undefined })).status, 403);
 
-  // Shared pages (track page, event page, report-out): any account amends; one per subject; author kept.
+  // Shared pages (track page, event page): any account amends; one per subject; author kept.
   const subject = { reference: "Group/proj-sig" };
   const page = (status: string, text: string) => ({ resourceType: "QuestionnaireResponse", questionnaire: Q_URL.trackPage, status, subject, item: [{ linkId: "title", answer: [{ valueString: text }] }] });
   expect("anonymous track page", (await req(null, "POST", "QuestionnaireResponse", page("completed", "anon"))).status, 401);
@@ -407,12 +407,6 @@ const SIA = "smart-imaging-2027-01-track";
   expect("move a track page to another subject", (await req(B, "PUT", `QuestionnaireResponse/${tp1.id}`, { ...tp2, status: "amended", subject: { reference: "Group/cat44" } })).status, 403);
   expect("someone else deletes the shared track page", (await req(B, "DELETE", `QuestionnaireResponse/${tp1.id}`)).status, 403);
   expect("its author deletes it", (await req(A, "DELETE", `QuestionnaireResponse/${tp1.id}`)).status, 200);
-  r = await req(A, "POST", "QuestionnaireResponse", { ...page("in-progress", ""), questionnaire: Q_URL.reportOut, item: [] });
-  expect("create a report-out draft for a Group", r.status, 201, r.json);
-  const ro = r.json;
-  r = await req(B, "PUT", `QuestionnaireResponse/${ro.id}`, { ...ro, status: "completed" });
-  expect("another account submits the shared report-out", r.status, 200, r.json);
-  expect("its author deletes the report-out", (await req(A, "DELETE", `QuestionnaireResponse/${ro.id}`)).status, 200);
   const evp = (await req(null, "GET", `QuestionnaireResponse?questionnaire=${encodeURIComponent(Q_URL.eventPage)}&subject=Group/cat44`)).json.entry?.[0]?.resource;
   expect("a second event page for an event", (await req(A, "POST", "QuestionnaireResponse", { ...evp, id: undefined, meta: undefined })).status, 409);
 
@@ -427,19 +421,6 @@ const SIA = "smart-imaging-2027-01-track";
   expect("someone else deletes the sign-up", (await req(B, "DELETE", `QuestionnaireResponse/${p1.id}`)).status, 403);
   expect("its author deletes the sign-up", (await req(A, "DELETE", `QuestionnaireResponse/${p1.id}`)).status, 200);
 
-  // Result: any account records one; only the author updates it.
-  const res = { resourceType: "QuestionnaireResponse", questionnaire: resultUrl(SIA), status: "completed", subject: { reference: `Group/${SIA}` }, item: [{ linkId: "result", answer: [{ valueCoding: { system: `${resultUrl(SIA)}/answers`, code: "pass", display: "Pass" } }] }] };
-  expect("anonymous result", (await req(null, "POST", "QuestionnaireResponse", res)).status, 401);
-  r = await req(B, "POST", "QuestionnaireResponse", res);
-  expect("record a result", r.status, 201, r.json);
-  const r1 = r.json;
-  r = await req(A, "POST", "QuestionnaireResponse", res);
-  expect("a second result for the same track (results are not shared pages)", r.status, 201, r.json);
-  const r2 = r.json;
-  expect("someone else updates the result", (await req(A, "PUT", `QuestionnaireResponse/${r1.id}`, { ...r1, status: "amended" })).status, 403);
-  expect("its author updates the result", (await req(B, "PUT", `QuestionnaireResponse/${r1.id}`, { ...r1, status: "amended" })).status, 200);
-  expect("its author deletes the result", (await req(B, "DELETE", `QuestionnaireResponse/${r1.id}`)).status, 200);
-  if (r2?.id) expect("…and the other one", (await req(A, "DELETE", `QuestionnaireResponse/${r2.id}`)).status, 200);
 }
 
 // ---- read-only operations ----

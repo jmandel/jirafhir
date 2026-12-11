@@ -7,8 +7,6 @@
 //   Ordinary space -> Group with no space-kind code
 //   Lead           -> Practitioner (telecom email); Group.member with extension member-role = lead
 //   Sign-up        -> QuestionnaireResponse to the track's Participation form (subject = track Group, author = Practitioner)
-//   Result         -> QuestionnaireResponse to the track's Result form, one per recorded outcome
-//   Report-out     -> QuestionnaireResponse to the Report-out form (subject = track Group)
 //   Imported data  -> extension import-source on any resource: source page id / url, last edit, import date
 //
 // The accessors here read a landing-page response into a typed Track / EventPage without needing the
@@ -16,8 +14,8 @@
 // prefillState / responseFrom.
 
 import { NS } from "../model";
-import { answerText, findItem, responseFrom, valueOf, type Answer, type PrefillValues, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { EP, TP } from "./questionnaires";
+import { answerText, answersByLinkId, findItem, responseFrom, valueOf, type Answer, type PrefillValues, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { EP, PP, TP } from "./questionnaires";
 
 export const CS_SPACE_KIND = `${NS}/CodeSystem/space-kind`;
 export type SpaceKind = "event" | "track";
@@ -34,16 +32,10 @@ export const CAT_EXT_GROUP = {
 
 // ---------- Group kinds ----------
 export const spaceKindOf = (g: any): SpaceKind | undefined => g?.code?.coding?.find((c: any) => c.system === CS_SPACE_KIND)?.code;
-export const isEventGroup = (g: any) => spaceKindOf(g) === "event";
-export const isTrackGroup = (g: any) => spaceKindOf(g) === "track";
 /** Group id of the event a track Group belongs to. */
 export const eventOfTrack = (g: any) =>
   (g?.extension || []).find((e: any) => e.url === CAT_EXT_GROUP.partOfEvent)?.valueReference?.reference?.replace(/^Group\//, "") as string | undefined;
 export const spaceKindCode = (kind: SpaceKind) => ({ coding: [{ system: CS_SPACE_KIND, code: kind, display: kind === "event" ? "Connectathon event" : "Connectathon track" }] });
-/** Practitioner ids of a Group's members with a given role (lead). */
-export const membersWithRole = (g: any, role = "lead") =>
-  (g?.member || []).filter((m: any) => (m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole && e.valueCode === role))
-    .map((m: any) => m.entity?.reference?.replace(/^Practitioner\//, "")).filter(Boolean) as string[];
 export const leadMember = (practitionerId: string) => ({
   extension: [{ url: CAT_EXT_GROUP.memberRole, valueCode: "lead" }], entity: { reference: `Practitioner/${practitionerId}` },
 });
@@ -245,15 +237,59 @@ export function eventResponse(q: Questionnaire, e: EventPage, eventGroupId: stri
   return responseFrom(q, eventValues(e), { subject: { reference: `Group/${eventGroupId}` }, ...fields });
 }
 
-/** The dates readiness rules need, from an event page. */
-export interface EventDates { number?: number; start?: string; end?: string; proposalsDue?: string; kickoffWindow?: { start: string; end: string }; titlePrefix?: string }
-export function eventDates(e: EventPage): EventDates {
-  const kd = (kind: KeyDateKind) => e.keyDates.find((d) => d.kind === kind);
-  const w = kd("kickoff-window");
+// ---------- template rows ----------
+/** Help text and placeholders from the "Propose a Track" template (templates.json, older copy 79510863). */
+const TEMPLATE_TEXT: RegExp[] = [
+  /Describe each type of system that could participate/i,
+  /Describe the different scenarios participating systems can engage in/i,
+  /^\s*Role \d+ Name:?\s*$/i,
+  /^\s*Scenario Step \d+ Name:?\s*$/i,
+  /^\s*(?:Action|Precondition|Success Criteria|Bonus point):?\s*$/i,
+];
+const has = (s?: string) => Boolean(s && s.trim());
+const isTemplateText = (s?: string) => Boolean(s && TEMPLATE_TEXT.some((re) => re.test(s)));
+/** The track's roles and scenarios without the template's unfilled placeholder rows. */
+export const realRoles = (t: Track) => t.roles.filter((r) => has(r.name) && !(isTemplateText(r.name) && !has(r.description)));
+export const realScenarios = (t: Track) => t.scenarios.filter((s) => has(s.name) && !(isTemplateText(s.name) && s.steps.every((st) => [st.action, st.successCriteria].every((v) => !has(v) || isTemplateText(v)))));
+
+// ---------- sign-ups ----------
+export interface Choice { code?: string; label: string }
+/** One sign-up: a response to a track's Participation form. */
+export interface Participant {
+  id: string; org: string; system: string; version?: string; roles: Choice[]; example: boolean;
+  author?: string; authored?: string; status: QuestionnaireResponse["status"];
+}
+export function participantFromResponse(qr: QuestionnaireResponse): Participant {
+  const m = answersByLinkId(qr);
+  const text = (linkId: string) => { const a = m.get(linkId)?.[0]; return a ? answerText(a) || undefined : undefined; };
   return {
-    number: e.number, start: e.start, end: e.end, proposalsDue: kd("proposals-due")?.start,
-    kickoffWindow: w?.start ? { start: w.start, end: w.end ?? w.start } : undefined,
-    // Track pages are titled "2027 - 01 <name>" after the event's year and month.
-    titlePrefix: e.start ? `${e.start.slice(0, 4)}-${e.start.slice(5, 7)}` : undefined,
+    id: qr.id ?? "", org: text(PP.org) ?? "", system: text(PP.system) ?? "", version: text(PP.version),
+    roles: (m.get(PP.roles) || []).map((a) => (a.valueCoding ? { code: a.valueCoding.code, label: a.valueCoding.display ?? a.valueCoding.code ?? "" } : { label: answerText(a) })).filter((c) => c.label),
+    example: valueOf(m.get(PP.example)?.[0] ?? {}) === true,
+    author: qr.author?.reference?.replace(/^Practitioner\//, ""), authored: qr.authored, status: qr.status,
   };
 }
+
+// ---------- text ----------
+const ABBREV = /(?:^|[\s(])(?:Dr|Mr|Mrs|Ms|St|vs|etc|e\.g|i\.e|approx|Inc|No|Fig)\.$/i;
+/**
+ * Splits imported text into its first sentence and the rest, without rewording anything: the first
+ * sentence ends at ". ", "! " or "? " (not after a common abbreviation such as "Dr.") or at a line break.
+ */
+export function splitFirstSentence(text?: string): [string, string] {
+  const t = (text ?? "").trim();
+  if (!t) return ["", ""];
+  const nl = t.indexOf("\n");
+  const re = /[.!?](?=\s)/g;
+  let m: RegExpExecArray | null;
+  let end = -1;
+  while ((m = re.exec(t))) {
+    if (nl >= 0 && m.index > nl) break;
+    if (m[0] === "." && ABBREV.test(t.slice(Math.max(0, m.index - 8), m.index + 1))) continue;
+    end = m.index + 1;
+    break;
+  }
+  if (end < 0) end = nl >= 0 ? nl : t.length;
+  return [t.slice(0, end).trim(), t.slice(end).trim()];
+}
+export const firstSentence = (text?: string) => splitFirstSentence(text)[0];

@@ -13,7 +13,6 @@ import {
 } from "./model";
 
 const show = (v: any) => (v == null || v === "" || (Array.isArray(v) && !v.length) ? "—" : typeof v === "string" ? v : JSON.stringify(v));
-const has = (r: any, url: string) => (r.extension || []).some((e: any) => e.url === url);
 
 export const FORM_STATUS: Record<string, string> = { draft: "Draft", active: "Active", retired: "Retired", unknown: "Unknown" };
 export const formLozenge = (status: string) =>
@@ -148,4 +147,3 @@ export const FORM_RESPONSE_KIND: Kind<QuestionnaireResponse> = {
 registerKind(FORM_RESPONSE_KIND);
 
 /** Whether a form request or issue mapping is present, for badges. */
-export const createsIssues = (q: Questionnaire) => has(q, EXT_FORM.createsIssue);

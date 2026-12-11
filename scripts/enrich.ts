@@ -110,7 +110,6 @@ const xmlEx = await newIssue("proj-sig", "SIG", "u-joshbot", {
   summary: "Add an XML DSig worked example (detached ds:Reference per target, Transform chain, CommitmentTypeId)",
   description: "Promised in the SIG-2 thread. The worked examples only cover JWS, so the XML rules in 6.1.2.2.3 and 6.1.2.2.7 have no example.\n\nThe example should use the `xml` canonicalization (not `json-xml`), per lloydbot's follow-up.",
 });
-const sig12 = await byKey("SIG-12");
 await save("SIG-12", "u-joshbot", (x) => ({ links: [...x.links, { type: "blocks", target: xmlEx.id }] }));
 console.log("filed", xmlEx.key);
 

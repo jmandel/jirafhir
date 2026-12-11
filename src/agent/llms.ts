@@ -208,9 +208,9 @@ ${conf}`,
 - An event is a Group (a space) with \`code\` ${CS_SPACE_KIND}|event; each track is a Group with \`code\` ${CS_SPACE_KIND}|track and the part-of-event extension pointing at its event. Find them: GET ${f}/Group?code=${CS_SPACE_KIND}|track
 - Landing pages are form responses: the event's and each track's page is a QuestionnaireResponse (subject = the Group) to the event page or track page form. GET ${f}/QuestionnaireResponse?subject=Group/<track id>
 - Leads are Group.member entries with the member-role extension = lead.
-- Sign-ups (participation), test results and the report-out are QuestionnaireResponses to the track's forms, with subject = the track Group: one participation response per system, one result response per recorded outcome (scenario, systems, pass/fail/partial, notes). The roster, results matrix and the FMM 2 check (at least three independent systems interoperating) are computed from them.
+- Sign-ups are QuestionnaireResponses to the track's participation form, with subject = the track Group: one response per system. The track's participants list is made from them.
 - Open questions are decision issues: Tasks with \`code\` ${CS_ISSUE_TYPE}|decision in the track space.
-- An agent helps a track by: signing a system up (fill the participation form), recording results (fill the result form once per outcome), drafting the report-out (fill the report-out form from the roster and results, then let the lead review), and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
+- An agent helps a track by: signing a system up (fill the participation form), amending the track page, and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
 ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.

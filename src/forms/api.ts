@@ -1,7 +1,5 @@
-// FHIR calls for forms. By default they go through the app's client (/fhir on the JiraFHIR
-// proxy, logged in the inspector, with the acting user). configureFormsApi({ base }) sends
-// them straight to a FHIR server instead, for tests and the /forms-lab page; the proxy
-// rules that stamp owners and authors then don't run, so callers pass them explicitly.
+// FHIR calls for forms. They go through the app's client (/fhir on the JiraFHIR proxy, logged in
+// the inspector, with the acting user).
 //
 // HAPI behaviour these calls rely on (HAPI FHIR 8.10, R4):
 //  - QuestionnaireResponse?questionnaire=<url> matches responses to every version of the form
@@ -22,30 +20,13 @@
 //    valueCodeableConcept), so forms are filtered by space here, in the browser.
 
 import { FhirError, fhir } from "../fhir";
-import { NS, SYS_SPACE_KEY } from "../model";
+import { NS } from "../model";
 import {
   canonicalOf, computerName, setExtension, slug, versionNumber, withSpace, EXT_FORM,
   type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 
-let direct: string | undefined;
-/** Send form calls straight to `base` (e.g. http://localhost:8090/fhir) instead of the app's proxy; undefined = proxy. */
-export function configureFormsApi(opts: { base?: string }) { direct = opts.base?.replace(/\/$/, ""); }
-export const formsApiBase = () => direct;
-
-async function req<T = any>(method: string, path: string, body?: any, headers: Record<string, string> = {}): Promise<T> {
-  if (!direct) return fhir<T>(method, path, body, headers);
-  const r = await fetch(`${direct}/${path}`, {
-    method,
-    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await r.text();
-  let json: any = null;
-  try { json = text ? JSON.parse(text) : null; } catch { json = text; }
-  if (!r.ok) throw new FhirError(r.status, json);
-  return json as T;
-}
+const req = <T = any>(method: string, path: string, body?: any, headers: Record<string, string> = {}) => fhir<T>(method, path, body, headers);
 
 async function searchAll<T = any>(path: string): Promise<T[]> {
   const out: T[] = [];
@@ -60,15 +41,6 @@ async function searchAll<T = any>(path: string): Promise<T[]> {
 }
 const ifMatch = (r: any): Record<string, string> => (r.meta?.versionId ? { "if-match": `W/"${r.meta.versionId}"` } : {});
 const enc = encodeURIComponent;
-
-// ---------- spaces ----------
-export interface SpaceRef { id: string; key: string; name: string }
-/** Spaces (Group with a space key), for the builder's space and "create issue in" pickers. */
-export async function listSpaces(): Promise<SpaceRef[]> {
-  const gs = await searchAll<any>("Group?_count=200&_elements=id,name,identifier");
-  return gs.map((g) => ({ id: g.id, name: g.name ?? g.id, key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value ?? g.id }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
 
 // ---------- forms ----------
 const byVersion = (a: Questionnaire, b: Questionnaire) => versionNumber(a) - versionNumber(b);

@@ -13,7 +13,7 @@ import {
 } from "./model";
 import {
   answerKeyFor, canIndent, checkForm, conditionText, duplicateItem, indentItem, insertItem, moveItem, moveTo, outdentItem, removeItem,
-  renameLinkId, siblingsOf, uniqueLinkId, updateItem,
+  renameLinkId, uniqueLinkId, updateItem,
 } from "./tree";
 
 export interface Space { id: string; key: string; name: string }

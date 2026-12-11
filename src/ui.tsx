@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, resolutionName, type ColumnId, type IssueType, type Priority, type Resolution, type User } from "./model";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, resolutionName, type ColumnId, type IssueType, type Priority, type Resolution } from "./model";
 import { useStore } from "./store";
 
 // ---------- icons ----------

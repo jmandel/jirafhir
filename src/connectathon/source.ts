@@ -14,8 +14,8 @@ const URL_RE = /https?:\/\/[^\s)]+/i;
 const firstUrl = (v?: string) => v?.match(URL_RE)?.[0];
 
 /**
- * What the extraction dropped but the reviewer's notes quote, restored as written on the page so the
- * readiness rules see it: OHIA's empty template rows and the help text CDS Hooks left in its scenario section.
+ * What the extraction dropped but the reviewer's notes quote, restored as written on the page: OHIA's
+ * empty template rows and the help text CDS Hooks left in its scenario section.
  */
 const RESTORE: Record<string, (t: Track, templates: any) => void> = {
   // gaps: "template placeholder 'Role 1 Name:' left with no content"; "'Scenario Step 1 Name', 'Action:', 'Success Criteria:' left empty"
