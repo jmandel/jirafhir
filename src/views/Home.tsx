@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
-import { taskToIssue, type Issue } from "../model";
+import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
 import { useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
@@ -12,7 +12,10 @@ export function Home() {
   const [counts, setCounts] = useState<Record<string, { open: number; total: number }>>({});
   const [mine, setMine] = useState<Issue[] | null>(null);
   const [recent, setRecent] = useState<Issue[] | null>(null);
-  const [tab, setTab] = useState<"assigned" | "recent">("recent");
+  const [mentions, setMentions] = useState<{ c: Comment; issue?: Issue }[] | null>(null);
+  const [tab, setTab] = useState<"assigned" | "recent" | "mentions">("recent");
+  // @mentions are stored as Communication.recipient, so "where was I mentioned" is one search.
+  const mentionQuery = `Communication?recipient=Practitioner/${me}&_sort=-sent&_count=20&_include=Communication:part-of`;
 
   useEffect(() => {
     projects.forEach(async (p) => {
@@ -26,6 +29,12 @@ export function Home() {
   useEffect(() => {
     searchAll(`Task?owner=Practitioner/${me}&status:not=completed&_sort=-_lastUpdated&_count=20`).then((r) => setMine(r.map(taskToIssue)));
     fhir("GET", "Task?_sort=-_lastUpdated&_count=12").then((b) => setRecent((b.entry || []).map((e: any) => taskToIssue(e.resource))));
+    setMentions(null);
+    if (me) fhir("GET", mentionQuery).then((b) => {
+      const rs = (b.entry || []).map((e: any) => e.resource);
+      const tasks = new Map(rs.filter((r: any) => r.resourceType === "Task").map((t: any) => [t.id, taskToIssue(t)]));
+      setMentions(rs.filter((r: any) => r.resourceType === "Communication").map((r: any) => { const c = commToComment(r); return { c, issue: tasks.get(c.issue) }; }));
+    }).catch(() => setMentions([]));
   }, [me]);
   useEffect(() => { if (mine?.length) setTab("assigned"); }, [mine?.length]);
 
@@ -55,8 +64,30 @@ export function Home() {
       <div className="tabs">
         <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
+        {me && <button className={`tab ${tab === "mentions" ? "on" : ""}`} onClick={() => setTab("mentions")}>Mentions {mentions && <span className="count">{mentions.length}</span>}</button>}
       </div>
-      {!list ? <Spinner /> : !list.length ? (
+      {tab === "mentions" ? (
+        !mentions ? <Spinner /> : (
+          <>
+            {!mentions.length ? <div className="empty-state small"><p className="muted">Nobody has @-mentioned you in a comment yet.</p></div> : (
+              <div className="work-list">
+                {mentions.map(({ c, issue }) => (
+                  <div key={c.id} className="work-row mention-row" tabIndex={0} role="button" aria-label={`Mention on ${issue?.key ?? "an issue"}`}
+                    onClick={() => issue && setQuery("selectedIssue", issue.key, false)} onKeyDown={(e) => e.key === "Enter" && issue && setQuery("selectedIssue", issue.key, false)}>
+                    <Avatar id={c.author} size={28} />
+                    <div className="grow">
+                      <div className="ellipsis"><b><UserName id={c.author} /></b> mentioned you on {issue ? <><span className="mono small">{issue.key}</span> {issue.summary}</> : "an issue"}</div>
+                      <div className="muted small mention-snippet">{c.body.replace(/\s+/g, " ").slice(0, 200)}</div>
+                    </div>
+                    <span className="muted small nowrap">{timeAgo(c.created)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="muted small mention-q">From <code>GET {mentionQuery}</code></p>
+          </>
+        )
+      ) : !list ? <Spinner /> : !list.length ? (
         <div className="empty-state small"><p className="muted">{tab === "assigned" ? "Nothing assigned to you. Pick something from a board, or use “Assign to me” on any issue." : "No activity yet."}</p></div>
       ) : (
         <div className="work-list">
