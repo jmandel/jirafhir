@@ -13,7 +13,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { CS_KIND, SYS_SPACE_KEY } from "../model";
 import { spaceOf } from "../forms/model";
 import {
-  DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, TOKEN_PREFIX, basicToToken, formatScope, isTokenBasic, parseScope,
+  authMethodExtension, type AuthMethod, DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, TOKEN_PREFIX, basicToToken, formatScope, isTokenBasic, parseScope,
   tokenDevice, tokenState, tokenToBasic, type Scope, type TokenRecord,
 } from "./model";
 
@@ -25,7 +25,8 @@ export interface AgentWrite { method: "POST" | "PUT" | "DELETE"; type: string; i
 type Deny = (status: number, message: string, code?: string) => Error;
 interface Deps {
   upstream: string;
-  pepper: string;
+  /** SESSION_SECRET; without it tokens are refused (503). */
+  pepper: string | undefined;
   deny: Deny;
   /** A read from the FHIR server (undefined when not found). */
   read: (path: string) => Promise<any>;
@@ -38,7 +39,8 @@ const LAST_USED_EVERY = 10 * 60_000;
 const CACHE_FOR = 30_000;
 
 export function agentAuth(d: Deps) {
-  const hash = (secret: string) => createHmac("sha256", d.pepper).update(secret).digest("base64url");
+  const noPepper = () => d.deny(503, "Agent tokens are disabled: the server has no SESSION_SECRET", "security");
+  const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
   const cache = new Map<string, { t: TokenRecord; at: number }>();
 
   async function put(path: string, body: any) {
@@ -67,7 +69,8 @@ export function agentAuth(d: Deps) {
     if (!h) return;
     const m = /^Bearer\s+(\S+)$/i.exec(h.trim());
     if (!m) throw d.deny(401, "Authorization must be `Bearer jft_<id>.<secret>` (an agent token from /settings/agent-tokens)", "login");
-    const tm = new RegExp(`^${TOKEN_PREFIX}([A-Za-z0-9-]{1,64})\\.([A-Za-z0-9_-]{16,})$`).exec(m[1]);
+    if (!d.pepper) throw noPepper();
+    const tm = new RegExp(`^${TOKEN_PREFIX}([A-Za-z0-9-]{1,64})\\.([A-Za-z0-9_-]{43,})$`).exec(m[1]);
     const t = tm ? await load(tm[1]) : undefined;
     const want = t?.secretHash, got = tm ? hash(tm[2]) : "";
     if (!t || !want || want.length !== got.length || !timingSafeEqual(Buffer.from(want), Buffer.from(got))) throw d.deny(401, "Unknown agent token", "login");
@@ -147,8 +150,10 @@ export function agentAuth(d: Deps) {
   }
 
   /** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */
-  function provenanceAgents(who: string | undefined, a?: Agent): any[] {
+  function provenanceAgents(who: string | undefined, method: AuthMethod | undefined, a?: Agent): any[] {
     const author = {
+      // How the proxy knew who this is: a picked account is a claim, GitHub and tokens are verified.
+      extension: [authMethodExtension(who ? method ?? "picked" : "anonymous")],
       type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
       who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
     };
@@ -196,6 +201,7 @@ export function agentAuth(d: Deps) {
   async function route(req: Request, user: string | undefined): Promise<Response> {
     if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself");
     if (!user) return err(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) first");
+    if (!d.pepper) return err(503, "Agent tokens are disabled: the server has no SESSION_SECRET");
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {
       const ts = await mine(user);
@@ -224,7 +230,7 @@ export function agentAuth(d: Deps) {
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);
     if (!Number.isFinite(days) || days <= 0 || days > MAX_LIFETIME_DAYS) return err(400, `expiresInDays must be between 1 and ${MAX_LIFETIME_DAYS}`);
     const suffix = randomBytes(8).toString("hex");
-    const secret = randomBytes(24).toString("base64url");
+    const secret = randomBytes(32).toString("base64url"); // 256 bits
     const now = new Date();
     const t: TokenRecord = {
       id: `at-${suffix}`, device: `agent-${suffix}`, label, scope: formatScope(scope), owner: user,

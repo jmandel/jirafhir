@@ -20,6 +20,20 @@ export const EXT_AGENT = {
   /** On Task, Communication, QuestionnaireResponse: the agent (Device) that wrote this version. Stamped by the proxy only. */
   via: `${NS}/StructureDefinition/agent-via`,
 };
+/** Provenance.agent: how the proxy established who the agent is (auth-method code). */
+export const EXT_AUTH_METHOD = `${NS}/StructureDefinition/auth-method`;
+export const CS_AUTH_METHOD = `${NS}/CodeSystem/auth-method`;
+export type AuthMethod = "picked" | "github" | "token" | "anonymous";
+export const AUTH_METHODS: { code: AuthMethod; display: string; definition: string }[] = [
+  { code: "picked", display: "Picked account (unverified)", definition: "The request named an account with X-JiraFHIR-Acting-As. Anyone may act as any account, so this is a claim, not a verified identity." },
+  { code: "github", display: "GitHub sign-in", definition: "A GitHub sign-in session established the account." },
+  { code: "token", display: "Agent token", definition: "An agent token (Authorization: Bearer jft_…) acting for its owner, within its scope." },
+  { code: "anonymous", display: "Anonymous", definition: "No account: a submitted response to a public form." },
+];
+export const authMethodExtension = (m: AuthMethod) => {
+  const x = AUTH_METHODS.find((a) => a.code === m)!;
+  return { url: EXT_AUTH_METHOD, valueCoding: { system: CS_AUTH_METHOD, code: x.code, display: x.display } };
+};
 /** Device.type for an agent acting with a token. */
 export const CS_DEVICE_TYPE = `${NS}/CodeSystem/device-type`;
 /** Device.identifier system: the agent-token Basic id the Device belongs to. */
