@@ -287,11 +287,12 @@ export function sprintToBasic(s: Sprint): any {
 
 export function practitionerToUser(p: any): User {
   const n = p.name?.[0];
+  const login: string | undefined = ext(p, EXT.githubLogin)?.valueString;
   return {
     id: p.id,
     name: n?.text ?? [n?.given?.join(" "), n?.family].filter(Boolean).join(" ") ?? p.id,
-    login: ext(p, EXT.githubLogin)?.valueString,
-    avatar: p.photo?.[0]?.url,
+    login,
+    avatar: p.photo?.[0]?.url ?? (login && /^[A-Za-z0-9-]{1,39}$/.test(login) ? `https://avatars.githubusercontent.com/${login}?s=96` : undefined),
     email: p.telecom?.find((t: any) => t.system === "email")?.value,
   };
 }
