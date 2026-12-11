@@ -19,7 +19,7 @@ const EXAMPLE_SCENARIO = {
   restriction: "Study-level access restriction enforced on both search and retrieval (released subsets)",
 };
 const EXAMPLE_SYSTEM = {
-  joshbotServer: "joshbot Example Imaging Server",
+  joshbotServer: "jmandel-bot Example Imaging Server",
   lloydbotServer: "lloydbot Example Imaging Server",
   lloydbotBackend: "lloydbot Example Backend Client",
   youApp: "Demo User Example Patient App",
@@ -30,11 +30,11 @@ export function exampleParticipation(): ExampleResponse[] {
   return [
     {
       id: "sia-example-part-joshbot-server", author: "u-joshbot", authored: "2026-12-11T15:00:00Z", values: {
-        [PP.org]: "joshbot Example Org", [PP.system]: EXAMPLE_SYSTEM.joshbotServer, [PP.version]: "0.1-example",
+        [PP.org]: "jmandel-bot Example Org", [PP.system]: EXAMPLE_SYSTEM.joshbotServer, [PP.version]: "0.1-example",
         [PP.roles]: [ROLE.auth, ROLE.clinical, ROLE.imaging, ROLE.wado],
         [PP.scenarios]: [EXAMPLE_SCENARIO.discovery, EXAMPLE_SCENARIO.patient, EXAMPLE_SCENARIO.backend, EXAMPLE_SCENARIO.restriction],
-        [PP.endpoints]: [{ [PP.endpointUrl]: "https://example.org/joshbot/fhir", [PP.endpointKind]: "Clinical + Imaging FHIR base (example)" }, { [PP.endpointUrl]: "https://example.org/joshbot/dicomweb", [PP.endpointKind]: "WADO-RS base (example)" }],
-        [PP.contact]: { [PP.contactName]: "joshbot" }, [PP.example]: true, [PP.notes]: note,
+        [PP.endpoints]: [{ [PP.endpointUrl]: "https://example.org/jmandel-bot/fhir", [PP.endpointKind]: "Clinical + Imaging FHIR base (example)" }, { [PP.endpointUrl]: "https://example.org/jmandel-bot/dicomweb", [PP.endpointKind]: "WADO-RS base (example)" }],
+        [PP.contact]: { [PP.contactName]: "jmandel-bot" }, [PP.example]: true, [PP.notes]: note,
       },
     },
     {

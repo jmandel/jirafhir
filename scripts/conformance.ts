@@ -288,7 +288,7 @@ const issueProfile = {
     { id: "Task.extension", path: "Task.extension", slicing: { discriminator: [{ type: "value", path: "url" }], rules: "open" } },
     ...taskExts.map(([name, url, max]) => ({ id: `Task.extension:${name}`, path: "Task.extension", sliceName: name, min: 0, max, type: [{ code: "Extension", profile: [url] }] })),
     { id: "Task.identifier", path: "Task.identifier", slicing: { discriminator: [{ type: "value", path: "system" }], rules: "open" }, min: 1 },
-    { id: "Task.identifier:issueKey", path: "Task.identifier", sliceName: "issueKey", short: "Issue key, e.g. SIG-23", min: 1, max: "1" },
+    { id: "Task.identifier:issueKey", path: "Task.identifier", sliceName: "issueKey", short: "Issue key, e.g. SIA-3", min: 1, max: "1" },
     { id: "Task.identifier:issueKey.system", path: "Task.identifier.system", min: 1, fixedUri: SYS_ISSUE_KEY },
     { id: "Task.identifier:issueKey.value", path: "Task.identifier.value", min: 1 },
     { id: "Task.identifier:source", path: "Task.identifier", sliceName: "source", short: "Where the issue was imported from, e.g. a GitHub issue URL", min: 0, max: "1" },

@@ -58,7 +58,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 
 | Field | Element |
 |---|---|
-| Key (SIG-23) | `identifier` (issue-key system) |
+| Key (SIA-3) | `identifier` (issue-key system) |
 | Space | `groupIdentifier` (the space key) |
 | Summary | `description` |
 | Description | `note[0].text` (Markdown) |
@@ -90,13 +90,13 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 - `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`) and `Task.resolution` (`statusReason`)
 - `Task.link-target` (inward links, from any resource type), `Task.due` (`restriction.period.end`), `Task.rank`
 - `Task.priority-order` and `Task.status-order`: numbers computed with FHIRPath `iif()`, because token sorts are alphabetical (`asap` < `routine` < `stat` < `urgent`)
-- `Basic.sprint-state`. Spaces need none: `Group?identifier=…/sid/project-key|SIG` is a standard search.
+- `Basic.sprint-state`. Spaces need none: `Group?identifier=…/sid/project-key|SIA` is a standard search.
 
 ## FHIR features doing the work
 
 - **Search:**
   - token, reference and string searches, with `:contains`, `:not` and `:missing`
-  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIG-1` (query `parent = SIG-1`, resolved by the server)
+  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIA-11` (query `parent = SIA-11`, resolved by the server)
   - reverse chaining: `_has:Communication:part-of:sender=…` (query `commenter = x`) and `_has:Communication:part-of:recipient=…` (query `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
@@ -135,7 +135,7 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 **What renders**
 - GitHub-flavoured Markdown: headings, emphasis, strikethrough, lists, task lists, tables, code blocks, quotes, autolinks, images by URL, and sanitized inline HTML such as `<details>` and `<kbd>`.
 - Tracker references:
-  - Issue keys (`SIG-23`) become live links that open the issue, struck through when Done.
+  - Issue keys (`SIA-3`) become live links that open the issue, struck through when Done.
   - In GitHub-imported spaces, `#123` resolves to that space's issue, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its space is loaded in the browser.
   - `@login` becomes a mention.
 - Editors have Write/Preview tabs, a toolbar, and `#` / `@` autocomplete.

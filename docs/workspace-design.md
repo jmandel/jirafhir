@@ -8,20 +8,20 @@ Stoke becomes a workspace. Issues, forms and (later) calendar events are differe
 
 ## Shell: space-first
 
-- A **space** (today's project: SIG, IGP, SUSHI) has one sidebar with a section per app:
+- A **space** (a Connectathon event or track, e.g. CATXLIV or SIA) has one sidebar with a section per app:
   - **Issues:** Board, Backlog, List.
   - **Forms:** the space's forms, their responses and form requests.
   - **Calendar:** next round.
   - **Reports.**
 - Global, across spaces: **Inbox** (assigned issues, forms to fill, mentions, later meetings), **Search** (one palette and one query language over every kind), FHIR console, How it works.
-- URLs: `/s/<KEY>/issues/board`, `/s/<KEY>/forms`, `/s/<KEY>/forms/<id>`, … Old `/p/<KEY>/…` URLs redirect. Issue and form detail pages keep short global URLs (`/browse/SIG-23`, `/forms/<id>`).
+- URLs: `/s/<KEY>/issues/board`, `/s/<KEY>/forms`, `/s/<KEY>/forms/<id>`, … Old `/p/<KEY>/…` URLs redirect. Issue and form detail pages keep short global URLs (`/browse/SIA-3`, `/forms/<id>`).
 
 ## Spaces are FHIR `Group`
 
 - `Group` (`type = practitioner`, `actual = true`) with `identifier` = space key, `name`, and `member.entity` → Practitioner for membership.
 - The same extensions as before for description, lead, colour, source and the issue counter.
 - Why: `Group` has real membership, and R4 `Questionnaire.useContext.valueReference` may point at a `Group`, so forms belong to a space natively. Tasks keep `groupIdentifier` = space key; sprints keep `subject` → the space (now `Group/…`).
-- Migration: `scripts/migrate-spaces.ts` creates each Group with the same id as the old Basic (e.g. `Group/proj-sig`), rewrites references (sprint `subject`, filter references if any), adds members (everyone who reported, was assigned or commented in that space), then deletes the old Basic projects. The proxy rule for the issue counter moves from Basic to Group.
+- The proxy's rule for the issue counter is on the Group.
 
 ## Kind registry
 

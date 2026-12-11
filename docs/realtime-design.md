@@ -143,7 +143,7 @@ Status: decided Dec 2026: build phases A–D this round; co-editing of wiki page
   - **Publish** copies the draft into the page as a new version, in one transaction with Provenance listing contributors, and resets the draft. This matches Confluence's model (shared draft, publish = version).
 - **Wiki features that reuse this round's mechanisms:**
   - section-anchored and text-range comments (Communication + an anchor extension)
-  - `[[Page]]` and `SIG-23` links (both directions via `link-target`)
+  - `[[Page]]` and `SIA-3` links (both directions via `link-target`)
   - live embeds: a query's issue list, a form, a Connectathon dashboard
   - templates (a page from a template Composition)
   - full-text search (`_text` / custom SearchParameters)

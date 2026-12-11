@@ -1,8 +1,8 @@
 # Connectathon in the workspace: design
 
-Status: approved Dec 2026. Decisions: track and event pages are wiki pages (`Composition`, since Dec 11; they were form responses before); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use joshbot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
+Status: approved Dec 2026. Decisions: track and event pages are wiki pages (`Composition`, since Dec 11; they were form responses before); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use jmandel-bot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
 
-Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connectathon 44: 26 tracks, 178 page gaps; SMART Imaging Access candidate event; templates). Builds on the workspace design (spaces are `Group`, forms are `Questionnaire` / `QuestionnaireResponse`).
+Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connectathon 44: 26 tracks from Confluence, 178 page gaps; SMART Imaging Access, now a 27th track; templates). Builds on the workspace design (spaces are `Group`, forms are `Questionnaire` / `QuestionnaireResponse`).
 
 ## What the research says we must fix
 
@@ -13,7 +13,7 @@ Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connect
 - **A broken event index:** 25 rows for 26 tracks, with 5 of 10 columns empty in every row.
 - **No structured participant roster:** only 3/26 pages have one.
 - **Free-text report-outs** that can't show FMM 2. None of the 5 sampled report-outs completed the FMM 2 fields, and the system counts read "#", "15?" and "2".
-- **SMART Imaging Access needs FMM 2 evidence** (at least three independent systems) from a January 21 standalone event, four weeks before its February 19 ballot.
+- **SMART Imaging Access needs FMM 2 evidence** (at least three independent systems) from its January 21 virtual session, four weeks before its February 19 ballot.
 
 ## What the workspace does now (simplified Dec 2026)
 
@@ -36,10 +36,9 @@ Inside an event, the sidebar lists only the event and its tracks. Not in scope: 
   - Leads as Practitioners.
   - A participation Questionnaire per track.
   - Excluded: the API keys shown on PIQI's page and the test-server client secret on the Track Support page (these are credentials, not track content).
-- **SMART Imaging Access (candidate, January 21):**
-  - An event Group with one track.
-  - Its page drafted from the IG and call notes. The 8 derived roles are marked "proposed".
-  - The participation form, and four example sign-ups from joshbot, lloydbot and Demo User systems, each marked "example".
+- **SMART Imaging Access:** a Connectathon 44 track (`Group/smart-imaging-2027-01-track`, key SIA) whose testing runs as a separate virtual session on January 21, 2027. It was a candidate standalone event until December 11, 2026; `scripts/narrow-to-connectathon.ts` folded it into Connectathon 44.
+  - Its page drafted from the IG and call notes, a copy of the Connectathon 44 Track page template; the summary starts by saying it runs as a virtual session on Jan 21. The 8 derived roles are marked "proposed".
+  - The participation form, and four example sign-ups from jmandel-bot, lloydbot and Demo User systems, each marked "example".
   - Decision items D1–D10 with their evidence and stated/inferred labels.
   - The 3 open GitHub issues (#13, #22, #23) and the December 17 proposals as issues in the track space, linked to their sources.
 - Every imported record carries its Confluence page id or URL and the import date.

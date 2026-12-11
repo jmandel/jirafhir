@@ -99,3 +99,15 @@ JiraFHIR is now Stoke ("A workspace that lives in FHIR."), moving from https://j
 | Agent tokens keep `jft_<id>.<secret>`, so issued tokens stay valid | decided |
 | Namespace `https://stoke.exe.xyz/fhir`; `scripts/rename-namespace.ts` rewrites every stored version in Postgres, restarts HAPI, `$reindex`es (about 6 min on production data) | rehearsed on a production dump: queries and saved filters return the same counts, proxy test passes, browser checks pass |
 | Production: restore the dump on the new VM, deploy, migrate, `conformance.ts`, verify; then delete the old VM | open |
+
+# Connectathon only (Dec 2026)
+
+Decided Dec 11 (Josh): the site is for Connectathon only. The SIG, IGP and SUSHI spaces go (archived first), SMART Imaging Access becomes a Connectathon 44 track, and code and data that only served the removed spaces are deleted. The earlier rounds above mention SIG, IGP and SUSHI as they were then.
+
+| Item | Status |
+|---|---|
+| `scripts/narrow-to-connectathon.ts`: archive (current + `_history`, NDJSON per type, manifest), then delete the three spaces with their issues, comments, sprints, filters, forms, responses, Provenance and the imported authors only they used; fold SIAJAN into cat44 (SIA's part-of-event, its page from the cat44 template, "Runs as a virtual session on Jan 21, 2027…" in its summary and description; the event's track count); two saved filters on the SIA issues | rehearsed on the post-move production dump: 820 deleted, 5 changed or created, re-run finds nothing; the import then writes nothing |
+| Import: SIA is a cat44 track (no SIAJAN event, page, or template); the demo accounts are created when missing (u-joshbot as jmandel-bot) | done |
+| Deleted: `import.ts`, `enrich.ts`, `fetch-sources.sh`, `seed-forms.ts`, `migrate-spaces.ts`, `migrate-links.ts`, `migrate-resolution.ts`, `backfill-mentions.ts`, `data/sig-*.json`; SearchParameters now published by `conformance.ts` | done |
+| Examples, fixtures and docs use Connectathon data (query examples, /llms.txt, FHIR page examples, form samples, test-proxy, README) | done |
+| Production: deploy; `bun scripts/narrow-to-connectathon.ts http://localhost:8080/fhir --dry-run`, then with `--archive ~/backups/narrow-<date>`; optional `conformance.ts`; re-run the import over the tunnel (expect 1 QuestionnaireResponse updated: the jmandel-bot example sign-up) | open |

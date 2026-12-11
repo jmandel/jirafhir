@@ -77,7 +77,7 @@ function useRefContext(space?: string): RefContext {
     const byHandle = new Map<string, string>();
     for (const u of users.values()) {
       if (u.login) byHandle.set(u.login.toLowerCase(), u.id);
-      if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id); // e.g. @joshbot
+      if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id); // e.g. @lloydbot
     }
     const p = spaces.find((x) => x.key === space);
     const gh = p?.source?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues/)?.[0];
