@@ -7,7 +7,7 @@ import { clean, countResponses, deleteForm, formVersions, saveForm, setFormStatu
 import { ISSUE_FIELDS, checkMapping, readMapping, withMapping, type FieldMap, type IssueField, type IssueMapping } from "./extract";
 import { FormFill } from "./Fill";
 import {
-  EXT_FORM, ITEM_TYPES, allLinkIds, canonicalOf, formTitle, helpOf, isPublic, isQuestion, optionLabel, questions, setExtension, slug,
+  EXT_FORM, ITEM_TYPES, allLinkIds, optionSystem, canonicalOf, formTitle, helpOf, isPublic, isQuestion, optionLabel, questions, setExtension, slug,
   spaceOf, typeName, valueKeyOf, versionNumber, walkItems, withHelp, withSpace,
   type AnswerOption, type EnableWhen, type ItemType, type Operator, type QItem, type Questionnaire,
 } from "./model";
@@ -197,7 +197,7 @@ function newItem(q: Questionnaire, type: ItemType): QItem {
   const base = type === "group" ? "section" : type === "display" ? "text" : "question";
   const linkId = uniqueLinkId(q, base);
   return type === "choice" || type === "open-choice"
-    ? { linkId, type, text: "", answerOption: [{ valueCoding: { code: "option-1", display: "Option 1" } }] }
+    ? { linkId, type, text: "", answerOption: [{ valueCoding: { system: optionSystem(q), code: "option-1", display: "Option 1" } }] }
     : { linkId, type, text: type === "group" ? "New section" : "" };
 }
 
@@ -300,7 +300,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
   const changeType = (type: ItemType) => {
     edit((d) => updateItem(d, id, (i) => {
       const out: QItem = { ...i, type };
-      if (type === "choice" || type === "open-choice") out.answerOption = i.answerOption?.length ? i.answerOption : [{ valueCoding: { code: "option-1", display: "Option 1" } }];
+      if (type === "choice" || type === "open-choice") out.answerOption = i.answerOption?.length ? i.answerOption : [{ valueCoding: { system: optionSystem(q), code: "option-1", display: "Option 1" } }];
       else delete out.answerOption;
       if (type === "display") { delete out.required; delete out.repeats; delete out.item; }
       if (type === "group" && i.type !== "group") delete out.item;
@@ -346,7 +346,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
           <input className="input" value={helpOf(item) ?? ""} onChange={(e) => edit((d) => updateItem(d, id, (i) => withHelp(i, e.target.value)))} />
         </label>
       )}
-      {choice && <OptionsEditor item={item} edit={edit} />}
+      {choice && <OptionsEditor item={item} edit={edit} system={optionSystem(q)} />}
       {(item.type === "string" || item.type === "text") && (
         <label className="fb-field fb-inline"><span className="fb-label">Max length</span>
           <input className="input fb-num" inputMode="numeric" value={item.maxLength ?? ""} onChange={(e) => { const n = parseInt(e.target.value, 10); set({ maxLength: n > 0 ? n : undefined }); }} />
@@ -368,7 +368,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
   );
 }
 
-function OptionsEditor({ item, edit }: { item: QItem; edit: Edit }) {
+function OptionsEditor({ item, edit, system }: { item: QItem; edit: Edit; system: string }) {
   const opts = item.answerOption || [];
   const kind = (opts[0] && valueKeyOf(opts[0])) || "valueCoding";
   const setOpts = (answerOption: AnswerOption[]) => edit((d) => updateItem(d, item.linkId, (i) => ({ ...i, answerOption })));
@@ -383,7 +383,7 @@ function OptionsEditor({ item, edit }: { item: QItem; edit: Edit }) {
   }));
   const add = () => {
     const label = `Option ${opts.length + 1}`;
-    const o: AnswerOption = kind === "valueInteger" ? { valueInteger: Math.max(0, ...opts.map((x) => x.valueInteger ?? 0)) + 1 } : kind === "valueString" ? { valueString: label } : { valueCoding: { code: freshCode(label), display: label } };
+    const o: AnswerOption = kind === "valueInteger" ? { valueInteger: Math.max(0, ...opts.map((x) => x.valueInteger ?? 0)) + 1 } : kind === "valueString" ? { valueString: label } : { valueCoding: { system: opts[0]?.valueCoding?.system ?? system, code: freshCode(label), display: label } };
     setOpts([...opts, o]);
     requestAnimationFrame(() => document.getElementById(`fb-opt-${item.linkId}-${opts.length}`)?.focus());
   };

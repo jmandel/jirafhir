@@ -85,6 +85,8 @@ export function setExtension(r: any, url: string, value?: Record<string, any>) {
   if (value) extension.push({ url, ...value });
   return { ...r, extension: extension.length ? extension : undefined };
 }
+/** Code system for a form's own answer options (codes stay stable across versions, so $validate can check them). */
+export const optionSystem = (q: Questionnaire) => `${q.url}/answers`;
 export const versionNumber = (q: Questionnaire) => parseInt(q.version ?? "1", 10) || 1;
 
 /** FHIR `name` must look like a computer name: [A-Z][A-Za-z0-9_]*. */

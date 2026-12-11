@@ -3,9 +3,12 @@ import { NS } from "../model";
 import { mappingExtension } from "./extract";
 import { EXT_FORM, computerName, withSpace, type AnswerOption, type QItem, type Questionnaire } from "./model";
 
-const opts = (...xs: [string, string][]): AnswerOption[] => xs.map(([code, display]) => ({ valueCoding: { code, display } }));
+let system = "";
+const opts = (...xs: [string, string][]): AnswerOption[] => xs.map(([code, display]) => ({ valueCoding: { system, code, display } }));
 const help = (linkId: string, text: string): QItem => ({ linkId: `${linkId}-help`, type: "display", text });
 
+/** Option codes use the form's own system; set it before building the items. */
+const begin = (id: string) => { system = `${NS}/Questionnaire/${id}/answers`; };
 function form(id: string, title: string, space: string, description: string, item: QItem[], extra: Partial<Questionnaire> = {}): Questionnaire {
   return withSpace({
     resourceType: "Questionnaire", id, url: `${NS}/Questionnaire/${id}`, version: "1", name: computerName(title), title,
@@ -17,6 +20,7 @@ function form(id: string, title: string, space: string, description: string, ite
 
 /** proj-sig: what an implementer tried against the Digital Signatures page. Shows enableWhen and a repeating section. */
 export function signatureReport(): Questionnaire {
+  begin("sig-implementation-report");
   return form("sig-implementation-report", "Signature implementation report", "proj-sig",
     "Tell us what you built or tested against the R6 [Digital Signatures](https://build.fhir.org/signatures.html) page. One report per system; you can come back and amend it.",
     [
@@ -52,6 +56,7 @@ export function signatureReport(): Questionnaire {
 
 /** proj-igp: a bug report that creates an issue in the IGP space on submit (extract mapping). */
 export function igpBugReport(): Questionnaire {
+  begin("igp-bug-report");
   const q = form("igp-bug-report", "IG Publisher bug report", "proj-igp",
     "Report a problem with the FHIR IG Publisher. Each submitted report becomes an issue in the **IGP** space.",
     [
@@ -84,6 +89,7 @@ export function igpBugReport(): Questionnaire {
 
 /** proj-sushi: a short usability survey with numbers, dates, several-answer choices and a follow-up. */
 export function fshSurvey(): Questionnaire {
+  begin("fsh-usability-survey");
   return form("fsh-usability-survey", "FSH usability survey", "proj-sushi",
     "Five minutes on how you use FHIR Shorthand and SUSHI. Answers are shown to the SUSHI maintainers as a summary.",
     [

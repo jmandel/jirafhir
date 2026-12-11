@@ -15,23 +15,22 @@
 //    valueCodeableConcept), so forms are filtered by space here, in the browser.
 
 import { FhirError, fhir } from "../fhir";
-import { NS } from "../model";
+import { NS, SYS_PROJECT_KEY } from "../model";
 import {
   canonicalOf, computerName, setExtension, slug, versionNumber, withSpace, EXT_FORM,
   type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 
 let direct: string | undefined;
-let directActor: string | undefined;
-/** Send form calls straight to `base` (e.g. http://localhost:8090/fhir) instead of the app's proxy. */
-export function configureFormsApi(opts: { base?: string; actingAs?: string }) { direct = opts.base?.replace(/\/$/, ""); directActor = opts.actingAs; }
+/** Send form calls straight to `base` (e.g. http://localhost:8090/fhir) instead of the app's proxy; undefined = proxy. */
+export function configureFormsApi(opts: { base?: string }) { direct = opts.base?.replace(/\/$/, ""); }
 export const formsApiBase = () => direct;
 
 async function req<T = any>(method: string, path: string, body?: any, headers: Record<string, string> = {}): Promise<T> {
   if (!direct) return fhir<T>(method, path, body, headers);
   const r = await fetch(`${direct}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...(directActor && method !== "GET" ? { "x-jirafhir-acting-as": directActor } : {}), ...headers },
+    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
@@ -54,6 +53,15 @@ async function searchAll<T = any>(path: string): Promise<T[]> {
 }
 const ifMatch = (r: any): Record<string, string> => (r.meta?.versionId ? { "if-match": `W/"${r.meta.versionId}"` } : {});
 const enc = encodeURIComponent;
+
+// ---------- spaces ----------
+export interface SpaceRef { id: string; key: string; name: string }
+/** Spaces (Group with a project key), for the builder's space and "create issue in" pickers. */
+export async function listSpaces(): Promise<SpaceRef[]> {
+  const gs = await searchAll<any>("Group?_count=200&_elements=id,name,identifier");
+  return gs.map((g) => ({ id: g.id, name: g.name ?? g.id, key: g.identifier?.find((i: any) => i.system === SYS_PROJECT_KEY)?.value ?? g.id }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 // ---------- forms ----------
 const byVersion = (a: Questionnaire, b: Questionnaire) => versionNumber(a) - versionNumber(b);
