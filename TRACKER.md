@@ -37,3 +37,10 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 | 1. Research (process, templates, report-outs, 26 tracks extracted to data/connectathon/) | done (docs/connectathon-research.md) |
 | 2. Feature design (docs/connectathon-design.md) | approved: form-backed track pages; sign-ups and results as QuestionnaireResponses; bot example participants in SMART Imaging |
 | 3. Build (after streams R and F merge) | after 2 is approved |
+
+# Release plan (Dec 2026)
+
+1. Merge Connectathon screens (C2) and agent pivots (P), then add the agent menu to the Connectathon pages.
+2. Deploy, then run the production steps in order: migrate-spaces, conformance, seed-forms, import-connectathon (with the gitignored data copied to the VM). Verify on the live site.
+3. Push the code (not data/connectathon).
+4. Then an independent adversarial security audit of the layer below "pick any account" (identity is an intentionally open, pluggable top layer; everything below must be real), with fixes.
