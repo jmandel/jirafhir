@@ -1058,3 +1058,14 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .title-changed { font-size: 12px; margin: -4px 0 8px; }
 .status-blame { margin: -4px 0 10px; min-height: 15px; }
 .status-blame.changed { background: #fff7d6; box-shadow: inset 3px 0 0 #946f00; padding: 2px 6px; border-radius: 3px; }
+
+/* Presence: who else is here (src/views/kit/Presence.tsx). Small and quiet. */
+.presence { display: inline-flex; align-items: center; padding-left: 6px; flex-shrink: 0; }
+.presence-face { position: relative; display: inline-flex; margin-left: -6px; border: 2px solid var(--bg); border-radius: 50%; }
+.presence-face.idle { opacity: .45; }
+.presence-face.editing { border-color: var(--blue); }
+.presence-agent { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: #fff3eb; color: #a54800; border: 1px solid var(--bg); }
+.presence-more { margin-left: 4px; font-size: 12px; color: var(--text-subtle); }
+.editing-marker { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--text-subtle); text-transform: none; letter-spacing: 0; }
+.fill-panel > .editing-marker { margin: 0 0 8px; }
+.editing-warn { color: #7f5f01; }

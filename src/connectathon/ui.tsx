@@ -1,5 +1,6 @@
 // Shared pieces of the connectathon screens: the track header and tabs, text trimming and dates.
 import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
+import { PresenceAvatars } from "../views/kit/Presence";
 import { participationId, participationUrl } from "./questionnaires";
 import React from "react";
 import type { Space } from "../model";
@@ -26,6 +27,7 @@ export function TrackHead({ space, event, current, title, actions, children }: {
         <h1>{title ?? (current === "overview" ? space.name : name)}</h1>
         <div className="grow" />
         {actions}
+        <PresenceAvatars space={space.key} />
         <AgentMenu target={trackAgentTarget(space, current)} />
       </div>
       {children}

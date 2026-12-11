@@ -20,11 +20,13 @@ import { FormBuilder } from "./Builder";
 import { readMapping } from "./extract";
 import { FormFill } from "./Fill";
 import { FORM_KIND, FORM_RESPONSE_KIND, formLozenge, formSpaceKey, responseAuthorName, responseLozenge } from "./kinds";
-import { authorOf, canonicalOf, formTitle, isPublic, issueOf, ownerOf, requestOf, spaceOf, type Questionnaire, type QuestionnaireResponse } from "./model";
+import { authorOf, canonicalOf, findItem, formTitle, isPublic, issueOf, ownerOf, requestOf, spaceOf, type Questionnaire, type QuestionnaireResponse } from "./model";
 import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
 import { AgentMenu, formTarget, responseTarget } from "../agent/AgentMenu";
+import { useEditing, useHere } from "../live/presenceClient";
+import { EditingMarker } from "../views/kit/Presence";
 import { SHARED_FORM_ROLES, formRoleOf } from "../connectathon/questionnaires";
 
 export const spaceFormsUrl = (key: string) => `/s/${key}/forms`;
@@ -325,7 +327,7 @@ export function FormPage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined}
+      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
         agent={formTarget({ form: q, space: spaceKey ? { key: spaceKey, name: spaces.find((s) => s.key === spaceKey)?.name ?? spaceKey } : undefined })} />
       {asking && <RequestDialog q={q} onClose={() => setAsking(false)} onDone={() => setTick((t) => t + 1)} />}
     </div>
@@ -371,6 +373,11 @@ function PageTab({ q, qrs }: { q: Questionnaire; qrs: QuestionnaireResponse[] })
 function FillPanel({ q, request, response, onSubmitted, inline = false }: { q: Questionnaire; request?: string; response?: QuestionnaireResponse; onSubmitted?: (qr: QuestionnaireResponse) => void; inline?: boolean }) {
   const me = useStore((s) => s.me);
   const myName = useStore((s) => s.users.get(s.me)?.name ?? s.me);
+  // Changing a saved response (a shared page, or your own): others see you editing it, and which question.
+  const editingRef = response?.id && me ? `QuestionnaireResponse/${response.id}` : undefined;
+  const [section, setSection] = useState<string | undefined>();
+  useEditing(editingRef, section, Boolean(editingRef));
+  const spaceKey = useStore((s) => s.spaces.find((x) => x.id === spaceOf(q))?.key);
   const [draft, setDraft] = useState<QuestionnaireResponse | null | undefined>(response ?? (me ? undefined : null));
   const [result, setResult] = useState<{ qr: QuestionnaireResponse; issue?: Issue; request?: Issue } | null>(null);
   useEffect(() => {
@@ -396,7 +403,14 @@ function FillPanel({ q, request, response, onSubmitted, inline = false }: { q: Q
     setResult({ qr, issue: issueOf(qr) ? keys.get(issueOf(qr)!) : undefined, request: requestOf(qr) ? keys.get(requestOf(qr)!) : undefined });
   };
   return (
-    <div className={`fill-panel ${inline ? "inline" : ""}`}>
+    <div className={`fill-panel ${inline ? "inline" : ""}`} onFocusCapture={(e) => {
+      // The question (top-level item) being answered: the outermost [data-key] around the focus.
+      const els = [] as HTMLElement[];
+      for (let el = (e.target as HTMLElement).closest<HTMLElement>("[data-key]"); el; el = el.parentElement?.closest<HTMLElement>("[data-key]") ?? null) els.push(el);
+      const key = els.pop()?.dataset.key;
+      if (key) setSection(key.split("/")[0].split("#")[0]);
+    }}>
+      {editingRef && <EditingMarker subject={editingRef} space={spaceKey} />}
       <p className="fill-who muted small">
         {me ? <>Answering as <Avatar id={me} size={18} /> <b>{myName}</b> (your name is stored on the response).</>
           : <>Answering anonymously; the response is recorded as “Anonymous”. <button className="link-btn small" onClick={() => requireAccount()}>Choose an account</button> to put your name on it.</>}
@@ -436,6 +450,10 @@ export function FormFillPage({ id }: { id: string }) {
     })().catch((e) => setError(e?.status === 404 ? "This form does not exist." : String(e?.message ?? e)));
   }, [id, responseId, request]);
   if (error) return <div className="empty-state"><h2>Could not open the form</h2><p className="muted">{error}</p></div>;
+  return <FillPageBody q={q} request={request} response={response} ask={ask} space={space} />;
+}
+function FillPageBody({ q, request, response, ask, space }: { q: Questionnaire | null; request?: string; response?: QuestionnaireResponse; ask: Issue | null; space?: { key: string; name: string } }) {
+  useHere(q ? (response?.id ? `QuestionnaireResponse/${response.id}` : `Questionnaire/${q.id}`) : undefined, space?.key);
   if (!q) return <div className="center-fill"><Spinner /></div>;
   return (
     <div className="page fill-page">
@@ -514,7 +532,8 @@ export function ResponsePage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })} />
+      <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })}
+        space={space?.key} section={(id) => (form ? `“${findItem(form, id)?.item.text ?? id}”` : id)} />
     </div>
   );
 }

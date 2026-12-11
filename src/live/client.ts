@@ -1,10 +1,12 @@
 // The browser side of live events (docs/realtime-design.md, "Clients"). One stream per tab.
 //
-// What the page shows is registered with watchSpace(key) / watchObject("Task/x"); the client keeps
-// at most two stored Subscriptions for the tab (sse channel, end ~15 min, renewed by the proxy
-// while the stream is connected):
+// What the page shows is registered with watchSpace(key) / watchObject("Task/x") /
+// watchPresence("space:KEY" | "subject:Task/x"); the client keeps at most three stored
+// Subscriptions for the tab (sse channel, end ~15 min, renewed by the proxy while the stream is
+// connected):
 //   - space-activity with space=<the spaces watched>
 //   - object-activity with focus=<the objects watched>
+//   - presence with space=<the spaces whose presence is shown> (or subject=<…> when no space is)
 // and changes their filters with PUT on navigation. It reads GET /fhir/$stream?subscription=…
 // with fetch() (the acting-as header goes along), resumes with Last-Event-ID, and deletes the
 // Subscriptions when the tab goes away (pagehide, best effort; the sweeper removes the rest).
@@ -40,8 +42,12 @@ const statusSubs = new Set<() => void>();
 const listeners = new Set<(n: Notice) => void>();
 const spaces = new Map<string, number>();
 const objects = new Map<string, number>();
+const presenceWatch = new Map<string, number>();
+const presenceListeners = new Set<(frame: any) => void>();
+type SlotName = "space" | "object" | "presence";
+const SLOTS: SlotName[] = ["space", "object", "presence"];
 interface Slot { id?: string; resource?: any; want?: string; busy?: Promise<void> }
-const slots: Record<"space" | "object", Slot> = { space: {}, object: {} };
+const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {} };
 let lastEventId: string | undefined;
 let conn: AbortController | undefined;
 let connIds = "";
@@ -84,18 +90,23 @@ function bump(m: Map<string, number>, k: string, d: number) {
 export function watchSpace(key: string) { bump(spaces, key, 1); return () => bump(spaces, key, -1); }
 export function watchObject(ref: string) { bump(objects, ref, 1); return () => bump(objects, ref, -1); }
 export function onNotice(fn: (n: Notice) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+/** Presence shown on the page: "space:SIG" (everyone in the space) or "subject:Task/x". */
+export function watchPresence(key: string) { bump(presenceWatch, key, 1); return () => bump(presenceWatch, key, -1); }
+/** `event: presence` frames ({topic, attrs, actor, data: the message Bundle, replay?}). */
+export function onPresenceFrame(fn: (frame: any) => void) { presenceListeners.add(fn); return () => { presenceListeners.delete(fn); }; }
 
 function schedule() {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
 }
 
-function subscriptionBody(slot: "space" | "object", filter: string, id?: string) {
+const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence" };
+function subscriptionBody(slot: SlotName, filter: string, id?: string) {
   return {
     resourceType: "Subscription", ...(id ? { id } : {}), status: "requested",
     reason: `Live updates for a browser tab (${slot})`,
     end: new Date(Date.now() + 15 * 60_000).toISOString(),
-    criteria: topicUrl(slot === "space" ? "space-activity" : "object-activity"),
+    criteria: topicUrl(TOPIC_OF[slot]),
     _criteria: { extension: [{ url: BP.filterCriteria, valueString: filter }] },
     channel: {
       extension: [{ url: BP.heartbeatPeriod, valueUnsignedInt: 30 }],
@@ -113,14 +124,24 @@ async function sync() {
   const want = {
     space: spaces.size ? `space=${[...spaces.keys()].slice(0, 20).join(",")}` : undefined,
     object: objects.size ? `focus=${[...objects.keys()].slice(0, 20).join(",")}` : undefined,
+    presence: presenceFilter(),
   };
-  await Promise.all((["space", "object"] as const).map((k) => syncSlot(k, want[k])));
-  const ids = [slots.space.id, slots.object.id].filter(Boolean).join(",");
+  await Promise.all(SLOTS.map((k) => syncSlot(k, want[k])));
+  const ids = SLOTS.map((k) => slots[k].id).filter(Boolean).join(",");
   if (!ids) { disconnect(); setStatus("off"); return; }
   if (ids !== connIds || !conn) connect(ids);
 }
 
-async function syncSlot(k: "space" | "object", filter: string | undefined) {
+/** One presence filter: the spaces shown (which covers the objects in them), else the subjects. */
+function presenceFilter() {
+  const keys = [...presenceWatch.keys()];
+  const spaces = keys.filter((k) => k.startsWith("space:")).map((k) => k.slice(6));
+  const subjects = keys.filter((k) => k.startsWith("subject:")).map((k) => k.slice(8));
+  if (spaces.length) return `space=${spaces.slice(0, 20).join(",")}`;
+  if (subjects.length) return `subject=${subjects.slice(0, 20).join(",")}`;
+}
+
+async function syncSlot(k: SlotName, filter: string | undefined) {
   const s = slots[k];
   if (s.want === filter && (s.id || !filter)) return;
   s.want = filter;
@@ -175,7 +196,7 @@ function connect(ids: string) {
 
 async function read(ac: AbortController, ids: string) {
   const r = await fetch(`${FHIR_BASE}/$stream?subscription=${ids}`, { headers: headers(lastEventId ? { "last-event-id": lastEventId, accept: "text/event-stream" } : { accept: "text/event-stream" }), signal: ac.signal, cache: "no-store" });
-  if (r.status === 404 || r.status === 403) { slots.space.want = slots.object.want = undefined; slots.space.id = slots.object.id = undefined; throw new Error("subscriptions gone"); }
+  if (r.status === 404 || r.status === 403) { for (const k of SLOTS) { slots[k].want = undefined; slots[k].id = undefined; } throw new Error("subscriptions gone"); }
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
@@ -225,10 +246,12 @@ function handle(event: string, data: string) {
     }
     const own = focus.length > 0 && focus.every((f) => ownWrites.has(f));
     emit({ slot, refs, focus, own });
+  } else if (event === "presence") {
+    for (const fn of presenceListeners) { try { fn(d); } catch (e) { console.error(e); } }
   } else if (event === "gap") {
     emit({ slot: "gap", refs: [], focus: [], own: false });
   } else if (event === "subscription-ended") {
-    for (const k of ["space", "object"] as const) if (slots[k].id === d?.subscription) { slots[k].id = undefined; slots[k].want = undefined; }
+    for (const k of SLOTS) if (slots[k].id === d?.subscription) { slots[k].id = undefined; slots[k].want = undefined; }
     schedule();
   } else if (event === "heartbeat") {
     if (status !== "live") setStatus("live");
@@ -241,7 +264,7 @@ function emit(n: Notice) {
 /** Delete the tab's Subscriptions (as `who`); keepalive so it survives the page going away. */
 function dropAll(who: string) {
   disconnect();
-  for (const k of ["space", "object"] as const) {
+  for (const k of SLOTS) {
     const id = slots[k].id;
     slots[k] = {};
     if (id) fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-jirafhir-acting-as": who } : {}) } }).catch(() => {});
@@ -255,7 +278,7 @@ if (typeof window !== "undefined") {
 }
 
 /** Test hook: the tab's Subscription ids. */
-export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, lastEventId });
+export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, lastEventId });
 
 /**
  * A page's live data: watch `space` and/or `object`, call `onChange` for notices about them (not

@@ -183,7 +183,7 @@ function Group({ item, k }: { item: QItem; k: string }) {
   const n = item.repeats ? instanceCount(state, k) : 1;
   const err = errors.get(k);
   return (
-    <fieldset className={`ff-group ${err ? "has-error" : ""}`} id={fieldId(k)} aria-describedby={err ? `${fieldId(k)}-err` : undefined}>
+    <fieldset className={`ff-group ${err ? "has-error" : ""}`} id={fieldId(k)} data-key={k} aria-describedby={err ? `${fieldId(k)}-err` : undefined}>
       <legend className="ff-group-title">{item.text}{item.required && <Req />}</legend>
       {err && <p className="ff-error" id={`${fieldId(k)}-err`}>{err}</p>}
       {Array.from({ length: n }, (_, i) => (
@@ -235,7 +235,7 @@ function Question({ item, k }: { item: QItem; k: string }) {
     </div>
   );
   return (
-    <div className={`ff-item ${err ? "has-error" : ""}`}>
+    <div className={`ff-item ${err ? "has-error" : ""}`} data-key={k}>
       {body}
       {children.length > 0 && <div className="ff-nested"><Items items={children} prefix={instancePrefix(k, 0)} /></div>}
     </div>

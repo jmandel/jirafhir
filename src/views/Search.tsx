@@ -10,6 +10,7 @@ import { Link, setQuery, useLocation } from "../router";
 import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { AgentMenu, searchTarget } from "../agent/AgentMenu";
+import { PresenceAvatars } from "./kit/Presence";
 
 function jqlContext() {
   const s = getState();
@@ -117,6 +118,7 @@ export function SearchView({ spaceKey }: { spaceKey?: string }) {
       <div className="page-head">
         <div className="crumbs">{space ? <><Link to="/">Spaces</Link> / <Link to={spaceHome(space.key)}>{space.name}</Link> / Issues / List</> : "Search"}</div>
         <div className="row"><h1>{spaceKey ? "Issues" : "Search issues"}</h1><div className="grow" />
+          {spaceKey && <PresenceAvatars space={spaceKey} />}
           {writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
           {compiled && <AgentMenu target={searchTarget({ jql, compiled, total: total ?? undefined, spaceKey, spaceId: space?.id })} />}
         </div>

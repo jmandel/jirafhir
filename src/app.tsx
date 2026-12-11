@@ -7,6 +7,7 @@ import {
   closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
 } from "./store";
 import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus, type LiveStatus } from "./live/client";
+import { setPresenceIdentity, useHere } from "./live/presenceClient";
 import { Avatar, Icon, Label, Modal, Picker, Popover, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
@@ -62,7 +63,10 @@ function App() {
   // Refetch on a live notification (src/live/client.ts), polling only while the stream is down.
   const me = useStore((s) => s.me);
   const liveOn = useStore((s) => s.live);
-  useEffect(() => { setLiveIdentity(me); setLiveEnabled(liveOn); }, [me, liveOn]);
+  useEffect(() => { setLiveIdentity(me); setLiveEnabled(liveOn); setPresenceIdentity(me, liveOn); }, [me, liveOn]);
+  // Presence: on a space page the tab is "in" the space (its Group); object pages say more (DetailLayout).
+  const spaceGroup = useStore((s) => (spaceKey ? s.spaces.find((p) => p.key === spaceKey)?.id : undefined));
+  useHere(spaceGroup ? `Group/${spaceGroup}` : undefined, spaceKey, 0);
   const refetchSpace = () => { if (liveKey) pollSpace(liveKey).catch(() => {}); };
   // The board shows issues and sprints: comments and form changes in the space need no refetch here.
   useLive({ space: liveKey }, (n) => { if (n.slot === "gap" || n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetchSpace(); }, refetchSpace);
