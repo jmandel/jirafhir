@@ -150,3 +150,33 @@ describe("token model", () => {
     expect(r.extension).toEqual([{ url: "x", valueString: "keep" }]);
   });
 });
+
+describe("subscribe to changes", () => {
+  const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, groupIdentifier: { value: "SIG" } };
+  const subOf = (p: string) => bodies(p).find((b) => b.resourceType === "Subscription");
+  test("absent unless asked for", () => {
+    expect(issuePrompt(withToken("issue:t42"), { task, key: "SIG-4", summary: "x" })).not.toContain("/Subscription");
+  });
+  test("issue: object-activity on the Task, read as a stream with the token", () => {
+    const p = issuePrompt({ ...withToken("issue:t42"), subscribe: "sse" }, { task, key: "SIG-4", summary: "x" });
+    const s = subOf(p);
+    expect(s.criteria).toBe("https://jirafhir.exe.xyz/fhir/SubscriptionTopic/object-activity");
+    expect(s._criteria.extension[0].valueString).toBe("focus=Task/t42");
+    expect(s.channel._type.extension[0].valueCoding.code).toBe("sse");
+    expect(p).toContain(`curl -sN '${O}/fhir/$stream?subscription=<id from the POST>' -H 'Authorization: Bearer ${TOKEN_PLACEHOLDER}'`);
+  });
+  test("form: form-response-submitted for its url, as a rest-hook", () => {
+    const q = form();
+    const p = formPrompt({ ...withToken(`form:${q.url}`), subscribe: "rest-hook" }, { form: q });
+    const s = subOf(p);
+    expect(s.criteria.endsWith("/form-response-submitted")).toBe(true);
+    expect(s._criteria.extension[0].valueString).toBe(`QuestionnaireResponse?form=${q.url}`);
+    expect(s.channel.endpoint).toBe("<your https:// endpoint>");
+    expect(p).toContain("/$status");
+  });
+  test("space: space-activity for its key; without a token only sse, for 15 minutes", () => {
+    const p = spacePrompt({ origin: O, subscribe: "sse" }, { group: { id: "g1" }, key: "SIG", name: "Signatures" });
+    expect(subOf(p)._criteria.extension[0].valueString).toBe("space=SIG");
+    expect(p).toContain("only the sse channel");
+  });
+});

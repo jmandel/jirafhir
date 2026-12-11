@@ -14,6 +14,7 @@ import { EXT_FORM } from "../forms/model";
 import { CS_SPACE_KIND } from "../connectathon/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
+import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
 export { LLMS_SECTIONS, sectionUrl, type LlmsSection } from "./llms-sections";
 
 export interface LlmsContext {
@@ -124,6 +125,9 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - With an agent token (preferred): \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`. Writes act as the token's owner, limited to its scope (form, issue, space or account), and show on the site as "<owner> via agent (<label>)". Tokens last ${DEFAULT_LIFETIME_DAYS} days by default and are created, listed and revoked at ${o}/settings/agent-tokens. A revoked, expired or unknown token gets 401.
 - Without a token: \`X-JiraFHIR-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Without either, the only write accepted is a submitted response to a public form.
 
+## Changes as they happen
+- Subscribe instead of polling: POST ${o}/fhir/Subscription naming a topic (${TOPICS.filter((t) => t.source !== "message").map((t) => t.code).join(", ")}) with filters, then either read GET ${o}/fhir/$stream?subscription=<id> (server-sent events) or have notifications POSTed to your HTTPS endpoint (rest-hook). Details: ${o}/llms-full.txt?section=subscriptions
+
 ## More
 - Full guide: ${o}/llms-full.txt (one section: ${o}/llms-full.txt?section=<id>, ids: ${Object.keys(LLMS_SECTIONS).join(", ")})
 - How it works (for people): ${o}/about
@@ -221,6 +225,34 @@ Scopes, enforced on every write:
 - account: everything the account may write.
 Every agent PUT must carry If-Match. Reads stay open. Tokens cannot create or manage tokens.
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
+
+    subscriptions: `Instead of polling, subscribe. JiraFHIR implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).
+Topics (criteria = ${topicUrl("<code>")}; each is also GET ${f}/SubscriptionTopic/<code>, stored as Basic/topic-<code>):
+${TOPICS.map((t) => `- ${t.code}: ${t.description}${t.filters.length ? ` Filters: ${t.filters.map((x) => `${x.name} (${x.description})`).join("; ")}.` : ""}`).join("\n")}
+Filters go in criteria's extension ${BP.filterCriteria} (valueString), one per extension, as name=value or Type?name=value; comma-separated values are alternatives, separate filters must all hold. Use only the topic's filters.
+
+Channels:
+- sse (for agents that can hold a connection, and browser tabs): channel.type "rest-hook" with the extension ${BP.channelType} = ${CS_CHANNEL_TYPE}|sse. Read GET ${f}/$stream?subscription=<id>[,<id>…] (up to 5) with your Authorization header. Frames: \`event: fhir-notification\` (handshake on connect, then event-notification Bundles), \`event: heartbeat\` (every heartbeatPeriod, default 30 s), \`event: gap\` (events you missed can't be replayed, e.g. after a server restart: re-read what you care about). Each frame's \`id:\` is the event number; reconnect with \`Last-Event-ID: <it>\` to get what you missed (the server keeps about 10 minutes). For EventSource (no headers): POST ${f}/Subscription/<id>/$binding-token and add &binding-token=<token> to the stream URL (works once, within 60 s).
+- rest-hook (for servers): channel.endpoint = your https:// URL, optional channel.header ["Name: value"] your endpoint can check. On create the server POSTs a handshake Bundle; if your endpoint does not answer 2xx the Subscription is refused (422). Notifications are POSTed with retries and backoff; after 6 failures in a row the Subscription becomes status error (PUT it with status requested to try again, after another handshake).
+- Content: channel._payload extension ${BP.payloadContent} = id-only (default; GET what changed), full-resource (the new version is in the Bundle) or empty.
+
+Rules (the proxy's, for Subscriptions):
+- Created, changed and deleted only one at a time: POST ${f}/Subscription, PUT or DELETE ${f}/Subscription/<id>. Not in transactions, no conditional URLs.
+- The server stamps the owner (${EXT_SUB.owner}); a body naming someone else is refused. Only the owner may change, delete or stream it, or ask $status / $events.
+- With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>, track/event=<it>); account → anything. It stops when the token is revoked or expires.
+- At most 25 live Subscriptions per account. Without an account: sse only, at most 6 per client address, and they end after 15 minutes unless a stream keeps them alive.
+- end (optional) is when it stops; the server deletes ended Subscriptions.
+- Who listens to what is public: GET ${f}/Subscription?status=active
+
+Operations: GET ${f}/Subscription/<id>/$status (a searchset with its SubscriptionStatus), GET ${f}/Subscription/<id>/$events?eventsSinceNumber=<n>&eventsUntilNumber=<n> (what is still buffered; an error parameter says when earlier events are gone).
+Event numbers increase across the whole server (they are not consecutive per Subscription), so a missed range is announced with \`gap\`, never inferred.
+
+Example: tell me when issue SIG-23 (Task/<id>) or its comments change.
+curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"watch SIG-23","criteria":"${topicUrl("object-activity")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"focus=Task/<id>"}]},"channel":{"type":"rest-hook","_type":{"extension":[{"url":"${BP.channelType}","valueCoding":{"system":"${CS_CHANNEL_TYPE}","code":"sse"}}]},"payload":"application/fhir+json"}}'
+curl -sN '${f}/$stream?subscription=<id from the response>' -H 'Authorization: Bearer <TOKEN>'
+Example: POST every submitted response to a form to your server.
+curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"new responses","criteria":"${topicUrl("form-response-submitted")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"form=<Questionnaire url>"}]},"channel":{"type":"rest-hook","endpoint":"https://<your server>/fhir-notify","header":["X-Secret: <a secret you check>"],"payload":"application/fhir+json"}}'
+Stop: curl -s -X DELETE '${f}/Subscription/<id>' -H 'Authorization: Bearer <TOKEN>'`,
 
     curl: `Replace <TOKEN> with your token; every value in <> comes from a read.
 # Read an issue and its comments

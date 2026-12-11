@@ -51,7 +51,10 @@ function useOwner() {
   return { me, name, signedIn: Boolean(me) && can };
 }
 
-function context(owner: string, scope: string, label: string, days: number, token?: string): PromptContext {
+function context(owner: string, scope: string, label: string, days: number, token?: string, subscribe?: PromptContext["subscribe"]): PromptContext {
+  return { ...baseContext(owner, scope, label, days, token), ...(subscribe ? { subscribe } : {}) };
+}
+function baseContext(owner: string, scope: string, label: string, days: number, token?: string): PromptContext {
   const origin = location.origin;
   if (scope === NO_TOKEN) return { origin };
   return { origin, token: token ?? TOKEN_PLACEHOLDER, scope, ownerName: owner, label, expires: new Date(Date.now() + days * 864e5).toISOString() };
@@ -149,7 +152,9 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
   const [label, setLabel] = useState(() => localStorage.getItem(LABEL_KEY) || DEFAULT_LABEL);
   const [scope, setScope] = useState(() => (owner.signedIn ? target.scopes[0] ?? NO_TOKEN : NO_TOKEN));
   const [days, setDays] = useState(DEFAULT_LIFETIME_DAYS);
-  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || DEFAULT_LABEL, days)), [target, owner.name, scope, label, days]);
+  const [subscribe, setSubscribe] = useState<"" | "sse" | "rest-hook">("");
+  useEffect(() => { if (scope === NO_TOKEN && subscribe === "rest-hook") setSubscribe("sse"); }, [scope]);
+  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || DEFAULT_LABEL, days, undefined, subscribe || undefined)), [target, owner.name, scope, label, days, subscribe]);
   const [text, setText] = useState(built);
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -217,6 +222,15 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
                 {LIFETIMES.map((d) => <option key={d} value={d}>{lifetimeName(d)}</option>)}
               </select>
             </label>
+            {target.subscribe && (
+              <label className="agent-field"><span className="field-label">Notify the agent of changes</span>
+                <select className="select" value={subscribe} onChange={(e) => setSubscribe(e.target.value as typeof subscribe)}>
+                  <option value="">No</option>
+                  <option value="sse">Yes, as a stream it reads (SSE)</option>
+                  <option value="rest-hook" disabled={scope === NO_TOKEN}>Yes, POSTed to its HTTPS endpoint (rest-hook)</option>
+                </select>
+              </label>
+            )}
           </div>
           <label className="agent-field agent-text"><span className="field-label">Prompt <span className="muted small">(editable{scope !== NO_TOKEN ? `; ${TOKEN_PLACEHOLDER} becomes the new token when you copy` : ""})</span></span>
             <textarea className="input mono" value={text} rows={16} spellCheck={false} onChange={(e) => { setText(e.target.value); setEdited(true); }} />

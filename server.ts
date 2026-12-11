@@ -150,6 +150,11 @@ async function upstream(method: string, path: string, body?: any) {
 //    Questionnaire writes to connectathon forms are refused this round: the import regenerates a track's
 //    participation and result forms from its page, so a hand edit would be overwritten (and drift from it).
 //  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
+//  - Subscription: one at a time (POST Subscription, PUT or DELETE Subscription/<id>), never in a
+//    transaction; the owner is stamped (a forged owner is refused) and only the owner may change,
+//    delete or stream one; agent tokens stay inside their scope; at most 25 per account; without an
+//    account only the sse channel, 6 per client address, ending within 15 minutes; rest-hook
+//    endpoints are https and must answer a handshake. Rules in src/live/server/subscriptions.ts.
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */

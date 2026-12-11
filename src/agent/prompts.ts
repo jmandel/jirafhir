@@ -11,6 +11,7 @@ import { conditionText } from "../forms/tree";
 import type { Compiled } from "../jql";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
+import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
 
 /** Where the site is and what the agent may do. `token` absent = read-only prompt. */
 export interface PromptContext {
@@ -23,6 +24,8 @@ export interface PromptContext {
   /** The token's label ("Claude"). */
   label?: string;
   expires?: string;
+  /** Add a "subscribe to changes" block: read them as a server-sent event stream, or have them POSTed to an HTTPS endpoint. */
+  subscribe?: "sse" | "rest-hook";
 }
 
 const fhirBase = (c: PromptContext) => `${c.origin}/fhir`;
@@ -31,7 +34,9 @@ const H_JSON = "Accept: application/fhir+json";
 const H_BODY = "Content-Type: application/fhir+json";
 const hAuth = (c: PromptContext) => `Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}`;
 
-interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean }
+interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean; subscribe?: SubscribeTo }
+/** What "subscribe to changes" means for an object: a topic and its filters. */
+interface SubscribeTo { topic: string; filters: string[]; what: string }
 
 /** Assemble the six sections. */
 function assemble(c: PromptContext, p: Parts): string {
@@ -46,6 +51,10 @@ function assemble(c: PromptContext, p: Parts): string {
     "You have no token, so you can read everything but not write. If a write is needed, stop and ask the user for a token (agent menu on the page → Copy prompt with a scope).",
   ];
   const list = (xs: string[]) => xs.map((x) => `- ${x}`).join("\n");
+  if (c.subscribe && p.subscribe) {
+    const sub = subscribeParts(c, p.subscribe);
+    p = { ...p, requests: [...p.requests, ...sub.requests], rules: [...p.rules, ...sub.rules] };
+  }
   return [
     `# Goal\n${p.goal}`,
     `# Pointers\n${list([...p.pointers, `How JiraFHIR works for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)})`])}`,
@@ -64,6 +73,34 @@ function request(c: PromptContext, method: string, url: string, opts: { body?: a
   if (opts.auth) lines.push(hAuth(c));
   const head = opts.note ? `${opts.note}\n` : "";
   return `${head}\`\`\`http\n${lines.join("\n")}${opts.body !== undefined ? `\n\n${typeof opts.body === "string" ? opts.body : json(opts.body)}` : ""}\n\`\`\``;
+}
+
+// ---------- subscribing to changes ----------
+/** The Subscription and how to receive its notifications (llms-full.txt, section subscriptions). */
+function subscribeParts(c: PromptContext, x: SubscribeTo): { requests: string[]; rules: string[] } {
+  const f = fhirBase(c), sse = c.subscribe === "sse";
+  const body = {
+    resourceType: "Subscription", status: "requested", reason: `Tell me when ${x.what} changes`,
+    criteria: topicUrl(x.topic),
+    _criteria: { extension: x.filters.map((v) => ({ url: BP.filterCriteria, valueString: v })) },
+    channel: sse
+      ? { type: "rest-hook", _type: { extension: [{ url: BP.channelType, valueCoding: { system: CS_CHANNEL_TYPE, code: "sse" } }] }, payload: "application/fhir+json", _payload: { extension: [{ url: BP.payloadContent, valueCode: "id-only" }] } }
+      : { type: "rest-hook", endpoint: "<your https:// endpoint>", header: ["<optional: a header your endpoint checks, e.g. X-Secret: …>"], payload: "application/fhir+json", _payload: { extension: [{ url: BP.payloadContent, valueCode: "id-only" }] } },
+  };
+  const auth = Boolean(c.token);
+  return {
+    requests: [
+      request(c, "POST", `${f}/Subscription`, { body, auth, note: `Subscribe to changes (${x.what}): create a Subscription (topic ${x.topic}):` }),
+      sse
+        ? `Then read its notifications as a server-sent event stream (one long GET; \`event: fhir-notification\` frames carry a notification Bundle naming what changed; \`gap\` means re-read everything; resume with \`Last-Event-ID\`):\n\`\`\`sh\ncurl -sN '${f}/$stream?subscription=<id from the POST>'${auth ? ` -H 'Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}'` : ""}\n\`\`\``
+        : `The server first POSTs a handshake Bundle to your endpoint (answer 2xx, or the Subscription is refused), then a notification Bundle per change. Check it any time: GET ${f}/Subscription/<id>/$status; missed ones: GET ${f}/Subscription/<id>/$events.`,
+      request(c, "DELETE", `${f}/Subscription/<id>`, { auth, note: "When you are done, delete it:" }),
+    ],
+    rules: [
+      "A notification names the changed resource (and its version), not its content: GET it to see what changed, and skip versions you wrote yourself.",
+      auth ? "The Subscription belongs to the token's owner and must stay inside the token's scope." : "Without a token only the sse channel is allowed, and the Subscription ends after 15 minutes unless the stream stays connected.",
+    ],
+  };
 }
 
 // ---------- forms ----------
@@ -140,6 +177,7 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
   const body = responseSkeleton(q, { request: x.request?.ref });
   return assemble(c, {
     section: "forms", writes: true,
+    subscribe: { topic: "form-response-submitted", filters: [`QuestionnaireResponse?form=${q.url}`], what: `a response to “${title}” is submitted` },
     goal: `Fill in the form “${title}” (version ${q.version ?? "1"}) using the context I give you. Draft the answers, validate them, then show me every answer and submit only after I confirm.${x.request ? ` This answers the form request ${x.request.key ?? x.request.ref}.` : ""}`,
     pointers: [
       `The form: ${f}/Questionnaire/${q.id} (url ${q.url}, version ${q.version ?? "1"}, status ${q.status})`,
@@ -218,6 +256,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: "issues", writes: true,
+    subscribe: { topic: "object-activity", filters: [`focus=Task/${t.id}`], what: `the issue ${x.key} or its comments` },
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, column ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
@@ -269,6 +308,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: cat ? "connectathon" : "spaces", writes: true,
+    subscribe: { topic: "space-activity", filters: [`space=${x.key}`], what: `anything in the ${kind} ${x.key}` },
     goal: x.goal ?? `Summarize or triage the ${kind} “${x.name}” (${x.key}) as I ask: what is open, what is stuck, what needs a decision. Read with the searches below; change things only when I ask.`,
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
