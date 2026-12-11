@@ -1,20 +1,54 @@
 # JiraFHIR
 
-A Jira-style tracker whose only datastore is a FHIR R4 server (HAPI FHIR JPA on Postgres).
-Live at https://jirafhir.exe.xyz, with the FHIR API at https://jirafhir.exe.xyz/fhir.
+A Jira-style issue tracker whose only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA). Issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, and projects, sprints and saved filters are `Basic` resources.
 
-- `server.ts`: Bun server. Serves the React SPA, proxies `/fhir` to HAPI (reads open; writes limited to Task, Communication and Basic and stamped with the signed-in user), and handles GitHub OAuth.
-- `src/model.ts`: Jira ↔ FHIR mapping (Task, Basic, Practitioner, Communication; see the FHIR console page in the app).
-- `src/jql.ts`: JQL subset → FHIR search; OR and parentheses compile to `_filter`. `src/jqlSuggest.ts`: typeahead.
-- `scripts/import.ts`: creates the custom SearchParameters and loads the data. Usage: `bun scripts/import.ts http://localhost:8080/fhir`.
-- `scripts/enrich.ts`: second pass through the public API as each actor. Adds joshbot's replies and resulting status moves, links, sub-tasks, due dates and estimates, the closed sprint (from real close dates), and saved filters (`data/sig-followups.json`). Runs once.
+**Live:** https://jirafhir.exe.xyz · **FHIR API:** https://jirafhir.exe.xyz/fhir · **How it works:** [docs/fhir-design.md](docs/fhir-design.md) (also at [/about](https://jirafhir.exe.xyz/about))
+
+![Board](docs/screenshot-board.png)
+
+## Features
+
+- Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
+- Issue view with Markdown descriptions and comments, `SIG-23` / `#123` / `@person` references, links, sub-tasks and history, plus a **FHIR view** showing where every field lives
+- **JQL**, with typeahead, compiled to FHIR search. OR and parentheses become `_filter`, and the compiled URL is shown under the query
+- Live updates (polling `_lastUpdated`), optimistic concurrency (`If-Match`), and transactions for bulk moves
+- Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
+
+![FHIR view of an issue](docs/screenshot-fhir-view.png)
+
+## Layout
+
+- `server.ts`: Bun server that serves the React SPA and proxies `/fhir` to HAPI. Writes are limited to Task, Communication and Basic (plus creating a Practitioner), and are stamped with the acting user.
+- `src/model.ts`: the Jira ↔ FHIR mapping.
+- `src/jql.ts`, `src/jqlSuggest.ts`: the JQL compiler and typeahead.
+- `src/markdown.tsx`: rendering with issue references and mentions.
+- `scripts/`:
+  - `fetch-sources.sh`: re-fetches the raw inputs into `data/raw`.
+  - `import.ts`: creates the custom SearchParameters and loads data.
+  - `enrich.ts`: replies, workflow moves, links, sub-tasks and saved filters, written through the API as each actor.
+  - `backfill-mentions.ts`: fills `Communication.recipient` from @mentions in existing comments.
+- `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
+
+## Run it
+
+```sh
+docker compose -f deploy/docker-compose.yml up -d     # HAPI on localhost:8080 (give it a minute)
+bun install
+scripts/fetch-sources.sh                              # needs an authenticated gh CLI
+bun scripts/import.ts http://localhost:8080/fhir
+PUBLIC_URL=http://localhost:8000 bun server.ts        # http://localhost:8000
+bun scripts/enrich.ts http://localhost:8000/fhir      # optional second pass, through the app's API
+```
+
+Environment: `FHIR_UPSTREAM` (default `http://localhost:8080/fhir`), `PUBLIC_URL`, `PORT` (8000). Optional: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` for GitHub sign-in (OAuth callback `<PUBLIC_URL>/auth/callback`).
 
 ## Data
-- SIG: review findings on build.fhir.org/signatures.html (`data/sig-findings.json`, filed by joshbot) with lloydbot follow-ups (`data/sig-lloydbot.json`). Both were written by review agents from the spec text, not copied from Jira.
-- IGP / SUSHI: issues and comments from the HL7/fhir-ig-publisher and FHIR/sushi GitHub trackers (`gh issue list … --json`, saved under `data/raw/`, which is not committed).
 
-## Deploy (exe.dev VM `jirafhir`)
-HAPI and Postgres run from `~/fhir/docker-compose.yml`. The app runs under the systemd unit `jirafhir` (port 8000, secrets in `~/.jirafhir.env`).
-`rsync -az --exclude node_modules --exclude data/raw ./ jirafhir.exe.xyz:app/ && ssh jirafhir.exe.xyz 'sudo systemctl restart jirafhir'`
+- **SIG:** a review of the FHIR R6 [Digital Signatures](https://build.fhir.org/signatures.html) page.
+  - Agents wrote the findings from the spec text, not from Jira: joshbot files them (`data/sig-findings.json`), lloydbot nitpicks (`data/sig-lloydbot.json`), and joshbot follows up (`data/sig-followups.json`).
+  - These are demo content, not HL7 ballot comments.
+- **IGP / SUSHI:** recent issues and comments from the [HL7/fhir-ig-publisher](https://github.com/HL7/fhir-ig-publisher) and [FHIR/sushi](https://github.com/FHIR/sushi) GitHub trackers. Issue numbers match GitHub.
 
-Accounts: anyone can read; to write, pick or create an account (a Practitioner) in the UI. The browser sends `X-JiraFHIR-Acting-As: <Practitioner id>`, and API clients can send it too. There are no passwords. Optional GitHub sign-in: set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `~/.jirafhir.env` (callback `https://jirafhir.exe.xyz/auth/callback`).
+## License
+
+MIT

@@ -1,10 +1,13 @@
 {
   "name": "jirafhir",
-  "module": "index.ts",
   "type": "module",
   "private": true,
   "scripts": {
-    "typecheck": "bun check"
+    "start": "bun server.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "fetch-sources": "scripts/fetch-sources.sh",
+    "import": "bun scripts/import.ts",
+    "enrich": "bun scripts/enrich.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
@@ -19,5 +22,6 @@
     "marked": "^18.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
-  }
+  },
+  "license": "MIT"
 }

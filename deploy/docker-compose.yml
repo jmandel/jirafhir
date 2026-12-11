@@ -1,0 +1,36 @@
+# HAPI FHIR (R4) + Postgres for JiraFHIR. Postgres is only reachable on the internal
+# compose network; HAPI listens on localhost:8080 and the Bun server proxies it.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: hapi
+      POSTGRES_USER: hapi
+      POSTGRES_DB: hapi
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+  hapi:
+    image: hapiproject/hapi:latest
+    restart: unless-stopped
+    depends_on: [db]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xmx1400m"
+      spring.datasource.url: jdbc:postgresql://db:5432/hapi
+      spring.datasource.username: hapi
+      spring.datasource.password: hapi
+      spring.datasource.driverClassName: org.postgresql.Driver
+      spring.jpa.properties.hibernate.dialect: ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect
+      hapi.fhir.fhir_version: R4
+      hapi.fhir.allow_multiple_delete: "true"
+      hapi.fhir.delete_expunge_enabled: "true"
+      hapi.fhir.expunge_enabled: "true"
+      hapi.fhir.cors.allowed_origin: "*"
+      hapi.fhir.allow_contains_searches: "true"
+      hapi.fhir.reuse_cached_search_results_millis: "0"
+      hapi.fhir.default_page_size: "200"
+      hapi.fhir.max_page_size: "1000"
+      hapi.fhir.client_id_strategy: ANY
+      hapi.fhir.auto_create_placeholder_reference_targets: "false"
+volumes:
+  pgdata:
