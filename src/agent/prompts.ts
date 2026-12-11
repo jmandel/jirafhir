@@ -1,0 +1,376 @@
+// Prompt builders for the agent menu (docs/agent-pivots.md, "Prompt structure"). Pure: each
+// takes the real object (the FHIR resource as read) plus where the site is and what token the
+// agent gets, and returns the prompt text. Same skeleton everywhere:
+//   1. Goal  2. Pointers  3. Exact requests (method, URL, headers, a body skeleton built from the
+//   real resource)  4. Rules that apply  5. Auth  6. How to verify.
+// No invented example values: every value is from the object, or an <angle-bracket> slot that
+// names what goes there.
+import { COLUMNS, CS_COLUMN, CS_RESOLUTION, EXT, PRIORITIES, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
+import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { conditionText } from "../forms/tree";
+import type { Compiled } from "../jql";
+import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
+import { sectionUrl, type LlmsSection } from "./llms-sections";
+
+/** Where the site is and what the agent may do. `token` absent = read-only prompt. */
+export interface PromptContext {
+  origin: string;
+  /** The bearer string, or TOKEN_PLACEHOLDER until one is created. Absent: no token (read only). */
+  token?: string;
+  scope?: string;
+  /** The person the token acts for (shown in the attribution line). */
+  ownerName?: string;
+  /** The token's label ("Claude"). */
+  label?: string;
+  expires?: string;
+}
+
+const fhirBase = (c: PromptContext) => `${c.origin}/fhir`;
+const json = (v: any) => JSON.stringify(v, null, 2);
+const H_JSON = "Accept: application/fhir+json";
+const H_BODY = "Content-Type: application/fhir+json";
+const hAuth = (c: PromptContext) => `Authorization: Bearer ${c.token ?? TOKEN_PLACEHOLDER}`;
+
+interface Parts { goal: string; pointers: string[]; requests: string[]; rules: string[]; verify: string[]; section: LlmsSection; writes: boolean }
+
+/** Assemble the six sections. */
+function assemble(c: PromptContext, p: Parts): string {
+  const auth = !p.writes ? [
+    "Nothing here needs a token: every request above is a read, open to anyone.",
+  ] : c.token ? [
+    `Send \`${hAuth(c)}\` on every write (reads need no token; a token in a URL is refused).`,
+    ...(c.scope ? [`Its scope is \`${c.scope}\`: ${scopeSummary(c.scope)}. Anything else is refused with 403.`] : []),
+    `Your writes are made as ${c.ownerName ?? "the person who gave you this token"} and show on the site as "${c.ownerName ?? "<them>"} via agent (${c.label ?? "<label>"})".${c.expires ? ` The token works until ${c.expires.slice(0, 10)} unless it is revoked (then every request gets 401).` : ""}`,
+    "Keep the token secret: do not print it back, commit it or put it in a URL.",
+  ] : [
+    "You have no token, so you can read everything but not write. If a write is needed, stop and ask the user for a token (agent menu on the page → Copy prompt with a scope).",
+  ];
+  const list = (xs: string[]) => xs.map((x) => `- ${x}`).join("\n");
+  return [
+    `# Goal\n${p.goal}`,
+    `# Pointers\n${list([...p.pointers, `How JiraFHIR works for agents: ${c.origin}/llms.txt (this topic in depth: ${sectionUrl(c.origin, p.section)})`])}`,
+    `# Requests\n${p.requests.join("\n\n")}`,
+    `# Rules\n${list(p.rules)}`,
+    `# Auth\n${list(auth)}`,
+    `# Verify\n${list(p.verify)}`,
+  ].join("\n\n") + "\n";
+}
+
+/** One HTTP request, spelled out. */
+function request(c: PromptContext, method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean; note?: string } = {}) {
+  const lines = [`${method} ${url}`, H_JSON];
+  if (opts.body !== undefined) lines.push(H_BODY);
+  if (opts.ifMatch) lines.push(`If-Match: ${opts.ifMatch}`);
+  if (opts.auth) lines.push(hAuth(c));
+  const head = opts.note ? `${opts.note}\n` : "";
+  return `${head}\`\`\`http\n${lines.join("\n")}${opts.body !== undefined ? `\n\n${typeof opts.body === "string" ? opts.body : json(opts.body)}` : ""}\n\`\`\``;
+}
+
+// ---------- forms ----------
+const SLOT: Record<string, string> = {
+  string: "<short text>", text: "<text>", url: "<web address>", integer: "<whole number>", decimal: "<number>",
+  date: "<YYYY-MM-DD>", dateTime: "<YYYY-MM-DDThh:mm:ss+zz:zz>", boolean: "<true or false>",
+};
+function answerSkeleton(i: QItem): any {
+  if (i.type === "choice" || i.type === "open-choice") {
+    const opts = i.answerOption || [];
+    const coded = opts.find((o) => o.valueCoding)?.valueCoding;
+    if (coded) return { valueCoding: { system: coded.system, code: `<one of the codes listed for ${i.linkId}>` } };
+    if (opts.length) { const k = Object.keys(opts[0]).find((x) => x.startsWith("value"))!; return { [k]: `<one of the values listed for ${i.linkId}>` }; }
+    if (i.answerValueSet) return { valueCoding: { system: "<system from the ValueSet>", code: `<a code from ${i.answerValueSet}>` } };
+    return { valueString: "<text>" };
+  }
+  const key = VALUE_KEY[i.type] ?? "valueString";
+  const slot = SLOT[i.type] ?? "<value>";
+  return { [key]: slot };
+}
+/** The response's item tree for this exact form version: every group and question, by linkId. */
+function itemSkeleton(items: QItem[] | undefined): any[] {
+  return (items || []).filter((i) => i.type !== "display").map((i) => {
+    if (i.type === "group") return { linkId: i.linkId, ...(i.text ? { text: i.text } : {}), item: itemSkeleton(i.item) };
+    const kids = (i.item || []).filter((x) => x.type !== "display");
+    return { linkId: i.linkId, ...(i.text ? { text: i.text } : {}), answer: [{ ...answerSkeleton(i), ...(kids.length ? { item: itemSkeleton(kids) } : {}) }] };
+  });
+}
+/** An empty QuestionnaireResponse for this form version. */
+export function responseSkeleton(q: Questionnaire, opts: { request?: string; status?: string } = {}): any {
+  return {
+    resourceType: "QuestionnaireResponse",
+    questionnaire: canonicalOf(q),
+    status: opts.status ?? "completed",
+    ...(opts.request ? { extension: [{ url: EXT_FORM.request, valueReference: { reference: opts.request } }] } : {}),
+    item: itemSkeleton(q.item),
+  };
+}
+
+const quoted = (i: QItem) => `“${i.text ?? i.linkId}” (${i.linkId})`;
+/** Plain words for every question: type, required, choices, repeats and when it is asked. */
+export function formQuestionNotes(q: Questionnaire): string[] {
+  const out: string[] = [];
+  walkItems(q.item, (i, parents) => {
+    if (i.type === "display") return;
+    const where = parents.filter((p) => p.type === "group").map((p) => p.text ?? p.linkId);
+    const bits: string[] = [];
+    if (i.type === "group") bits.push(`a section${i.repeats ? " that may repeat (one item per instance)" : ""}`);
+    else bits.push(`${i.type}${i.repeats ? ", any number of answers" : ""}`);
+    if (i.required) bits.push("REQUIRED");
+    const opts = (i.answerOption || []).map((o) => (o.valueCoding ? `${o.valueCoding.code}${o.valueCoding.display ? ` = ${o.valueCoding.display}` : ""}` : optionLabel(o)));
+    if (opts.length) bits.push(`${i.type === "open-choice" ? "choose from (or answer valueString with other text)" : "choose from"}: ${opts.join("; ")}${(i.answerOption || [])[0]?.valueCoding?.system ? ` (system ${(i.answerOption || [])[0].valueCoding!.system})` : ""}`);
+    if (i.answerValueSet) bits.push(`codes from ${i.answerValueSet}`);
+    if (i.maxLength) bits.push(`at most ${i.maxLength} characters`);
+    if (i.enableWhen?.length) {
+      const conds = i.enableWhen.map((e) => conditionText(e, findItem(q, e.question)?.item));
+      bits.push(`asked only when ${conds.join(i.enableBehavior === "any" ? " or " : " and ")}; otherwise leave it out`);
+    }
+    out.push(`${quoted(i)}${where.length ? ` in ${where.map((w) => `“${w}”`).join(" › ")}` : ""}: ${bits.join("; ")}`);
+  });
+  return out;
+}
+
+export interface FormPromptInput {
+  form: Questionnaire;
+  /** "Task/<id>" of the form request this fill answers, with its key. */
+  request?: { ref: string; key?: string };
+  space?: { key: string; name: string };
+}
+export function formPrompt(c: PromptContext, x: FormPromptInput): string {
+  const q = x.form, f = fhirBase(c), title = formTitle(q);
+  const required = [] as string[];
+  walkItems(q.item, (i) => { if (i.required && i.type !== "display") required.push(quoted(i)); });
+  const body = responseSkeleton(q, { request: x.request?.ref });
+  return assemble(c, {
+    section: "forms", writes: true,
+    goal: `Fill in the form “${title}” (version ${q.version ?? "1"}) using the context I give you. Draft the answers, validate them, then show me every answer and submit only after I confirm.${x.request ? ` This answers the form request ${x.request.key ?? x.request.ref}.` : ""}`,
+    pointers: [
+      `The form: ${f}/Questionnaire/${q.id} (url ${q.url}, version ${q.version ?? "1"}, status ${q.status})`,
+      `On the site: ${c.origin}/forms/${q.id}${x.space ? ` (space ${x.space.name}, ${x.space.key})` : ""}`,
+      ...(x.request ? [`The request it answers: ${f}/${x.request.ref}`] : []),
+    ],
+    requests: [
+      request(c, "GET", `${f}/Questionnaire/${q.id}`, { note: "1. Read the form (its items are the questions below):" }),
+      `2. Questions, in order:\n${formQuestionNotes(q).map((l) => `   - ${l}`).join("\n")}`,
+      request(c, "POST", `${f}/QuestionnaireResponse/$validate`, { body, note: "3. Build the response from this skeleton (it has every linkId of this form version; drop questions you leave unanswered and questions whose conditions are not met, keep the nesting), then validate it:" }),
+      `4. Show me every answer, and the validation result. Wait for my confirmation. Do not submit before I say so.`,
+      request(c, "POST", `${f}/QuestionnaireResponse`, { body: "<the validated response>", auth: true, note: "5. Submit (only after I confirm):" }),
+      request(c, "PUT", `${f}/QuestionnaireResponse/<id from step 5>`, { body: "<the response as stored, with status \"amended\" and your changes>", ifMatch: 'W/"<meta.versionId>"', auth: true, note: "6. To change it later (status amended):" }),
+    ],
+    rules: [
+      `Required questions: ${required.length ? required.join(", ") : "none"}.`,
+      "Answer only from what I tell you or what you can verify; if a required answer is unknown, ask me rather than guess.",
+      "Replace every <angle-bracket> slot with a real value of the JSON type its key names (valueBoolean true/false and valueInteger/valueDecimal numbers unquoted); a question that repeats takes one answer entry per value.",
+      `questionnaire must stay "${canonicalOf(q)}" (this exact version).`,
+      "The server sets author (you act as the token's owner) and authored; don't send them.",
+      ...(q.status !== "active" ? [`The form is ${q.status}, so the server will refuse new responses.`] : []),
+      ...(isPublic(q) ? ["This form is public: it also accepts a submitted response without any account (recorded as Anonymous)."] : []),
+      ...(x.request ? [`Keep the form-request extension (→ ${x.request.ref}): submitting moves that request to Done.`] : []),
+      ...((q.extension || []).some((e: any) => e.url === EXT_FORM.createsIssue) ? ["Submitting creates an issue from the answers; the response then carries response-issue → the new Task."] : []),
+      "Only the author can amend a response; a PUT needs If-Match with the version you read (409 means re-read and retry).",
+    ],
+    verify: [
+      "Step 3 must return an OperationOutcome with no error-severity issues before you submit.",
+      `After submitting: GET ${f}/QuestionnaireResponse/<id> and check the answers; it is listed at ${c.origin}/forms/${q.id}?tab=responses.`,
+      ...(x.request ? [`GET ${f}/${x.request.ref}: its status is completed and output points at your response.`] : []),
+    ],
+  });
+}
+
+/** A form response: read it, or amend it (with the same form rules). */
+export function responsePrompt(c: PromptContext, x: { response: QuestionnaireResponse; form?: Questionnaire }): string {
+  const qr = x.response, f = fhirBase(c);
+  const title = x.form ? formTitle(x.form) : qr.questionnaire;
+  return assemble(c, {
+    section: "forms", writes: true,
+    goal: `Review this response to “${title}” using the context I give you. If something needs changing, draft the amended answers, validate them, show me every change and save only after I confirm.`,
+    pointers: [
+      `The response: ${f}/QuestionnaireResponse/${qr.id} (status ${qr.status}, version ${qr.meta?.versionId ?? "?"})`,
+      `Its form: ${f}/Questionnaire?url=${encodeURIComponent((qr.questionnaire ?? "").split("|")[0])}${qr.questionnaire?.includes("|") ? `&version=${qr.questionnaire.split("|")[1]}` : ""}`,
+      `On the site: ${c.origin}/responses/${qr.id}`,
+    ],
+    requests: [
+      request(c, "GET", `${f}/QuestionnaireResponse/${qr.id}`, { note: "1. Read it (note meta.versionId):" }),
+      ...(x.form ? [`2. The form's questions:\n${formQuestionNotes(x.form).map((l) => `   - ${l}`).join("\n")}`] : []),
+      request(c, "POST", `${f}/QuestionnaireResponse/$validate`, { body: "<the response with your changes>", note: "3. Validate your changes:" }),
+      "4. Show me every change and wait for my confirmation.",
+      request(c, "PUT", `${f}/QuestionnaireResponse/${qr.id}`, { body: `<the response as read, with your changes and "status": "${qr.status === "in-progress" ? "completed" : "amended"}">`, ifMatch: `W/"${qr.meta?.versionId ?? "<meta.versionId>"}"`, auth: true, note: "5. Save (only after I confirm):" }),
+    ],
+    rules: [
+      "Only the response's author may change it; the server keeps its author and questionnaire as they are.",
+      qr.status === "in-progress" ? "It is a draft: it may become completed (submitted) or stay in-progress." : "It was submitted: a change makes it amended.",
+      "A PUT needs If-Match with the version you read; 409 means someone saved first: re-read and retry.",
+    ],
+    verify: ["Validation returns no error-severity issues.", `GET ${f}/QuestionnaireResponse/${qr.id}: the new version has your answers.`, `GET ${f}/Provenance?target=QuestionnaireResponse/${qr.id}: the latest names your Device as performer.`],
+  });
+}
+
+// ---------- issues ----------
+export interface IssuePromptInput {
+  /** The Task as read. */
+  task: any;
+  key: string;
+  summary: string;
+  /** Extra lines for the goal, e.g. for a form request or a decision. */
+  goalExtra?: string;
+}
+export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
+  const t = x.task, f = fhirBase(c), v = t.meta?.versionId;
+  const column = t.businessStatus?.coding?.[0]?.code;
+  const statusMap = COLUMNS.map((col) => `${col.id} (${col.name}) → status ${col.taskStatus}`).join("; ");
+  const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
+  return assemble(c, {
+    section: "issues", writes: true,
+    goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
+    pointers: [
+      `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, column ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
+      `On the site: ${c.origin}/browse/${x.key}`,
+      `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
+    ],
+    requests: [
+      request(c, "GET", `${f}/Task/${t.id}`, { note: "1. Read the issue (note meta.versionId; description is the summary, note[0].text the Markdown description):" }),
+      request(c, "GET", `${f}/Communication?part-of=Task/${t.id}&_sort=sent&_include=Communication:sender`, { note: "2. Read its comments:" }),
+      request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
+      request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" }),
+      request(c, "PUT", `${f}/Task/${t.id}`, { body: "<the whole Task as you read it, with your changes>", ifMatch: `W/"${v ?? "<meta.versionId>"}"`, auth: true, note: "5. Update the issue (status, fields, links). Send the whole Task:" }),
+      `Status: set businessStatus.coding[0] to {"system": "${CS_COLUMN}", "code": <column>} and status to match: ${statusMap}. Won't do / Duplicate / Cannot reproduce: column done, status cancelled, statusReason.coding[0] {"system": "${CS_RESOLUTION}", "code": ${RESOLUTIONS.filter((r) => r.id !== "done").map((r) => `"${r.id}"`).join(" | ")}}.`,
+      `A link: add to Task.extension {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "blocks" | "is blocked by" | "relates to" | "duplicates"}, {"url": "target", "valueReference": {"reference": "<Type>/<id>"}}]}.`,
+    ],
+    rules: [
+      "Every PUT needs If-Match with the version you read. 409 means someone saved first: GET it again, re-apply your change, PUT again.",
+      "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
+      "Only a comment's author may edit or delete it.",
+      `Keep identifier (${x.key}) and groupIdentifier (${t.groupIdentifier?.value ?? "the space key"}) as they are.`,
+    ],
+    verify: [
+      `GET ${f}/Task/${t.id}: the version went up and has your changes.`,
+      `GET ${f}/Communication?part-of=Task/${t.id}&_sort=-sent&_count=1: your comment.`,
+      `GET ${f}/Provenance?target=Task/${t.id}&_sort=-recorded&_count=1: the performer is your Device.`,
+      `On the site, ${c.origin}/browse/${x.key} shows your changes "via agent".`,
+    ],
+  });
+}
+
+// ---------- spaces (and Connectathon events and tracks) ----------
+export interface SpacePromptInput {
+  /** The space's Group as read. */
+  group: any;
+  key: string;
+  name: string;
+  /** "space" by default; "Connectathon track", "Connectathon event". */
+  kindLabel?: string;
+  /** Replaces the default goal (summarize or triage). */
+  goal?: string;
+  /** The space's forms (for a track: participation, result, report-out). */
+  forms?: { title: string; id: string; url?: string; version?: string; purpose?: string }[];
+  /** Extra requests the caller knows about (e.g. a track's page response). */
+  extraRequests?: { note: string; method: "GET" | "POST" | "PUT"; url: string; body?: any }[];
+}
+export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
+  const f = fhirBase(c), g = x.group, kind = x.kindLabel ?? "space";
+  const cat = /connectathon/i.test(kind);
+  const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
+  return assemble(c, {
+    section: cat ? "connectathon" : "spaces", writes: true,
+    goal: x.goal ?? `Summarize or triage the ${kind} “${x.name}” (${x.key}) as I ask: what is open, what is stuck, what needs a decision. Read with the searches below; change things only when I ask.`,
+    pointers: [
+      `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
+      `On the site: ${c.origin}/s/${x.key}`,
+    ],
+    requests: [
+      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
+      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_summary=count`, { note: "How many issues in all:" }),
+      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
+      request(c, "GET", `${f}/Basic?subject=Group/${g.id}&sprint-state=active`, { note: "Its active sprint:" }),
+      ...(x.forms?.length
+        ? [`Its forms:\n${x.forms.map((fm) => `   - “${fm.title}”${fm.purpose ? ` (${fm.purpose})` : ""}: ${f}/Questionnaire/${fm.id}${fm.url ? `; responses: ${f}/QuestionnaireResponse?questionnaire=${encodeURIComponent(fm.url)}` : ""}`).join("\n")}`]
+        : [request(c, "GET", `${f}/Questionnaire?_sort=-_lastUpdated&_count=200`, { note: `Its forms are the Questionnaires whose useContext.valueReference is Group/${g.id} (no search parameter for it; filter these):` })]),
+      ...(x.extraRequests || []).map((e) => request(c, e.method, e.url.startsWith("http") ? e.url : `${f}/${e.url}`, { note: e.note, body: e.body, auth: e.method !== "GET" })),
+      request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "Comment on an issue:" }),
+      request(c, "PUT", `${f}/Task/<id>`, { body: "<the whole Task as read, with your changes>", ifMatch: 'W/"<meta.versionId>"', auth: true, note: "Update an issue:" }),
+    ],
+    rules: [
+      "Every PUT needs If-Match with the version you read; 409 means re-read and retry.",
+      `The space's own record (Group/${g.id}) is read-only apart from its issue counter and members.`,
+      ...(cat ? ["Filling one of these forms follows the form rules: validate with $validate, show me the answers, submit only after I confirm."] : []),
+      "Summaries should cite issue keys so I can open them.",
+    ],
+    verify: ["Re-run the searches above after a change.", `On the site, ${c.origin}/s/${x.key} reflects it.`],
+  });
+}
+
+// ---------- search results ----------
+export function searchPrompt(c: PromptContext, x: { jql: string; compiled: Compiled; total?: number; spaceKey?: string }): string {
+  const f = fhirBase(c), comp = x.compiled;
+  const plan = comp.branches
+    ? [...comp.branches.map((b, k) => request(c, "GET", `${f}/${b}`, { note: `Branch ${k + 1} of ${comp.branches!.length} (run all; collect the Task ids):` })),
+       request(c, "GET", `${f}/Task?_id=<the ids found, comma-separated>&_sort=${comp.sort}`, { note: "Then sort and page the union:" })]
+    : [request(c, "GET", `${f}/${comp.query}`, { note: "The query (follow the Bundle's next link for more pages):" })];
+  return assemble(c, {
+    section: "jql", writes: true,
+    goal: `Here is a JiraFHIR search as FHIR. For each issue it returns: <describe what to do with each result>. Report back with the issue keys.`,
+    pointers: [
+      `The search as JQL: ${x.jql}`,
+      `On the site: ${c.origin}/issues?jql=${encodeURIComponent(x.jql)}${x.total != null ? ` (${x.total} issue${x.total === 1 ? "" : "s"} when this was copied)` : ""}`,
+    ],
+    requests: [
+      ...plan,
+      ...(comp.fallback ? [request(c, "GET", `${f}/${comp.fallback}`, { note: "If the union is too large to list by id, this single _filter search returns the same issues (slower):" })] : []),
+      request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on a result:" }),
+      request(c, "PUT", `${f}/Task/<id>`, { body: "<the whole Task as read, with your changes>", ifMatch: 'W/"<meta.versionId>"', auth: true, note: "Update a result:" }),
+    ],
+    rules: [
+      "Each result is a Task: identifier holds its key, description the summary, businessStatus the column.",
+      "Every PUT needs If-Match with the version you read; 409 means re-read and retry.",
+      ...(x.spaceKey ? [`These are issues in the space ${x.spaceKey}.`] : []),
+    ],
+    verify: ["Run the search again to see the effect.", `Changed issues show "via agent" on ${c.origin}/browse/<key>.`],
+  });
+}
+
+// ---------- FHIR console ----------
+export function consolePrompt(c: PromptContext, x: { path: string; resourceType?: string; total?: number }): string {
+  const f = fhirBase(c);
+  return assemble(c, {
+    section: "overview", writes: Boolean(c.token),
+    goal: `Use this FHIR request against JiraFHIR as the starting point for what I ask: <describe the task>.`,
+    pointers: [
+      `The request: GET ${f}/${x.path}${x.resourceType ? ` (returns a ${x.resourceType}${x.total != null ? `, total ${x.total}` : ""})` : ""}`,
+      `In the FHIR console: ${c.origin}/fhir-console?q=${encodeURIComponent(x.path)}`,
+      `The full guide, with every search parameter and write rule: ${c.origin}/llms-full.txt`,
+    ],
+    requests: [
+      request(c, "GET", `${f}/${x.path}`),
+      `curl -s -H '${H_JSON}' '${f}/${x.path}'`,
+    ],
+    rules: [
+      "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id, PUT with If-Match.",
+      "Follow a Bundle's next link for more pages.",
+    ],
+    verify: ["Compare with the same request in the FHIR console."],
+  });
+}
+
+// ---------- How it works ----------
+export function aboutPrompt(c: PromptContext): string {
+  const f = fhirBase(c);
+  return assemble(c, {
+    section: "overview", writes: Boolean(c.token),
+    goal: "Learn how JiraFHIR stores a Jira-style workspace on a plain FHIR server, then help me with: <describe the task>.",
+    pointers: [`FHIR API: ${f}`, `How it works (for people): ${c.origin}/about`, `Full guide for agents: ${c.origin}/llms-full.txt`],
+    requests: [
+      request(c, "GET", `${c.origin}/llms-full.txt`, { note: "Read the guide first:" }),
+      request(c, "GET", `${f}/Group?identifier=${SYS_SPACE_KEY}|`, { note: "The spaces:" }),
+      request(c, "GET", `${f}/metadata`, { note: "What the server supports:" }),
+    ],
+    rules: ["Reads are open; writes follow the proxy's rules (one resource by id, PUT with If-Match).", "Show me what you plan to change before writing."],
+    verify: ["Re-read what you changed; the site shows it \"via agent\"."],
+  });
+}
+
+/** A curl for the object's main request, with $JIRAFHIR_TOKEN standing in for the token. */
+export function curlFor(method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean } = {}) {
+  const parts = [`curl -s -X ${method} '${url}'`, `-H '${H_JSON}'`];
+  if (opts.body !== undefined) parts.push(`-H '${H_BODY}'`);
+  if (opts.ifMatch) parts.push(`-H 'If-Match: ${opts.ifMatch}'`);
+  if (opts.auth) parts.push(`-H "Authorization: Bearer $JIRAFHIR_TOKEN"`);
+  if (opts.body !== undefined) parts.push(`--data-binary @- <<'EOF'\n${typeof opts.body === "string" ? opts.body : json(opts.body)}\nEOF`);
+  return parts.join(" \\\n  ");
+}

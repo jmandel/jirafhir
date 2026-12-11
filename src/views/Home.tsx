@@ -6,6 +6,8 @@ import { spaceHome } from "./common";
 import { requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
+import { ViaAgent } from "../agent/AgentMenu";
+import { viaOf } from "../agent/model";
 
 /** Home: every space, then your work. */
 export function Home() {
@@ -133,7 +135,7 @@ function YourWork({ forms = true }: { forms?: boolean }) {
               <TypeIcon type={i.type} />
               <div className="grow">
                 <div className="ellipsis">{i.summary}</div>
-                <div className="muted small">{i.key} · {spaces.find((p) => p.key === i.space)?.name}</div>
+                <div className="muted small">{i.key} · {spaces.find((p) => p.key === i.space)?.name}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
               </div>
               <StatusLozenge column={i.column} resolution={i.resolution} />
               <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>

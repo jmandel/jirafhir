@@ -1,0 +1,252 @@
+// /llms.txt and /llms-full.txt: what an LLM agent needs to read and write JiraFHIR.
+// Generated at request time from the code and the server's own data wherever possible, so the
+// guide can't drift: the write rules are the proxy's own comment block in server.ts, the
+// writable types come from its RULES table, the SearchParameters from scripts/search-params.ts,
+// the JQL fields from src/jqlSuggest.ts (compiled with src/jql.ts), the conformance resources
+// and Connectathon forms are listed live from the FHIR server, and the mapping tables and HAPI
+// limits are the sections of docs/fhir-design.md. Prose that has no other home is written here.
+import design from "../../docs/fhir-design.md" with { type: "text" };
+import { SEARCH_PARAMS } from "../../scripts/search-params";
+import { FIELDS } from "../jqlSuggest";
+import { compileJql } from "../jql";
+import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
+import { EXT_FORM } from "../forms/model";
+import { CS_SPACE_KIND } from "../connectathon/model";
+import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
+import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
+export { LLMS_SECTIONS, sectionUrl, type LlmsSection } from "./llms-sections";
+
+export interface LlmsContext {
+  publicUrl: string;
+  /** A read from the FHIR server (undefined when it fails). */
+  read: (path: string) => Promise<any>;
+  /** Resource types the proxy accepts writes for (Object.keys(RULES)). */
+  writable: string[];
+  githubEnabled: boolean;
+}
+
+
+/** A `## Heading` section of docs/fhir-design.md, or a `**Bold.**` paragraph group within it. */
+function designSection(start: RegExp, stop: RegExp): string {
+  const lines = design.split("\n");
+  const i = lines.findIndex((l) => start.test(l));
+  if (i < 0) return "";
+  const out: string[] = [];
+  for (const l of lines.slice(i + 1)) { if (stop.test(l)) break; out.push(l); }
+  return out.join("\n").trim();
+}
+
+/** The block comment above the proxy's `interface Write` in server.ts: the write rules as the code states them. */
+async function proxyRules(): Promise<string> {
+  try {
+    const src = await Bun.file(new URL("../../server.ts", import.meta.url)).text();
+    const m = /\/\/ ---------- writes ----------\n([\s\S]*?)\ninterface Write/.exec(src);
+    return m ? m[1].split("\n").map((l) => l.replace(/^\/\/ ?/, "")).join("\n").trim() : "";
+  } catch { return ""; }
+}
+
+const cached = new Map<string, { at: number; v: any }>();
+async function once<T>(key: string, f: () => Promise<T>, ms = 60_000): Promise<T> {
+  const c = cached.get(key);
+  if (c && Date.now() - c.at < ms) return c.v;
+  const v = await f();
+  cached.set(key, { at: Date.now(), v });
+  return v;
+}
+
+/** The server's own conformance resources (those under this namespace), listed live. */
+async function conformance(ctx: LlmsContext): Promise<string> {
+  const rows = await once("conformance", async () => {
+    const out: string[] = [];
+    for (const t of ["StructureDefinition", "CodeSystem", "ValueSet", "SearchParameter"]) {
+      const b = await ctx.read(`${t}?_count=300&_elements=url,title,name,type,description`);
+      for (const e of b?.entry || []) {
+        const r = e.resource;
+        if (!r.url?.startsWith(`${NS}/`)) continue;
+        const what = t === "StructureDefinition" ? (r.type === "Extension" ? "extension" : `profile on ${r.type}`) : t;
+        out.push(`- ${r.url} (${what}): ${r.title ?? r.name ?? ""}`);
+      }
+    }
+    return out.sort();
+  });
+  return rows.length ? rows.join("\n") : "(The FHIR server could not be reached to list them; search StructureDefinition, CodeSystem and ValueSet by url.)";
+}
+
+/** Connectathon event and track spaces on this server, listed live. */
+async function connectathonSpaces(ctx: LlmsContext): Promise<string> {
+  const rows = await once("cat", async () => {
+    const b = await ctx.read(`Group?code=${encodeURIComponent(`${CS_SPACE_KIND}|event`)}&_count=50&_elements=identifier,name`);
+    const t = await ctx.read(`Group?code=${encodeURIComponent(`${CS_SPACE_KIND}|track`)}&_summary=count`);
+    const key = (g: any) => g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
+    return { events: (b?.entry || []).map((e: any) => `- ${e.resource.name} (space ${key(e.resource)}, Group/${e.resource.id})`), tracks: t?.total ?? 0 };
+  });
+  return rows.events.length ? `Events on this server:\n${rows.events.join("\n")}\nTrack spaces: ${rows.tracks}.` : "There are no Connectathon events on this server yet.";
+}
+
+function jqlExamples(): string {
+  const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase() };
+  const examples = [
+    `type = Bug AND status != Done ORDER BY priority, updated DESC`,
+    `project = IGP AND labels = rendering AND type = Bug`,
+    `status in ("In Progress", "In Review") ORDER BY updated DESC`,
+    `(project = SUSHI AND type = Bug) OR (project = IGP AND labels = approved AND status = "To Do")`,
+  ];
+  return examples.map((q) => {
+    try {
+      const c = compileJql(q, ctx);
+      const how = c.branches ? c.branches.map((b, k) => `    ${k + 1}. GET /fhir/${decodeURIComponent(b)}`).join("\n") + `\n    then GET /fhir/Task?_id=<the ids found>&_sort=${c.sort}` : `    GET /fhir/${decodeURIComponent(c.query)}`;
+      return `- ${q}\n${how}`;
+    } catch (e: any) { return `- ${q}\n    (does not compile: ${e.message})`; }
+  }).join("\n");
+}
+
+function header(ctx: LlmsContext) {
+  return `# JiraFHIR
+
+> A Jira-style workspace (issues, boards, sprints, comments, forms, Connectathon tracks) whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
+}
+
+export async function llmsShort(ctx: LlmsContext): Promise<string> {
+  const o = ctx.publicUrl;
+  return `${header(ctx)}
+
+## Endpoint
+- FHIR R4 API: ${o}/fhir (JSON: send \`Accept: application/fhir+json\`). CapabilityStatement: ${o}/fhir/metadata
+- Reads are open to anyone: any search, read, \`_history\`, \`$validate\`.
+- Writes are limited to ${ctx.writable.join(", ")} (plus creating a Practitioner account), one resource per request by id (POST Type, PUT Type/id with If-Match, DELETE Type/id) or a transaction Bundle POSTed to ${o}/fhir. The proxy checks who may change what, stamps the author, and records a Provenance for every write.
+
+## What is where
+- Issue = Task (identifier = key like SIG-23, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Audit = Provenance.
+- Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIG-23
+- Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
+
+## Auth
+- With an agent token (preferred): \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`. Writes act as the token's owner, limited to its scope (form, issue, space or account), and show on the site as "<owner> via agent (<label>)". Tokens last ${DEFAULT_LIFETIME_DAYS} days by default and are created, listed and revoked at ${o}/settings/agent-tokens. A revoked, expired or unknown token gets 401.
+- Without a token: \`X-JiraFHIR-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Without either, the only write accepted is a submitted response to a public form.
+
+## More
+- Full guide: ${o}/llms-full.txt (one section: ${o}/llms-full.txt?section=<id>, ids: ${Object.keys(LLMS_SECTIONS).join(", ")})
+- How it works (for people): ${o}/about
+- Every object on the site has an agent menu (the robot icon at the top right) that copies a prompt with the exact requests for it.
+`;
+}
+
+export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string> {
+  const o = ctx.publicUrl, f = `${o}/fhir`;
+  const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonSpaces(ctx)]);
+  const sections: Record<LlmsSection, string> = {
+    overview: `JiraFHIR is a Jira-style workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, JQL search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
+- The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, spaces ${o}/s/<KEY>)
+- The FHIR console: ${o}/fhir-console?q=<FHIR query> shows any read.
+- How it works: ${o}/about`,
+
+    auth: `Reads need nothing. For writes, the proxy decides who you are:
+1. \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`: an agent token. You act as its owner, within its scope (section agent-tokens). An unknown, expired or revoked token is refused with 401, reads included.
+2. ${ctx.githubEnabled ? "A GitHub sign-in session cookie (browsers only).\n3. " : ""}\`X-JiraFHIR-Acting-As: <Practitioner id>\`: act as that existing account. There are no passwords; anyone may pick or create an account (POST ${f}/Practitioner with a name).
+Without any of these, the only accepted write is a completed QuestionnaireResponse to a public form (recorded as "Anonymous").
+The proxy overwrites who-did-it fields with the actor: Task modified-by, Communication.sender and sent, a saved filter's author, a new form's owner and publisher, a response's author and authored.`,
+
+    architecture: designSection(/^## Architecture/, /^## /),
+
+    mapping: designSection(/^## Resource mappings/, /^\*\*Forms\.\*\*/),
+
+    "write-rules": `Writable resource types: ${ctx.writable.join(", ")}. Everything else (including Provenance, Device and agent-token Basics) is read-only through ${f}.
+The rules as the proxy states them (server.ts):
+
+${rules}
+
+Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not allowed), 409 (stale If-Match: re-read and retry), 422 (invalid reference), 428 (an agent PUT without If-Match).`,
+
+    issues: `An issue is a Task with the issue profile (${f}/StructureDefinition/issue).
+- Read one: GET ${f}/Task?identifier=${SYS_ISSUE_KEY}|<KEY-n> (or GET ${f}/Task/<id>). Note the \`meta.versionId\`.
+- A space's issues: GET ${f}/Task?group-identifier=<space key>
+- Change status: set \`businessStatus.coding[0].code\` (system ${NS}/CodeSystem/workflow-column) to backlog, todo, inprogress, review or done, and mirror it into \`status\` (draft, ready, in-progress, in-progress, completed). A Done issue that was not done is \`status\` cancelled with the reason in \`statusReason\` (system ${NS}/CodeSystem/resolution: wontdo, duplicate, cannotreproduce).
+- Update: PUT ${f}/Task/<id> with the whole Task you read, changed, and \`If-Match: W/"<versionId>"\`. A 409 means someone saved first: GET it again, re-apply your change, PUT again.
+- Create (needs a space or account scope): one transaction that PUTs the space's Group with the \`${EXT.issueCounter}\` extension bumped by one (ifMatch its version) and POSTs the Task with identifier <KEY>-<new counter> (ifNoneExist on that identifier).
+- History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id>
+- Issue types (Task.code, ${CS_ISSUE_TYPE}): epic, story, task, bug, improvement, sub-task, fill-form (a form request), decision (Connectathon decision items).`,
+
+    comments: `A comment is a Communication: \`status\` completed, \`partOf\` [{reference: "Task/<id>"}] (or any other resource), \`payload\` [{contentString: "<Markdown>"}], \`recipient\` = each @-mentioned Practitioner.
+- List: GET ${f}/Communication?part-of=Task/<id>&_sort=sent&_include=Communication:sender
+- Post: POST ${f}/Communication. The proxy sets \`sender\` (you) and \`sent\` (now).
+- Edit your own: PUT ${f}/Communication/<id> with If-Match. Only the sender may edit or delete a comment.`,
+
+    links: `Links are stored once, on the issue they were made from, as the complex extension ${EXT.link} with parts \`type\` (blocks, is blocked by, relates to, duplicates) and \`target\` (a Reference to any resource).
+- Add one: PUT the source Task with a new entry in \`extension\`: {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "relates to"}, {"url": "target", "valueReference": {"reference": "Task/<other id>"}}]}
+- Inward links to something: GET ${f}/Task?link-target=<Type>/<id>`,
+
+    forms: `${designSection(/^\*\*Forms\.\*\*/, /^A link is stored once/)}
+
+Filling a form as an agent:
+1. Read the form: GET ${f}/Questionnaire?url=<form url> (each version is its own resource; use the one whose \`status\` is active, or the exact url|version you were given).
+2. Build a QuestionnaireResponse: \`questionnaire\` = "<url>|<version>", \`status\` completed (or in-progress for a draft), and an \`item\` per answered question with its \`linkId\`, nested like the form's groups. Answer types: string/text → valueString, boolean → valueBoolean, integer → valueInteger, decimal → valueDecimal, date → valueDate, dateTime → valueDateTime, url → valueUri, choice/open-choice → valueCoding (system and code from the item's answerOption; open-choice may use valueString). Leave out questions whose enableWhen conditions are not met.
+3. Validate: POST ${f}/QuestionnaireResponse/$validate with the response. Fix every error.
+4. Show the person you are working for the answers, and submit only after they confirm.
+5. Submit: POST ${f}/QuestionnaireResponse. Answering a form request? Add the extension {"url": "${EXT_FORM.request}", "valueReference": {"reference": "Task/<request id>"}}: the request moves to Done in the same transaction.
+6. Amend later: PUT ${f}/QuestionnaireResponse/<id> with \`status\` amended and If-Match. Only the author may.
+Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an issue from each submitted response; the response then has ${EXT_FORM.responseIssue} → the Task.`,
+
+    spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners and extensions for description, lead, colour and the issue counter.
+- All spaces: GET ${f}/Group?identifier=${SYS_SPACE_KEY}|
+- Its issues: GET ${f}/Task?group-identifier=<KEY>; open ones: &status:not=completed,cancelled
+- Its sprints: GET ${f}/Basic?code=${CS_KIND}|sprint&subject=Group/<id>
+- Its forms: Questionnaires whose useContext.valueReference is Group/<id> (R4 has no search parameter for it: GET ${f}/Questionnaire?_sort=-_lastUpdated&_count=200 and filter).
+- Spaces can't be created or deleted through the API; an update may only bump the issue counter by one or change members.`,
+
+    "search-params": `Custom SearchParameters this server defines (scripts/search-params.ts):
+${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}. Expression: ${p.expression}`).join("\n")}`,
+
+    jql: `The site's search box takes JQL and compiles it to FHIR searches (src/jql.ts). AND-only queries become one search; OR runs as parallel plain searches whose ids are merged with one Task?_id=…&_sort=… search; more than 8 branches fall back to one _filter search. The compiled URLs are shown under the query box and copied into search prompts.
+Fields: ${FIELDS.map((x) => `${x.name} (${x.hint}; ${x.ops.join(", ")})`).join("; ")}.
+Examples:
+${jqlExamples()}`,
+
+    conformance: `Every canonical URL in the data resolves on this server (StructureDefinition/<last part of the url>). Validate an issue: POST ${f}/Task/$validate?profile=${NS}/StructureDefinition/issue
+${conf}`,
+
+    connectathon: `HL7 Connectathons run in the workspace as spaces:
+- An event is a Group (a space) with \`code\` ${CS_SPACE_KIND}|event; each track is a Group with \`code\` ${CS_SPACE_KIND}|track and the part-of-event extension pointing at its event. Find them: GET ${f}/Group?code=${CS_SPACE_KIND}|track
+- Landing pages are form responses: the event's and each track's page is a QuestionnaireResponse (subject = the Group) to the event page or track page form. GET ${f}/QuestionnaireResponse?subject=Group/<track id>
+- Leads are Group.member entries with the member-role extension = lead.
+- Sign-ups (participation), test results and the report-out are QuestionnaireResponses to the track's forms, with subject = the track Group: one participation response per system, one result response per recorded outcome (scenario, systems, pass/fail/partial, notes). The roster, results matrix and the FMM 2 check (at least three independent systems interoperating) are computed from them.
+- Open questions are decision issues: Tasks with \`code\` ${CS_ISSUE_TYPE}|decision in the track space.
+- An agent helps a track by: signing a system up (fill the participation form), recording results (fill the result form once per outcome), drafting the report-out (fill the report-out form from the roster and results, then let the lead review), and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
+${cat}`,
+
+    "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
+Scopes, enforced on every write:
+- form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
+- issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
+- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its sprints, its forms and their responses, the counter bump that creates an issue).
+- account: everything the account may write.
+Every agent PUT must carry If-Match. Reads stay open. Tokens cannot create or manage tokens.
+Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
+
+    curl: `Replace <TOKEN> with your token; every value in <> comes from a read.
+# Read an issue and its comments
+curl -s -H 'Accept: application/fhir+json' '${f}/Task?identifier=${SYS_ISSUE_KEY}|<KEY-n>'
+curl -s -H 'Accept: application/fhir+json' '${f}/Communication?part-of=Task/<id>&_sort=sent'
+# Comment on it
+curl -s -X POST '${f}/Communication' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' \\
+  -d '{"resourceType":"Communication","status":"completed","partOf":[{"reference":"Task/<id>"}],"payload":[{"contentString":"<Markdown>"}]}'
+# Update it (the whole Task you read, changed)
+curl -s -X PUT '${f}/Task/<id>' -H 'Content-Type: application/fhir+json' -H 'If-Match: W/"<versionId>"' -H 'Authorization: Bearer <TOKEN>' -d @task.json
+# Validate, then submit, a form response
+curl -s -X POST '${f}/QuestionnaireResponse/$validate' -H 'Content-Type: application/fhir+json' -d @response.json
+curl -s -X POST '${f}/QuestionnaireResponse' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d @response.json
+# Who changed what
+curl -s -H 'Accept: application/fhir+json' '${f}/Provenance?target=Task/<id>&_include=Provenance:agent'`,
+
+    limits: designSection(/^\*\*Friction\*\*/, /^\*\*Verdict/),
+  };
+  if (only) {
+    const s = sections[only as LlmsSection];
+    return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# JiraFHIR guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${s}\n\nFull guide: ${o}/llms-full.txt\n`;
+  }
+  return `${header(ctx)}
+
+Short version: ${o}/llms.txt. One section: ${o}/llms-full.txt?section=<id>.
+
+${(Object.keys(LLMS_SECTIONS) as LlmsSection[]).map((k) => `## ${LLMS_SECTIONS[k]} [section=${k}]\n\n${sections[k]}`).join("\n\n")}
+`;
+}

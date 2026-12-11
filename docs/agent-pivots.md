@@ -88,3 +88,11 @@ Per object:
 
   Generated at request time from code and data where possible, so it can't drift.
 - Linked from the site footer, How it works, every copied prompt, and the CapabilityStatement (`implementation.url` / documentation).
+
+## Implementation (where things are)
+
+- `src/agent/AgentMenu.tsx`: `<AgentMenu target={…} />` (icon, menu, desktop preview), `<ViaAgent via={…} />`, `AgentIcon`. It re-exports the target builders, so a page needs one import and one line, e.g. `<AgentMenu target={spaceTarget({ group, key, name, kindLabel: "Connectathon track", forms })} />`.
+- `src/agent/targets.ts`: `formTarget`, `responseTarget`, `issueTarget` / `issueTargetFor` (form requests and decisions), `spaceTarget` (spaces, Connectathon events and tracks), `searchTarget`, `consoleTarget`, `aboutTarget`. Each gives the prompt builder, the scopes narrowest first, the curl and the `/llms-full.txt` section.
+- `src/agent/prompts.ts`: the prompt builders (pure, unit-tested in `prompts.test.ts`).
+- `src/agent/TokensPage.tsx`: `/settings/agent-tokens`. `src/agent/client.ts`: the `/auth/agent-tokens` calls.
+- `src/agent/server.ts`, `src/agent/model.ts`, `src/agent/llms.ts`: tokens, scope checks and Provenance on the proxy; the shared vocabulary; `/llms.txt` and `/llms-full.txt`.

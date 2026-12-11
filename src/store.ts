@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
+import { provenanceAgent, viaOf } from "./agent/model";
 import {
   COLUMNS, CS_KIND, EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
   sprintToBasic, taskToIssue, type ColumnId, type Comment, type Issue, type Space, type Sprint, type User,
@@ -185,13 +186,14 @@ export async function pollSpace(key: string) {
     if (prev && prev.versionId === t.meta?.versionId) continue;
     const next = taskToIssue(t);
     issues.set(id, next);
-    if (next.modifiedBy !== state.me) notes.push(describeChange(prev, next));
+    // Your own edits need no toast, but your agent's do.
+    if (next.modifiedBy !== state.me || viaOf(t)) notes.push(describeChange(prev, next));
   }
   const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
   const sprintNote = sprintChange(pd(key).sprints, sprints);
   setPD(key, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
   if (sprintNote) notes.push(sprintNote);
-  if (notes.length) toast(notes.length > 3 ? `${notes.length} changes by others: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
+  if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
 }
 
 async function historySince(since: string) {
@@ -207,7 +209,8 @@ async function historySince(since: string) {
 
 /** "lloydbot moved SIG-12 to In Review", for the live-update toast. */
 function describeChange(prev: Issue | undefined, next: Issue) {
-  const who = next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone";
+  const via = viaOf(next.raw);
+  const who = (next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone") + (via ? ` via agent (${via.label})` : "");
   if (!prev) return `${who} created ${next.key}`;
   if (prev.column !== next.column || prev.resolution !== next.resolution) {
     const to = next.resolution && next.resolution !== "done" ? resolutionName(next.resolution) : COLUMNS.find((c) => c.id === next.column)?.name;
@@ -496,10 +499,10 @@ export async function loadVersions(target: string): Promise<any[]> {
   return (b.entry || []).filter((e: any) => e.resource).map((e: any) => e.resource).reverse();
 }
 
-/** Version id -> id of the Provenance the proxy wrote for it (older versions have none). */
-export async function loadProvenance(target: string): Promise<Map<string, string>> {
+/** Version id -> the Provenance the proxy wrote for it (older versions have none), with the agent (Device) when a token made it. */
+export async function loadProvenance(target: string): Promise<Map<string, { id: string; via?: { device: string; label: string } }>> {
   const ps = await searchAll(`Provenance?target=${target}&_count=500`, true);
-  return new Map(ps.map((p) => [p.target?.[0]?.reference?.split("/_history/")[1], p.id]));
+  return new Map(ps.map((p) => [p.target?.[0]?.reference?.split("/_history/")[1], { id: p.id, via: provenanceAgent(p) }]));
 }
 
 export const setLive = (live: boolean) => set({ live });

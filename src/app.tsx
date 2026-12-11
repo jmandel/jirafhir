@@ -18,6 +18,7 @@ import { FhirConsole } from "./views/FhirConsole";
 import { About } from "./views/About";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
+import { TokensPage } from "./agent/TokensPage";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFormSearch } from "./forms/pages";
 import { formTitle } from "./forms/model";
 
@@ -91,6 +92,7 @@ function App() {
   else if (path === "/issues") page = <SearchView />;
   else if (path === "/fhir-console") page = <FhirConsole />;
   else if (path === "/about") page = <About />;
+  else if (path === "/settings/agent-tokens") page = <TokensPage />;
   else if (fillPage) page = <FormFillPage id={fillPage.id} />;
   else if (match("/forms/:id", path)) page = <FormPage id={match("/forms/:id", path)!.id} />;
   else if (match("/responses/:id", path)) page = <ResponsePage id={match("/responses/:id", path)!.id} />;
@@ -107,7 +109,7 @@ function App() {
       <TopBar onCreate={openCreate} onSearch={() => setPaletteOpen(true)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
         {!fillPage && <Sidebar spaceKey={sideKey} path={path} />}
-        <main className="main">{page}</main>
+        <main className="main">{page}{!fillPage && <SiteFooter />}</main>
       </div>
       {inspector && <Inspector onClose={() => setInspector(false)} />}
       {navOpen && <NavDrawer spaceKey={sideKey} path={path} onClose={() => setNavOpen(false)} inspector={inspector} toggleInspector={() => setInspector((x) => !x)} />}
@@ -271,6 +273,16 @@ function NavDrawer({ spaceKey, path, onClose, inspector, toggleInspector }: { sp
   );
 }
 
+/** Under every page: where agents (and curious people) start. */
+function SiteFooter() {
+  return (
+    <footer className="site-footer small muted">
+      <span>For agents:</span> <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="/fhir/metadata">FHIR CapabilityStatement</a>
+      <span aria-hidden> | </span> <Link to="/about">How it works</Link> · <Link to="/settings/agent-tokens">Agent tokens</Link>
+    </footer>
+  );
+}
+
 // ---------- accounts (Practitioner resources, no passwords) ----------
 function AccountMenu() {
   const me = useStore((s) => s.me);
@@ -284,6 +296,7 @@ function AccountMenu() {
         <Popover anchor={ref.current} onClose={() => setOpen(false)} width={260} align="right">
           <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{user?.name ?? me}</b><div className="muted small mono">Practitioner/{me}</div></div></div>
           <button className="menu-item" onClick={() => { setOpen(false); navigate(`/issues?jql=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`); }}>My open issues</button>
+          <button className="menu-item" onClick={() => { setOpen(false); navigate("/settings/agent-tokens"); }}>Agent tokens</button>
           <button className="menu-item" onClick={() => { setOpen(false); setMe(""); requireAccount(); }}>Switch account…</button>
           <button className="menu-item" onClick={() => { setOpen(false); setMe(""); toast("Signed out of this browser"); }}>Stop acting as {user?.name ?? me}</button>
         </Popover>

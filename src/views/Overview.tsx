@@ -6,6 +6,7 @@ import { fhir } from "../fhir";
 import { Link } from "../router";
 import { Avatar, Icon, Markdown, UserName } from "../ui";
 import { SPACE_VIEWS, spaceUrl, useSpaceData } from "./common";
+import { AgentMenu, spaceTarget } from "../agent/AgentMenu";
 
 export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
   const { space } = useSpaceData(spaceKey);
@@ -24,7 +25,8 @@ export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
         <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
         <div className="row gap-sm overview-title">
           <span className="proj-avatar lg" style={{ background: space.color }}>{space.key.slice(0, 2)}</span>
-          <h1>{space.name}</h1>
+          <h1 className="grow">{space.name}</h1>
+          <AgentMenu target={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })} />
         </div>
         <p className="muted">Space {space.key} · <Link to={`/fhir-console?q=${encodeURIComponent(`Group/${space.id}`)}`}>Group/{space.id}</Link>
           {space.source && <> · <a href={space.source} target="_blank" rel="noreferrer">Source <Icon name="external" size={12} /></a></>}</p>

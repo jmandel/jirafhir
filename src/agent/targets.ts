@@ -1,0 +1,110 @@
+// What the agent menu hands over for each kind of object: its prompt builder, the token scopes
+// that fit it (narrowest first), its main request as curl and its /llms-full.txt section.
+// Pure; pages build one of these and pass it to <AgentMenu target={…} />.
+import type { Compiled } from "../jql";
+import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
+import type { LlmsSection } from "./llms-sections";
+
+export interface AgentTarget {
+  /** What the object is, in a few words ("form", "issue SIG-4"), for the menu and toasts. */
+  what: string;
+  /** Token scopes that fit it, narrowest first. "account" is always offered after these. */
+  scopes: string[];
+  prompt: (c: PromptContext) => string;
+  /** The object's main request, as curl (the token comes from $JIRAFHIR_TOKEN). */
+  curl: (origin: string) => string;
+  section: LlmsSection;
+}
+
+const F = (o: string) => `${o}/fhir`;
+
+/** A form (and, when given, the request it answers). `spaceId`: the form's space, if any. */
+export function formTarget(x: FormPromptInput): AgentTarget {
+  const q = x.form, space = spaceOf(q);
+  return {
+    what: `form “${formTitle(q)}”`,
+    scopes: [`form:${q.url}`, ...(space ? [`space:${space}`] : [])],
+    prompt: (c) => formPrompt(c, x),
+    curl: (o) => curlFor("POST", `${F(o)}/QuestionnaireResponse/$validate`, { body: responseSkeleton(q, { request: x.request?.ref }) }),
+    section: "forms",
+  };
+}
+
+/** One response to a form. */
+export function responseTarget(x: { response: QuestionnaireResponse; form?: Questionnaire }): AgentTarget {
+  const qr = x.response, url = (qr.questionnaire ?? "").split("|")[0], space = x.form ? spaceOf(x.form) : undefined;
+  return {
+    what: `response to “${x.form ? formTitle(x.form) : url}”`,
+    scopes: [...(url ? [`form:${url}`] : []), ...(space ? [`space:${space}`] : [])],
+    prompt: (c) => responsePrompt(c, x),
+    curl: (o) => curlFor("GET", `${F(o)}/QuestionnaireResponse/${qr.id}`),
+    section: "forms",
+  };
+}
+
+/** An issue (also a decision or a form request: pass goalExtra). `spaceId`: its space's Group id. */
+export function issueTarget(x: IssuePromptInput & { spaceId?: string; extraScopes?: string[] }): AgentTarget {
+  return {
+    what: `issue ${x.key}`,
+    scopes: [`issue:${x.task.id}`, ...(x.extraScopes ?? []), ...(x.spaceId ? [`space:${x.spaceId}`] : [])],
+    prompt: (c) => issuePrompt(c, x),
+    curl: (o) => curlFor("POST", `${F(o)}/Communication`, { auth: true, body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${x.task.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] } }),
+    section: "issues",
+  };
+}
+
+/** A space, or a Connectathon event or track (kindLabel, goal, forms). */
+export function spaceTarget(x: SpacePromptInput): AgentTarget {
+  const cat = /connectathon/i.test(x.kindLabel ?? "");
+  return {
+    what: `${x.kindLabel ?? "space"} ${x.key}`,
+    scopes: [`space:${x.group.id}`],
+    prompt: (c) => spacePrompt(c, x),
+    curl: (o) => curlFor("GET", `${F(o)}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_count=200`),
+    section: cat ? "connectathon" : "spaces",
+  };
+}
+
+/**
+ * An issue as the page shows it, with the goal for its type: a form request asks for the form
+ * to be filled (and offers that form's scope), a decision for the options to be weighed.
+ */
+export function issueTargetFor(i: { task: any; key: string; summary: string; spaceId?: string; requestedForm?: string; formTitle?: string }): AgentTarget {
+  const type = (i.task.code?.coding || []).map((c: any) => c.code);
+  if (i.requestedForm) {
+    const url = i.requestedForm.split("|")[0];
+    return issueTarget({ ...i, extraScopes: [`form:${url}`], goalExtra: `This issue is a form request: fill in the form ${i.formTitle ? `“${i.formTitle}” ` : ""}(${i.requestedForm}) following the form rules (read it, build the response, POST it to QuestionnaireResponse/$validate, show me every answer, submit only after I confirm) and add the form-request extension {"url": "${EXT_FORM.request}", "valueReference": {"reference": "Task/${i.task.id}"}} so the request moves to Done. A token with scope form:${url} is enough for that.` });
+  }
+  if (type.includes("decision")) return issueTarget({ ...i, goalExtra: "This issue is a decision: summarize the options and the arguments made in the comments, say what is still unresolved, and post that summary as a comment. Record the outcome (status, resolution) only when I tell you what was decided." });
+  return issueTarget(i);
+}
+
+/** A JQL search's results. `spaceId`: when the search is within one space. */
+export function searchTarget(x: { jql: string; compiled: Compiled; total?: number; spaceKey?: string; spaceId?: string }): AgentTarget {
+  const first = x.compiled.branches?.[0] ?? x.compiled.query;
+  return {
+    what: "search results",
+    scopes: x.spaceId ? [`space:${x.spaceId}`] : [],
+    prompt: (c) => searchPrompt(c, x),
+    curl: (o) => curlFor("GET", `${F(o)}/${first}`),
+    section: "jql",
+  };
+}
+
+/** The FHIR console's current request. */
+export function consoleTarget(x: { path: string; resourceType?: string; total?: number }): AgentTarget {
+  return {
+    what: "FHIR request",
+    scopes: [],
+    prompt: (c) => consolePrompt(c, x),
+    curl: (o) => curlFor("GET", `${F(o)}/${x.path}`),
+    section: "overview",
+  };
+}
+
+/** The How it works page: the whole site. */
+export function aboutTarget(): AgentTarget {
+  return { what: "JiraFHIR", scopes: [], prompt: aboutPrompt, curl: (o) => curlFor("GET", `${o}/llms-full.txt`), section: "overview" };
+}
+

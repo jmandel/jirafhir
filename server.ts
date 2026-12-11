@@ -6,6 +6,9 @@ import { CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, issueToTask, type Issue
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
+import { agentAuth, type Agent } from "./src/agent/server";
+import { VIA_TYPES, formatScope, setVia } from "./src/agent/model";
+import { llmsFull, llmsShort } from "./src/agent/llms";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -37,23 +40,38 @@ function session(req: Request): Session | undefined {
   return s;
 }
 
-/** Who is writing: the GitHub session if GitHub sign-in is configured, else the user picked in the UI. */
 /**
- * Who is writing. A GitHub session wins when present; otherwise anyone may act as any
- * existing Practitioner they picked in the UI (sent as X-JiraFHIR-Acting-As). No passwords.
+ * The identity layer (docs/security-model.md): the one place that decides who a request acts as.
+ * Everything below it (write rules, token scope, stamping, Provenance) uses only the Principal.
+ *  - token:  Authorization: Bearer jft_… (an agent token); acts as its owner, within its scope.
+ *  - github: a GitHub sign-in session, when GitHub sign-in is configured.
+ *  - picked: X-JiraFHIR-Acting-As: <Practitioner id>, an unverified claim (anyone may act as
+ *            any existing account; no passwords). Provenance records it as such.
+ * No identity at all is `{}` (anonymous). A bad token, or an acting-as header naming no
+ * account, is refused (401) rather than treated as anonymous; any other failure refuses too.
  */
+type AuthMethod = "picked" | "github" | "token";
+interface Principal { practitioner?: string; method?: AuthMethod; tokenId?: string; scope?: string; agent?: Agent }
 const knownPractitioners = new Set<string>();
-async function actor(req: Request): Promise<string | undefined> {
+async function principal(req: Request): Promise<Principal> {
+  const agent = await agents.fromBearer(req);
+  if (agent) return { practitioner: agent.owner, method: "token", tokenId: agent.token, scope: formatScope(agent.scope), agent };
   const gh = githubEnabled ? session(req)?.practitioner : undefined;
-  if (gh) return gh;
+  if (gh) return { practitioner: gh, method: "github" };
   const id = req.headers.get("x-jirafhir-acting-as");
-  if (!id || !/^[A-Za-z0-9.-]{1,64}$/.test(id)) return;
-  if (knownPractitioners.has(id)) return id;
-  const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
-  if (!r.ok) return;
-  knownPractitioners.add(id);
-  return id;
+  if (!id) return {};
+  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-JiraFHIR-Acting-As must be a Practitioner id", "login");
+  if (!knownPractitioners.has(id)) {
+    const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
+    if (r.status === 404 || r.status === 410) throw new Denied(401, `X-JiraFHIR-Acting-As: no account Practitioner/${id}`, "login");
+    if (!r.ok) throw new Error(`could not look up Practitioner/${id}: ${r.status}`);
+    knownPractitioners.add(id);
+  }
+  return { practitioner: id, method: "picked" };
 }
+
+/** Request bodies larger than this are refused (413). */
+const MAX_BODY = 2_000_000;
 
 /** New accounts: keep only a display name and an optional GitHub login (for the avatar). */
 function sanitizePractitioner(body: any) {
@@ -355,7 +373,7 @@ const RULES: Record<string, Rule> = {
 };
 
 /** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
-async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[]) {
+async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[], agent: Agent | undefined) {
   const rule = RULES[w.type];
   if (!rule) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes", "login");
@@ -367,10 +385,13 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
   if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  // Agent tokens: their records are never written through /fhir, and a token write stays inside its scope.
+  agents.guard(w);
+  if (agent) await agents.checkScope(w, all, agent);
   await rule(w, who, all, extra);
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", who: string | undefined) {
+function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal) {
   return {
     resourceType: "Provenance",
     // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
@@ -378,21 +399,31 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", who: string |
     target: [{ reference: target }],
     recorded: new Date().toISOString(),
     activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
-    agent: [{
-      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
-      // Anonymous: a submission to a public form without an account.
-      who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
-    }],
+    // The acting user as author ("Anonymous": a public form answered without an account); a
+    // token write adds the token's Device as performer, on the user's behalf.
+    agent: agents.provenanceAgents(p.practitioner, p.method, p.agent),
   };
 }
 
+/** Agent tokens: bearer verification, scope checks, Provenance agents and /auth/agent-tokens (src/agent/server.ts). */
+const agents = agentAuth({
+  // The pepper is SESSION_SECRET. In production without it, tokens are refused (a random
+  // per-process pepper would silently kill every token on restart).
+  upstream: UPSTREAM, pepper: process.env.SESSION_SECRET || (process.env.NODE_ENV === "production" ? undefined : SECRET), read, resolveForm, practitionerName,
+  deny: (status, message, code) => new Denied(status, message, code),
+});
+
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
-async function buildTransaction(writes: Write[], who: string | undefined) {
+async function buildTransaction(writes: Write[], p: Principal) {
+  const who = p.practitioner, agent = p.agent;
   await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
-  for (const w of writes) await check(w, who, writes, extra);
+  for (const w of writes) await check(w, who, writes, extra, agent);
+  // "Via agent": Tasks, comments and responses written with a token name its Device; any other write clears it.
+  const via = agent && { device: agent.device, label: agent.label };
+  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
   const entry: any[] = writes.map((w) => ({
     ...(w.fullUrl ? { fullUrl: w.fullUrl } : {}),
     ...(w.resource ? { resource: w.resource } : {}),
@@ -410,18 +441,18 @@ async function buildTransaction(writes: Write[], who: string | undefined) {
     }
     if (w.method === "POST") entry[k].fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
     const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
-    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", who), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", p), request: { method: "POST", url: "Provenance" } });
   }
   // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
   for (const x of extra) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
-    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, who), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
   return { tx: { resourceType: "Bundle", type: "transaction", entry }, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
 }
 
 /** A write from the browser: a single POST/PUT/DELETE or a transaction Bundle. */
-async function write(req: Request, path: string, json: any, who: string | undefined): Promise<Response> {
+async function write(req: Request, path: string, json: any, p: Principal): Promise<Response> {
   const single = path !== "";
   let writes: Write[];
   if (!single) {
@@ -441,7 +472,7 @@ async function write(req: Request, path: string, json: any, who: string | undefi
   // else took that number first (409), build the transaction again from fresh reads.
   let r: Response, res: any;
   for (let tries = 0; ; tries++) {
-    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), who);
+    const { tx, bumpsCounter } = await buildTransaction(structuredClone(writes), p);
     r = await fetch(UPSTREAM, {
       method: "POST",
       headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
@@ -482,13 +513,22 @@ async function proxy(req: Request): Promise<Response> {
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-jirafhir-acting-as, authorization",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
   }
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
+  const refuse = (status: number, code: string, text: string) => fhirResponse(outcome(code, text), status, new Headers({ "content-type": "application/fhir+json" }));
+  // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
+  if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
+  // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
+  let p: Principal;
+  try { p = await principal(req); } catch (e) {
+    if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+    return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
+  }
   const headers = new Headers();
   for (const h of ["accept", "content-type", "prefer", "cache-control"]) {
     const v = req.headers.get(h);
@@ -496,7 +536,9 @@ async function proxy(req: Request): Promise<Response> {
   }
   let body: string | undefined;
   if (req.method !== "GET" && req.method !== "HEAD") {
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return refuse(413, "too-costly", `Request bodies are limited to ${MAX_BODY} bytes`);
     const text = await req.text();
+    if (text.length > MAX_BODY) return refuse(413, "too-costly", `Request bodies are limited to ${MAX_BODY} bytes`);
     let json: any;
     try { json = text ? JSON.parse(text) : undefined; } catch {
       return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
@@ -512,16 +554,24 @@ async function proxy(req: Request): Promise<Response> {
       return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
     } else {
       // No account: refused per write in check(), apart from answering a public form.
-      const who = await actor(req);
       try {
-        return await write(req, path, json, who);
+        return await write(req, path, json, p);
       } catch (e) {
-        if (e instanceof Denied) return fhirResponse(outcome(e.code, e.message), e.status, new Headers({ "content-type": "application/fhir+json" }));
-        throw e;
+        if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+        // Fail closed: an error while checking a write refuses it (the transaction was not sent, or HAPI rolled it back).
+        console.error("write refused after an error:", (e as Error)?.message);
+        return refuse(500, "exception", "The write could not be checked, so it was refused; nothing was saved");
       }
     }
   }
   const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
+  // The CapabilityStatement points agents at the guide.
+  if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
+    const cs = await r.json();
+    cs.implementation = { ...(cs.implementation || {}), description: `JiraFHIR (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
+    for (const rest of cs.rest || []) rest.documentation = `JiraFHIR: a Jira-style workspace on this FHIR server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
+    return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
+  }
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
     const v = r.headers.get(h);
@@ -562,6 +612,25 @@ async function githubCallback(req: Request): Promise<Response> {
   return new Response(null, { status: 302, headers });
 }
 
+/**
+ * /auth/agent-tokens: minting and managing tokens acts as whoever the identity layer says you
+ * are. With GitHub sign-in configured, only a signed-in user may (for themselves); a token may never.
+ */
+async function tokenRoute(req: Request): Promise<Response> {
+  if (Number(req.headers.get("content-length") ?? 0) > 10_000) return Response.json({ error: "Request body too large" }, { status: 413 });
+  if (/jft_|access_token=/i.test(decodeURIComponent(new URL(req.url).search))) return Response.json({ error: "Send agent tokens only in the Authorization header" }, { status: 400 });
+  let p: Principal;
+  try { p = await principal(req); } catch (e) {
+    return Response.json({ error: e instanceof Denied ? e.message : "Could not establish who you are" }, { status: e instanceof Denied ? e.status : 503 });
+  }
+  if (p.method === "token") return Response.json({ error: "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself" }, { status: 403 });
+  if (githubEnabled && p.method !== "github") return Response.json({ error: "Sign in with GitHub to create or manage agent tokens" }, { status: 401 });
+  return agents.route(req, p.practitioner);
+}
+
+/** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
+const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
+
 Bun.serve({
   port: PORT,
   development: process.env.NODE_ENV !== "production",
@@ -581,6 +650,10 @@ Bun.serve({
       return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `jf_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
     },
     "/auth/callback": githubCallback,
+    "/auth/agent-tokens": tokenRoute,
+    "/auth/agent-tokens/*": tokenRoute,
+    "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
+    "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "jf_session=; Path=/; Max-Age=0" } }),
     "/*": index,
   },

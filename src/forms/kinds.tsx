@@ -6,6 +6,7 @@ import { CS_ISSUE_TYPE } from "../model";
 import { getState } from "../store";
 import { Icon } from "../ui";
 import { readMapping } from "./extract";
+import { viaOf } from "../agent/model";
 import {
   EXT_FORM, formTitle, isPublic, issueOf, ownerOf, questions, requestOf, spaceOf, authorOf,
   type Questionnaire, type QuestionnaireResponse,
@@ -103,7 +104,12 @@ function responseRows(qr: QuestionnaireResponse): FieldRow[] {
   return rows.map(([field, element, value]) => ({ field, element, value }));
 }
 
-export const responseAuthorName = (qr: QuestionnaireResponse) => personName(authorOf(qr)) ?? qr.author?.display ?? "Anonymous";
+/** "Demo User", or "Demo User via agent (Claude)" when an agent token wrote this version. */
+export const responseAuthorName = (qr: QuestionnaireResponse) => {
+  const who = personName(authorOf(qr)) ?? qr.author?.display ?? "Anonymous";
+  const via = viaOf(qr);
+  return via ? `${who} via agent (${via.label})` : who;
+};
 
 export const FORM_RESPONSE_KIND: Kind<QuestionnaireResponse> = {
   id: "form-response", name: "Response", plural: "Responses", resourceType: "QuestionnaireResponse",
