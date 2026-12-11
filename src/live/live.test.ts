@@ -8,6 +8,8 @@ import { streams } from "./server/stream";
 import { factsBuilder } from "./server/facts";
 import { BP, CS_CHANNEL_TYPE, filtersAccept, parseFilters, topicUrl, triggers, type Facts } from "./topics";
 import { readNotification } from "./notification";
+import { liveEvents } from "./server";
+import { EXT_SUB } from "./topics";
 
 const facts = (x: Partial<Facts>): Facts => ({ type: "Task", id: "t1", version: "2", action: "update", kind: "issue", about: [], ...x });
 const change = (x: Partial<Facts>) => ({ kind: "change" as const, facts: facts(x), actor: { method: "picked" as const, practitioner: "u-you" }, source: "proxy" as const });
@@ -265,5 +267,77 @@ describe("computed events", () => {
     bus.publish(change({ space: "SIA" })); // debounced into one recomputation
     await tick(40);
     expect(out.map((e) => [e.focus, e.data])).toEqual([["Group/SIA", { from: 1, to: 2 }]]);
+  });
+});
+
+describe("browser-tab Subscriptions are held in memory", () => {
+  const mkLive = () => liveEvents({
+    upstream: `http://localhost:${fake.port}/fhir`, publicUrl: "https://jf.test", production: false, pepper: "p",
+    read: async () => undefined, deny: (s, m, c) => new Denied(s, m, c), tokenActive: async () => true, mayWriteDoc: async () => undefined,
+  });
+  const route = (live: ReturnType<typeof mkLive>, method: string, path: string, p: any, body?: any) =>
+    live.route(new Request(`https://jf.test/fhir/${path}`, { method, body: body ? JSON.stringify(body) : undefined }), path, p, "10.0.0.1");
+  const other = { practitioner: "u-other", method: "picked" };
+
+  test("an sse Subscription without a token is never written to HAPI, yet reads, updates and deletes like a stored one", async () => {
+    const live = mkLive();
+    const before = store.size;
+    const w = await route(live, "POST", "Subscription", you, sseSub("space=SIA"));
+    expect(w!.status).toBe(201);
+    const made = await w!.json();
+    expect(store.size).toBe(before);
+    expect(live.subs.get(made.id)?.memory).toBe(true);
+    expect(made.meta.versionId).toBe("1");
+    // Read by id, and found by a search on status (merged with HAPI's answer).
+    expect((await (await route(live, "GET", `Subscription/${made.id}`, {}))!.json()).id).toBe(made.id);
+    const listed = await (await route(live, "GET", "Subscription?status=active&_elements=id", {}))!.json();
+    expect(listed.entry.some((e: any) => e.resource.id === made.id)).toBe(true);
+    // Update (a new version, still in memory) under the same rules: only the owner.
+    const u = await route(live, "PUT", `Subscription/${made.id}`, you, { ...sseSub("space=PCT"), id: made.id });
+    expect(u!.status).toBe(200);
+    expect((await u!.json()).meta.versionId).toBe("2");
+    expect(live.subs.get(made.id)?.filters).toEqual({ space: ["PCT"] });
+    expect((await route(live, "PUT", `Subscription/${made.id}`, other, { ...sseSub("space=PCT"), id: made.id }))!.status).toBe(403);
+    expect((await route(live, "DELETE", `Subscription/${made.id}`, other))!.status).toBe(403);
+    expect((await route(live, "DELETE", `Subscription/${made.id}`, you))!.status).toBe(200);
+    expect(live.subs.get(made.id)).toBeUndefined();
+    expect((await route(live, "GET", `Subscription/${made.id}`, {})) ?? "to HAPI").toBe("to HAPI");
+    expect(store.size).toBe(before);
+  });
+
+  test("anonymous tabs too, with the per-address cap; agent tokens' Subscriptions are stored in HAPI", async () => {
+    const live = mkLive();
+    const ids: string[] = [];
+    let status = 0;
+    for (let i = 0; i < 12 && status !== 429; i++) {
+      const r = await route(live, "POST", "Subscription", {}, sseSub("space=SIA"));
+      status = r!.status;
+      if (status === 201) ids.push((await r!.json()).id);
+    }
+    expect(ids.length).toBe(9); // MAX_ANON
+    expect(status).toBe(429);
+    expect(ids.every((id) => live.subs.get(id)?.memory && !store.has(id))).toBe(true);
+    const tok = { practitioner: "u-you", method: "token", tokenId: "at-1", scope: "account" };
+    const t = await route(live, "POST", "Subscription", tok, sseSub("space=SIA"));
+    expect(t!.status).toBe(201);
+    const tid = (await t!.json()).id;
+    expect(store.has(tid)).toBe(true);
+    expect(live.subs.get(tid)?.memory).toBeFalsy();
+  });
+
+  test("ended ones are swept without HAPI; tab Subscriptions an older version stored are deleted at startup", async () => {
+    const live = mkLive();
+    const w = await (await route(live, "POST", "Subscription", {}, sseSub("space=SIA")))!.json();
+    live.subs.get(w.id)!.end = Date.now() - 1;
+    await live.subs.sweep();
+    expect(live.subs.get(w.id)).toBeUndefined();
+    // A tab Subscription an older version stored (sse, no token): deleted at startup; an agent's stays.
+    store.set("old-tab", { ...sseSub("space=SIA"), id: "old-tab", extension: [{ url: EXT_SUB.owner, valueReference: { reference: "Practitioner/u-you" } }] });
+    store.set("agent-sse", { ...sseSub("space=SIA"), id: "agent-sse", extension: [{ url: EXT_SUB.owner, valueReference: { reference: "Practitioner/u-you" } }, { url: EXT_SUB.token, valueReference: { reference: "Basic/at-1" } }] });
+    const fresh = mkLive();
+    await fresh.subs.load();
+    expect(store.has("old-tab")).toBe(false);
+    expect(fresh.subs.get("old-tab")).toBeUndefined();
+    expect(fresh.subs.get("agent-sse")?.memory).toBeFalsy();
   });
 });

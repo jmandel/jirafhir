@@ -20,6 +20,13 @@
 //    with backoff; after MAX_FAILURES failures in a row the Subscription is suspended (status error).
 //  - Browser tabs: sse with end ~15 min ahead; the proxy renews end while the tab's stream is
 //    connected, and the sweeper deletes Subscriptions whose end has passed.
+//  - Where they live: sse Subscriptions made without an agent token (browser tabs, anonymous or
+//    signed in) are held in this process's memory only: same id, resource, rules, caps, reads
+//    (GET Subscription/<id>, searches by _id and status) and deletes, but no HAPI write on open,
+//    navigate or close. They are gone after a restart; a tab's stream then gets 404 and the tab
+//    makes new ones. rest-hook Subscriptions, and every Subscription an agent token makes, are
+//    stored in HAPI and survive restarts. Tab Subscriptions an older version stored in HAPI are
+//    deleted from it at startup.
 //  - Subscriptions are listener state, not workspace data: they get no Provenance, and their own
 //    changes are not events.
 import { randomBytes, createHmac, createCipheriv, createDecipheriv, createHash } from "node:crypto";
@@ -53,6 +60,8 @@ export interface Sub {
   heartbeat?: number; timeout: number; maxCount: number;
   end?: number; status: string;
   owner?: string; client?: string; token?: string;
+  /** Held in this process only (a browser tab's sse Subscription), never stored in HAPI. */
+  memory?: boolean;
   // runtime (this process)
   count: number; recent: number[];
   streams: number; lastStream?: number;
@@ -137,17 +146,36 @@ export function subscriptions(d: Deps) {
     return s;
   };
 
-  /** Load every Subscription this proxy manages (owner extension) at boot. */
+  /** Kept in memory: an sse Subscription not made with an agent token (a browser tab). */
+  const inMemory = (channel: Channel, p: LivePrincipal) => channel === "sse" && p.method !== "token";
+
+  /**
+   * Load every Subscription this proxy manages (owner extension) at boot. Tab Subscriptions that
+   * an older version stored in HAPI are deleted there (their tabs make new ones on reconnect).
+   */
   async function load() {
     let url: string | undefined = `Subscription?_count=500`;
     let n = 0;
+    const stale: string[] = [];
     while (url) {
       const r = await hapi("GET", url);
       if (!r.ok) throw new Error(`could not list Subscriptions: ${r.status}`);
-      for (const e of r.json.entry || []) { const s = parse(e.resource); if (s) { keep(s); n++; } }
+      for (const e of r.json.entry || []) {
+        const s = parse(e.resource);
+        if (!s) continue;
+        if (s.channel === "sse" && !s.token) { stale.push(s.id); continue; }
+        keep(s); n++;
+      }
       url = r.json.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
     }
+    for (const id of stale) await hapi("DELETE", `Subscription/${id}`).catch(() => undefined);
+    if (stale.length) console.log(`live: deleted ${stale.length} browser-tab Subscription(s) stored by an older version (tabs now keep them in memory)`);
     return n;
+  }
+
+  /** A memory Subscription's resource as a read returns it: the stored shape, with id and meta. */
+  function memoryResource(out: any, id: string, version: number) {
+    return { ...out, id, meta: { ...(out.meta || {}), versionId: String(version), lastUpdated: new Date().toISOString() } };
   }
 
   // ---------- the rules ----------
@@ -346,19 +374,31 @@ export function subscriptions(d: Deps) {
     }
     if (method === "DELETE") {
       if (!owns(cur!, p)) throw d.deny(403, `Only the owner of Subscription/${cur!.id} can delete it`);
-      const r = await hapi("DELETE", `Subscription/${cur!.id}`);
-      if (!r.ok) return { status: r.status, body: r.json };
+      if (!cur!.memory) {
+        const r = await hapi("DELETE", `Subscription/${cur!.id}`);
+        if (!r.ok) return { status: r.status, body: r.json };
+      }
       forget(cur!.id);
       return { status: 200, body: outcome("informational", `Subscription/${cur!.id} deleted`, "information") };
     }
     if (method === "PUT" && body?.id !== id) throw d.deny(400, `Resource id ${body?.id ?? "(missing)"} does not match Subscription/${id}`, "invalid");
     const out = await prepare(method as "POST" | "PUT", body, cur, p);
-    const r = cur ? await hapi("PUT", `Subscription/${cur.id}`, out) : await hapi("POST", "Subscription", out);
-    if (!r.ok) return { status: r.status, body: r.json };
-    const s = parse(r.json);
-    if (s) keep(s, cur);
+    const channel: Channel = out.channel?._type ? "sse" : "rest-hook";
+    // A Subscription keeps the store it was made in; one changed from sse to rest-hook (or made by a
+    // token) is stored in HAPI, under the same id.
+    const memory = cur ? cur.memory && channel === "sse" : inMemory(channel, p);
+    let json: any;
+    if (memory) {
+      json = memoryResource(out, cur?.id ?? crypto.randomUUID(), cur ? Number(cur.version ?? 0) + 1 : 1);
+    } else {
+      const r = cur ? await hapi("PUT", `Subscription/${cur.id}`, out) : await hapi("POST", "Subscription", out);
+      if (!r.ok) return { status: r.status, body: r.json };
+      json = r.json;
+    }
+    const s = parse(json);
+    if (s) { s.memory = memory; keep(s, cur); }
     if (s && cur) for (const fn of updaters) fn(s.id);
-    return { status: cur ? 200 : 201, body: r.json, etag: `W/"${r.json.meta?.versionId}"`, location: `${base}/Subscription/${r.json.id}/_history/${r.json.meta?.versionId}` };
+    return { status: cur ? 200 : 201, body: json, etag: `W/"${json.meta?.versionId}"`, location: `${base}/Subscription/${json.id}/_history/${json.meta?.versionId}` };
   }
   async function fetchSub(id: string) {
     const r = await hapi("GET", `Subscription/${id}`);
@@ -376,6 +416,12 @@ export function subscriptions(d: Deps) {
 
   /** Server-side status change (renewal, suspension, sweep). */
   async function setStored(s: Sub, patch: Record<string, any>) {
+    if (s.memory) {
+      if (subs.get(s.id) !== s) return;
+      const n = parse(memoryResource({ ...s.raw, ...patch }, s.id, Number(s.version ?? 0) + 1));
+      if (n) { n.memory = true; keep(n, s); }
+      return;
+    }
     const cur = await hapi("GET", `Subscription/${s.id}`);
     if (!cur.ok) { if (cur.status === 404 || cur.status === 410) forget(s.id); return; }
     const r = await hapi("PUT", `Subscription/${s.id}`, { ...cur.json, ...patch });
@@ -485,6 +531,7 @@ export function subscriptions(d: Deps) {
     for (const s of [...subs.values()]) {
       if (s.streams > 0) { renew(s); continue; }
       if (s.end && s.end < now) {
+        if (s.memory) { forget(s.id); continue; }
         const r = await hapi("DELETE", `Subscription/${s.id}`).catch(() => undefined);
         if (r?.ok || r?.status === 404 || r?.status === 410) forget(s.id);
       }

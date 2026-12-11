@@ -16,6 +16,7 @@ import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
+import { depsOf, readCache } from "./src/readCache";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -24,6 +25,9 @@ const GH_ID = process.env.GITHUB_CLIENT_ID;
 const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
+/** GET /fhir answers, kept until a write could change them (src/readCache.ts). READ_CACHE_MB=0 turns it off. */
+const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20 });
+const cacheOn = process.env.READ_CACHE_MB !== "0";
 
 
 interface Session { login: string; practitioner: string; name: string; avatar?: string }
@@ -748,6 +752,8 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // HAPI's own failed JSON Patch test (HAPI-1272), should a patch ever reach it, is a conflict too.
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
+  // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
+  cache.wrote((sent.entry || []).map((e: any) => String(e.request?.url ?? "").split(/[/?]/)[0]));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -854,6 +860,7 @@ async function proxy(req: Request): Promise<Response> {
       if (!p) return Response.json(outcome("invalid", "A new account needs a name"), { status: 400 });
       headers.set("content-type", "application/fhir+json");
       const r = await fetch(`${UPSTREAM}/Practitioner`, { method: "POST", headers, body: JSON.stringify(p) });
+      cache.wrote(["Practitioner"]);
       return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
     } else {
       // No account: refused per write in check(), apart from answering a public form.
@@ -867,22 +874,41 @@ async function proxy(req: Request): Promise<Response> {
       }
     }
   }
-  const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
+  // Reads: from the read cache when it has a current answer (src/readCache.ts), else from HAPI.
+  const deps = req.method === "GET" && cacheOn ? depsOf(path) : undefined;
+  if (deps) {
+    // Always current from HAPI on a miss: its own time-based search cache must not answer for us.
+    headers.set("cache-control", "no-cache");
+    const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
+    const { value, how } = await cache.get(key, deps, async () => {
+      const res = fhirResponse(...(await fromHapi(path, headers)));
+      return { status: res.status, headers: [...res.headers], body: await res.text() };
+    }, /no-store/.test(req.headers.get("cache-control") ?? ""));
+    const out = new Headers(value.headers);
+    out.set("x-stoke-cache", how);
+    return new Response(value.body, { status: value.status, headers: out });
+  }
+  return fhirResponse(...(await fromHapi(path, headers, req.method, body)));
+}
+
+/** A request answered by HAPI, as fhirResponse's arguments (body, status, headers). */
+async function fromHapi(path: string, headers: Headers, method = "GET", body?: string): Promise<[any, number, Headers]> {
+  const r = await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
   // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
-  if (req.method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
+  if (method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
     for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
-    return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
+    return [cs, 200, new Headers({ "content-type": r.headers.get("content-type")! })];
   }
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
     const v = r.headers.get(h);
     if (v) out.set(h, v);
   }
-  return fhirResponse(await r.text(), r.status, out);
+  return [await r.text(), r.status, out];
 }
 
 /** `path` (a JSON Pointer or FHIRPath) names the element a refusal is about, e.g. the failed `test`. */
@@ -911,6 +937,7 @@ async function githubCallback(req: Request): Promise<Response> {
     name: [{ text: gh.name || gh.login }],
     photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${gh.login}?s=96` }],
   });
+  cache.wrote(["Practitioner"]);
   const s: Session = { login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
   const headers = new Headers({ location: ret?.startsWith("/") ? ret : "/" });
   headers.append("set-cookie", makeCookie(s));
@@ -931,7 +958,9 @@ async function tokenRoute(req: Request): Promise<Response> {
   }
   if (p.method === "token") return Response.json({ error: "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself" }, { status: 403 });
   if (githubEnabled && p.method !== "github") return Response.json({ error: "Sign in with GitHub to create or manage agent tokens" }, { status: 401 });
-  return agents.route(req, p.practitioner);
+  const res = await agents.route(req, p.practitioner);
+  if (req.method !== "GET") cache.wrote(["Basic", "Device"]); // token records are written straight to HAPI
+  return res;
 }
 
 /** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
@@ -940,6 +969,7 @@ const live = liveEvents({
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
   mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given
+  externalWrite: (type) => cache.wrote([type]), // the backstop saw a write that bypassed the proxy
 });
 
 /**
@@ -1022,6 +1052,8 @@ const server = Bun.serve({
     "/auth/agent-tokens/*": tokenRoute,
     "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
+    // Cheap numbers for ops: the read cache and the live layer.
+    "/ops/stats": () => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats() }, { headers: { "cache-control": "no-store" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),
     "/*": index,
   },

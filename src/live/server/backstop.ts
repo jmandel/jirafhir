@@ -17,9 +17,10 @@ export const SILENT_TYPES = new Set(["Provenance", "Subscription", "AuditEvent",
 
 export interface Found { type: string; id: string; version: string; method: "POST" | "PUT" | "DELETE"; resource?: any }
 
-export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Promise<void>) {
+export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Promise<void>, external?: (type: string) => void) {
   const seen = new Map<string, number>();
   const pending = new Map<string, Found>();
+  const told = new Map<string, number>();
   let cursor = Date.now();
   let timer: ReturnType<typeof setInterval> | undefined;
   let busy = false;
@@ -52,6 +53,8 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
       for (let pages = 0; b && pages < 20; pages++) {
         for (const e of b.entry || []) {
           const m = /^([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(e.request?.url ?? "");
+          // A version the proxy did not write: the read cache forgets its type at once (any type).
+          if (m && external && !seen.has(`${m[1]}/${m[2]}/${m[3]}`) && !told.has(`${m[1]}/${m[2]}/${m[3]}`)) { told.set(`${m[1]}/${m[2]}/${m[3]}`, Date.now()); external(m[1]); }
           if (!m || SILENT_TYPES.has(m[1])) continue;
           found.push({ type: m[1], id: m[2], version: m[3], method: e.request.method, resource: e.resource });
         }
@@ -71,6 +74,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
       cursor = started;
       const old = Date.now() - SEEN_MS;
       for (const [k, t] of seen) if (t < old) seen.delete(k);
+      for (const [k, t] of told) if (t < old) told.delete(k);
     } catch (e) {
       console.error("live: backstop poll failed:", (e as Error)?.message);
     } finally { busy = false; }

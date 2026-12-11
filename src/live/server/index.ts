@@ -39,6 +39,8 @@ export interface LiveDeps {
   tokenActive: (tokenId: string) => Promise<boolean>;
   /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
   mayWriteDoc: (p: DocPrincipal, doc: string) => Promise<string | undefined>;
+  /** The backstop saw a version of this type that the proxy did not write (an admin script, the token routes). */
+  externalWrite?: (type: string) => void;
 }
 /** What server.ts's Principal carries that live events need. */
 export interface ProxyPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
@@ -72,7 +74,7 @@ export function liveEvents(d: LiveDeps) {
     if (f.type === "Basic" && x.kind === "other") return; // agent-token records and other non-workspace Basics
     bus.publish<ChangeEvent>({ kind: "change", facts: x, resource: f.resource, actor, source });
   }
-  const back = backstop(d.upstream, (f, actor) => emitChange(f, actor, "backstop"));
+  const back = backstop(d.upstream, (f, actor) => emitChange(f, actor, "backstop"), d.externalWrite);
 
   /**
    * The post-commit hook: `tx` is the transaction the proxy sent and `res` HAPI's response (same
@@ -84,10 +86,10 @@ export function liveEvents(d: LiveDeps) {
     (tx?.entry || []).forEach((e: any, k: number) => {
       const loc = res?.entry?.[k]?.response?.location as string | undefined;
       const m = /(?:^|\/)([A-Z][A-Za-z]+)\/([^/]+)\/_history\/([^/?]+)/.exec(loc ?? "");
+      if (m) back.mark(m[1], m[2], m[3]); // the backstop skips what the proxy wrote (Provenance too)
       if (!m || SILENT_TYPES.has(m[1])) return;
       const method = e.request?.method as Found["method"];
       const resource = method === "DELETE" ? undefined : (res.entry[k].resource ?? (e.resource ? { ...e.resource, id: m[2], meta: { ...(e.resource.meta || {}), versionId: m[3], lastUpdated: res.entry[k].response?.lastModified } } : undefined));
-      back.mark(m[1], m[2], m[3]);
       found.push({ type: m[1], id: m[2], version: m[3], method, resource });
     });
     (async () => { for (const f of found) await emitChange(f, actor, "proxy"); })().catch((e) => console.error("live: emit failed:", e?.message));
@@ -162,7 +164,7 @@ export function liveEvents(d: LiveDeps) {
         const mine = subs.all().filter((s) => subs.owns(s, who) && (!ids.length || ids.includes(s.id)) && (!statuses.length || statuses.includes(s.status)));
         return json({ resourceType: "Bundle", type: "searchset", total: mine.length, entry: mine.map((s) => ({ resource: subs.statusOf(s), search: { mode: "match" } })) });
       }
-      if (req.method === "GET" || req.method === "HEAD") return; // reads and searches: HAPI
+      if (req.method === "GET" || req.method === "HEAD") return read(pathname, q);
       if (req.method === "PATCH") return refuse(403, "forbidden", "Subscriptions are changed with PUT Subscription/<id> (the whole resource), not PATCH");
       // Writes: one Subscription at a time.
       m = /^Subscription(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(path);
@@ -183,6 +185,42 @@ export function liveEvents(d: LiveDeps) {
     }
   }
 
+  /**
+   * Reads of Subscriptions: browser tabs' are held in memory (subscriptions.ts), stored ones are in
+   * HAPI. A read by id is answered from memory when it is a tab's; a search (JSON) is HAPI's answer
+   * with the matching in-memory ones added on its first page (they match on _id and status; with any
+   * other search parameter only stored Subscriptions are searched). Undefined: HAPI answers alone.
+   */
+  async function read(pathname: string, q: URLSearchParams): Promise<Response | undefined> {
+    const m = /^Subscription\/([A-Za-z0-9.-]{1,64})(?:\/_history(?:\/([^/]+))?)?$/.exec(pathname);
+    if (m) {
+      const s = subs.get(m[1]);
+      if (!s?.memory) return;
+      const raw = s.raw;
+      const etag = { etag: `W/"${raw.meta?.versionId}"` };
+      if (pathname.endsWith("/_history")) return json({ resourceType: "Bundle", type: "history", total: 1, entry: [{ fullUrl: `${base}/Subscription/${s.id}`, resource: raw, request: { method: raw.meta?.versionId === "1" ? "POST" : "PUT", url: `Subscription/${s.id}` }, response: { status: "200" } }] });
+      if (m[2] && m[2] !== raw.meta?.versionId) return refuse(404, "not-found", `Subscription/${s.id} has no version ${m[2]} (it is held in memory, which keeps only the current version)`);
+      return json(raw, 200, etag);
+    }
+    if (pathname !== "Subscription") return;
+    const format = q.get("_format");
+    if (format && !/json/.test(format)) return;
+    const CONTROL = new Set(["_count", "_elements", "_summary", "_sort", "_format", "_total", "_pretty"]);
+    const ids = q.getAll("_id").flatMap((x) => x.split(","));
+    const statuses = q.getAll("status").flatMap((x) => x.split(","));
+    const searchable = [...q.keys()].every((k) => CONTROL.has(k) || k === "_id" || k === "status");
+    const mem = searchable ? subs.all().filter((s) => s.memory && (!ids.length || ids.includes(s.id)) && (!statuses.length || statuses.includes(s.status))) : [];
+    const r = await fetch(`${d.upstream}/Subscription${q.size ? `?${q}` : ""}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+    if (!r.ok || !mem.length) return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/fhir+json" } });
+    const b = await r.json();
+    b.total = (b.total ?? 0) + mem.length;
+    if (q.get("_summary") !== "count") {
+      const room = Math.max(0, Number(q.get("_count") ?? 200) - (b.entry?.length ?? 0));
+      b.entry = [...(b.entry || []), ...mem.slice(0, room).map((s) => ({ fullUrl: `${base}/Subscription/${s.id}`, resource: s.raw, search: { mode: "match" } }))];
+    }
+    return json(b);
+  }
+
   /** GET /fhir/$stream */
   function stream(req: Request, p: ProxyPrincipal, ip?: string) {
     return sse.handle(req, lp(p, ip), refuse);
@@ -195,6 +233,12 @@ export function liveEvents(d: LiveDeps) {
     console.log(`live: ${n} stored Subscription(s); topics ${TOPICS.map((t) => t.code).join(", ")}`);
   }
 
-  return { bus, subs, computed, presence, docs, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
+  /** Cheap counts for ops (/ops/stats). */
+  const stats = () => {
+    const all = subs.all();
+    return { streams: sse.count(), subscriptions: { inMemory: all.filter((s) => s.memory).length, stored: all.filter((s) => !s.memory).length }, busLatest: bus.latest };
+  };
+
+  return { bus, subs, computed, stats, presence, docs, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };
 }
 export type Live = ReturnType<typeof liveEvents>;
