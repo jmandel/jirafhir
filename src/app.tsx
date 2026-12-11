@@ -18,6 +18,7 @@ import { FhirConsole } from "./views/FhirConsole";
 import { About } from "./views/About";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
+import { FormsLab } from "./forms/Lab";
 
 // ---------- shell ----------
 function App() {
@@ -76,7 +77,8 @@ function App() {
 
   const selected = query.get("selectedIssue");
   let page: React.ReactNode;
-  if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
+  if (path === "/forms-lab") page = <FormsLab />; // temporary: stream F forms engine
+  else if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
   else if (path === "/") page = <Home />;
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
