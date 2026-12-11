@@ -42,6 +42,8 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
   const [view, setView] = useState<"edit" | "preview">("edit");
+  // React keys that survive linkId renames, so a card being typed into is not remounted.
+  const keys = useRef(new Map<string, string>());
   const [serverCheck, setServerCheck] = useState<{ severity: string; text: string }[] | null>(null);
   useEffect(() => { setSaved(questionnaire); setDraft(questionnaire); }, [questionnaire.id, questionnaire.meta?.versionId]);
   useEffect(() => {
@@ -148,7 +150,7 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
           <fieldset disabled={readOnly} className="fb-fieldset">
             <Settings q={draft} edit={edit} spaces={spaces} />
             <h2 className="fb-h">Questions</h2>
-            <ItemList items={draft.item} parent={null} q={draft} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} />
+            <ItemList items={draft.item} parent={null} q={draft} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} keys={keys.current} />
             <AddBar q={draft} edit={edit} setOpen={setOpen} />
             <MappingEditor q={draft} edit={edit} spaces={spaces} />
           </fieldset>
@@ -178,7 +180,7 @@ function Settings({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spaces: S
       <div className="row wrap gap">
         {spaces.length > 0 && (
           <label className="fb-field fb-inline"><span className="fb-label">Space</span>
-            <select className="select" value={spaceOf(q) ?? ""} onChange={(e) => edit((d) => withSpace(d, e.target.value || undefined))}>
+            <select className="select" aria-label="Space" value={spaceOf(q) ?? ""} onChange={(e) => edit((d) => withSpace(d, e.target.value || undefined))}>
               <option value="">None</option>
               {spaces.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.key})</option>)}
             </select>
@@ -217,20 +219,28 @@ function AddBar({ q, edit, setOpen, intoGroup }: { q: Questionnaire; edit: Edit;
   );
 }
 
-interface ListProps { items?: QItem[]; parent: QItem | null; q: Questionnaire; edit: Edit; open: string | null; setOpen: (id: string | null) => void; savedIds: Set<string>; idsLocked: boolean }
+interface ListProps { items?: QItem[]; parent: QItem | null; q: Questionnaire; edit: Edit; open: string | null; setOpen: (id: string | null) => void; savedIds: Set<string>; idsLocked: boolean; keys: Map<string, string> }
 
 let dragging: string | null = null;
+let keySeq = 0;
+/** The React key of an item: its linkId, or the key it had before being renamed (never shared with another item). */
+function uiKey(keys: Map<string, string>, linkId: string) {
+  const k = keys.get(linkId);
+  if (k) return k;
+  for (const [id, v] of keys) if (v === linkId && id !== linkId) { const fresh = `${linkId}~${++keySeq}`; keys.set(linkId, fresh); return fresh; }
+  return linkId;
+}
 function ItemList(p: ListProps) {
   const items = (p.items || []).filter((i) => !(p.parent && isQuestion(p.parent) && i.type === "display"));
   if (!items.length) return p.parent ? null : <p className="muted fb-empty">No questions yet. Add one below.</p>;
   return (
     <ol className="fb-list">
-      {items.map((i, n) => <ItemCard key={i.linkId} {...p} item={i} index={n} count={items.length} />)}
+      {items.map((i, n) => <ItemCard key={uiKey(p.keys, i.linkId)} {...p} item={i} index={n} count={items.length} />)}
     </ol>
   );
 }
 
-function ItemCard({ item, index, count, q, edit, open, setOpen, savedIds, idsLocked, parent }: ListProps & { item: QItem; index: number; count: number }) {
+function ItemCard({ item, index, count, q, edit, open, setOpen, savedIds, idsLocked, parent, keys }: ListProps & { item: QItem; index: number; count: number }) {
   const isOpen = open === item.linkId;
   const [over, setOver] = useState(false);
   const ref = useRef<HTMLLIElement>(null);
@@ -266,12 +276,12 @@ function ItemCard({ item, index, count, q, edit, open, setOpen, savedIds, idsLoc
       </div>
       {isOpen && (
         <div className="fb-editor" id={`fb-ed-${item.linkId}`}>
-          <ItemEditor item={item} q={q} edit={edit} isNew={isNew} idsLocked={idsLocked} setOpen={setOpen} parent={parent} />
+          <ItemEditor item={item} q={q} edit={edit} isNew={isNew} idsLocked={idsLocked} setOpen={setOpen} parent={parent} keys={keys} />
         </div>
       )}
       {item.type === "group" && (
         <div className="fb-children">
-          <ItemList items={item.item} parent={item} q={q} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} />
+          <ItemList items={item.item} parent={item} q={q} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} keys={keys} />
           <AddBar q={q} edit={edit} setOpen={setOpen} intoGroup={item.linkId} />
         </div>
       )}
@@ -279,8 +289,9 @@ function ItemCard({ item, index, count, q, edit, open, setOpen, savedIds, idsLoc
   );
 }
 
-function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item: QItem; q: Questionnaire; edit: Edit; isNew: boolean; idsLocked: boolean; setOpen: (id: string | null) => void; parent: QItem | null }) {
+function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent, keys }: { item: QItem; q: Questionnaire; edit: Edit; isNew: boolean; idsLocked: boolean; setOpen: (id: string | null) => void; parent: QItem | null; keys: Map<string, string> }) {
   const id = item.linkId;
+  const rekey = (from: string, to: string) => { if (from !== to) { keys.set(to, keys.get(from) ?? from); keys.delete(from); } };
   const set = (patch: Partial<QItem>) => edit((d) => updateItem(d, id, (i) => ({ ...i, ...patch })));
   const [linkIdText, setLinkIdText] = useState(id);
   useEffect(() => setLinkIdText(id), [id]);
@@ -291,8 +302,9 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
   const setText = (text: string) => {
     // A new question's ID follows its text until saved or edited by hand, so IDs stay readable.
     if (autoId && q2) {
-      const want = uniqueLinkId({ ...q, item: q.item }, slug(text, 32) || "question", new Set());
-      const next = want === id ? id : allLinkIds(q).has(want) ? id : want;
+      const base = slug(text, 32) || "question";
+      const next = base === id || id.startsWith(`${base}-`) && /^\d+$/.test(id.slice(base.length + 1)) ? id : uniqueLinkId(q, base);
+      rekey(id, next);
       edit((d) => renameLinkId(updateItem(d, id, (i) => ({ ...i, text })), id, next));
       if (next !== id) setOpen(next);
     } else set({ text });
@@ -313,6 +325,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
     if (!v || v === id) { setLinkIdText(id); return; }
     if (!/^[A-Za-z0-9._\-]{1,64}$/.test(v) || allLinkIds(q).has(v)) { setLinkIdText(id); alert(`“${v}” can't be used: IDs must be unique and use only letters, digits, “.”, “-” and “_”.`); return; }
     setAutoId(false);
+    rekey(id, v);
     edit((d) => renameLinkId(d, id, v));
     setOpen(v);
   };
@@ -324,7 +337,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent }: { item
       </label>
       <div className="row wrap gap">
         <label className="fb-field fb-inline"><span className="fb-label">Type</span>
-          <select className="select" value={item.type} onChange={(e) => changeType(e.target.value as ItemType)}>
+          <select className="select" aria-label="Type" value={item.type} onChange={(e) => changeType(e.target.value as ItemType)}>
             {ITEM_TYPES.map((t) => <option key={t.id} value={t.id}>{t.name}{t.hint ? ` (${t.hint.toLowerCase()})` : ""}</option>)}
           </select>
         </label>
@@ -441,7 +454,7 @@ function ConditionsEditor({ item, q, edit }: { item: QItem; q: Questionnaire; ed
       <legend className="fb-label">Show only if</legend>
       {conds.length > 1 && (
         <label className="fb-inline-text">Show when{" "}
-          <select className="select select-sm" value={item.enableBehavior ?? "all"} onChange={(e) => edit((d) => updateItem(d, item.linkId, (i) => ({ ...i, enableBehavior: e.target.value as "all" | "any" })))}>
+          <select className="select select-sm" aria-label="Show when all or any conditions are true" value={item.enableBehavior ?? "all"} onChange={(e) => edit((d) => updateItem(d, item.linkId, (i) => ({ ...i, enableBehavior: e.target.value as "all" | "any" })))}>
             <option value="all">all</option><option value="any">any</option>
           </select>{" "}of these are true:
         </label>
@@ -528,7 +541,7 @@ function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spac
         <div className="fb-map">
           {spaces.length > 0 && (
             <label className="fb-field fb-inline"><span className="fb-label">In space</span>
-              <select className="select" value={m.space ?? ""} onChange={(e) => set({ ...m, space: e.target.value || undefined })}>
+              <select className="select" aria-label="Create issues in space" value={m.space ?? ""} onChange={(e) => set({ ...m, space: e.target.value || undefined })}>
                 {spaces.map((s) => <option key={s.key} value={s.key}>{s.name} ({s.key})</option>)}
               </select>
             </label>
@@ -556,7 +569,7 @@ function FieldRow({ target, f, qs, onChange }: { target: IssueField; f?: FieldMa
   return (
     <div className="fb-maprow">
       <label className="fb-field fb-inline"><span className="fb-label">{name}</span>
-        <select className="select" value={src} onChange={(e) => {
+        <select className="select" aria-label={`Issue ${name.toLowerCase()} comes from`} value={src} onChange={(e) => {
           const v = e.target.value;
           if (!v) onChange(undefined);
           else if (v === "fixed") onChange({ value: values?.[0]?.id ?? "" });
@@ -582,7 +595,7 @@ function FieldRow({ target, f, qs, onChange }: { target: IssueField; f?: FieldMa
             const to = f?.map?.find((x) => x.from === from)?.to ?? "";
             return (
               <label key={n} className="fb-valuemap-row"><span className="ellipsis">{optionLabel(o)}</span> →{" "}
-                <select className="select select-sm" value={to} onChange={(e) => {
+                <select className="select select-sm" aria-label={`${name} when the answer is ${optionLabel(o)}`} value={to} onChange={(e) => {
                   const map = (f?.map || []).filter((x) => x.from !== from);
                   if (e.target.value) map.push({ from, to: e.target.value });
                   onChange({ linkId: f!.linkId, map, ...(f?.value ? { value: f.value } : {}) });

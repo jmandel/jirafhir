@@ -54,13 +54,13 @@ export function FormsLab() {
         <p className="muted small">Temporary page for the forms engine. FHIR: <code>{base ?? "/fhir (app proxy)"}</code></p>
         <div className="row wrap gap">
           <label className="fb-field fb-inline"><span className="fb-label">Space</span>
-            <select className="select" value={space} onChange={(e) => setSpace(e.target.value)}>
+            <select className="select" aria-label="Space" value={space} onChange={(e) => setSpace(e.target.value)}>
               <option value="">All</option>
               {spaces.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </label>
           <label className="fb-field fb-inline"><span className="fb-label">Acting as</span>
-            <select className="select" value={actor} onChange={(e) => setActor(e.target.value)}>
+            <select className="select" aria-label="Acting as" value={actor} onChange={(e) => setActor(e.target.value)}>
               {PEOPLE.map((p) => <option key={p.id ?? "anon"} value={p.id ?? "anon"}>{p.name}</option>)}
             </select>
           </label>
@@ -141,7 +141,7 @@ function PageTab({ q }: { q: Questionnaire }) {
   return (
     <div>
       <label className="fb-field fb-inline"><span className="fb-label">Response</span>
-        <select className="select" value={pick} onChange={(e) => setPick(e.target.value)}>
+        <select className="select" aria-label="Response" value={pick} onChange={(e) => setPick(e.target.value)}>
           {list.map((r) => <option key={r.id} value={r.id}>{nameOf(r.author?.reference?.split("/")[1])} · {r.status} · {r.authored?.slice(0, 10)}</option>)}
         </select>
       </label>
