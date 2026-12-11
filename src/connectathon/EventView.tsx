@@ -88,7 +88,7 @@ export function EventOverview({ space }: { space: Space }) {
                 const leads = d.leads.map((l) => l.name).filter(Boolean).join(", ");
                 const n = d.participants.length;
                 // Short facts don't break inside ("Kickoff Dec 9"); the lead list may wrap.
-                const facts = [leads, ...[d.kickoff ? `Kickoff ${shortDay(d.kickoff, today)}` : "No kickoff yet", n > 0 ? `${plural(n, "system")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
+                const facts = [leads, ...[d.kickoff ? `Kickoff ${shortDay(d.kickoff, today)}` : "", n > 0 ? `${plural(n, "system")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
                 return (
                   <li key={s.id}>
                     <Link to={trackUrl(s.key)} className="cat-track-name">{s.name}</Link>
