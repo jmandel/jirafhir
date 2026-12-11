@@ -565,3 +565,4 @@ textarea.input { resize: vertical; line-height: 20px; }
 .about-doc td:first-child { white-space: nowrap; font-weight: 500; }
 .about-doc li { margin: 3px 0; }
 .md-opt b { white-space: nowrap; flex-shrink: 0; }
+.filter-jql { display: block; white-space: pre-wrap; word-break: break-word; padding: 6px 8px; }

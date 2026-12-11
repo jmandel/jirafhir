@@ -6,7 +6,7 @@ import { ProjectTabs } from "./common";
 import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
 import { canWrite, getState, loadProject, toast, useStore } from "../store";
-import { Avatar, Icon, Label, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
+import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 
 function jqlContext() {
   const s = getState();
@@ -75,9 +75,9 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
     setResults([...(results ?? []), ...(b.entry || []).map((e: any) => taskToIssue(e.resource))]);
     setNext(b.link?.find((l: any) => l.relation === "next")?.url ?? null);
   };
-  const saveFilter = async () => {
-    const name = prompt("Name this filter");
-    if (!name) return;
+  const [naming, setNaming] = useState(false);
+  const saveFilter = async (name: string) => {
+    setNaming(false);
     const r = await fhir("POST", "Basic", {
       resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: name },
       author: { reference: `Practitioner/${me}` },
@@ -89,10 +89,11 @@ export function SearchView({ projectKey }: { projectKey?: string }) {
 
   return (
     <div className="page search-page">
+      {naming && <NameFilter jql={jql} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
         <div className="crumbs">{projectKey ? <><Link to={`/p/${projectKey}/board`}>{projects.find((p) => p.key === projectKey)?.name}</Link> / Issues</> : "Filters"}</div>
         <div className="row"><h1>{projectKey ? "Issues" : "Search issues"}</h1><div className="grow" />
-          {writable && <button className="btn" onClick={saveFilter}>Save filter</button>}
+          {writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
         </div>
         {projectKey && projects.find((p) => p.key === projectKey) && <ProjectTabs project={projects.find((p) => p.key === projectKey)!} current="issues" />}
       </div>
@@ -229,4 +230,25 @@ function parseBasic(jql: string) {
     else out.unsupported = true;
   }
   return out;
+}
+
+function NameFilter({ jql, onSave, onClose }: { jql: string; onSave: (name: string) => void; onClose: () => void }) {
+  const [name, setName] = useState("");
+  return (
+    <Modal onClose={onClose} label="Save filter" width={520}>
+      <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) onSave(name.trim()); }}>
+        <div className="modal-head"><h2>Save filter</h2></div>
+        <div className="modal-body form-grid">
+          <label htmlFor="f-name">Name</label>
+          <input id="f-name" autoFocus className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. My open bugs" />
+          <label>Query</label>
+          <code className="filter-jql">{jql}</code>
+        </div>
+        <div className="modal-foot"><span className="muted small">Stored as a FHIR Basic resource (code = filter)</span><div className="grow" />
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={!name.trim()}>Save</button>
+        </div>
+      </form>
+    </Modal>
+  );
 }

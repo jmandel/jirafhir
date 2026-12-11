@@ -82,12 +82,16 @@ async function upstream(method: string, path: string, body?: any) {
 }
 
 // Stamp the acting user onto what is written, so history and comments can be trusted.
-function stamp(resource: any, who: string) {
+function stamp(resource: any, who: string, method: string) {
   if (resource?.resourceType === "Task") {
     resource.extension = (resource.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
     resource.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
   }
-  if (resource?.resourceType === "Communication") resource.sender = { reference: `Practitioner/${who}` };
+  if (resource?.resourceType === "Communication") {
+    resource.sender = { reference: `Practitioner/${who}` };
+    // New comments get the server's clock, so they can't be backdated; edits keep the original time.
+    if (method === "POST") resource.sent = new Date().toISOString();
+  }
 }
 function writeAllowed(method: string, path: string, body: any): boolean {
   const type = path.split(/[/?]/)[0];
@@ -136,8 +140,8 @@ async function proxy(req: Request): Promise<Response> {
     const who = await actor(req);
     if (!who) return Response.json(outcome("login", "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes"), { status: 401 });
     if (!writeAllowed(req.method, path, json)) return Response.json(outcome("forbidden", "This FHIR interaction is read-only in JiraFHIR"), { status: 403 });
-    if (json?.resourceType === "Bundle") for (const e of json.entry || []) stamp(e.resource, who);
-    else stamp(json, who);
+    if (json?.resourceType === "Bundle") for (const e of json.entry || []) stamp(e.resource, who, e.request?.method ?? "");
+    else stamp(json, who, req.method);
     body = json ? JSON.stringify(json) : undefined;
   }
   const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
