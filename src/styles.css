@@ -293,9 +293,11 @@ textarea.input { resize: vertical; line-height: 20px; }
 .child-row:last-child { border-bottom: 0; }
 .child-row:hover { background: var(--bg-sunken); }
 .link-type { width: 90px; flex-shrink: 0; }
+@media (max-width: 520px) { .child-row { flex-wrap: wrap; row-gap: 2px; } .child-row .link-type { width: 100%; } }
 .tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--border); margin: 28px 0 16px; }
 .tab { border: 0; background: none; padding: 8px 4px; margin-right: 12px; margin-bottom: -2px; border-bottom: 2px solid transparent; color: var(--text-subtle); font-weight: 500; cursor: pointer; display: flex; align-items: center; }
 .tab:hover { color: var(--text); }
+@media (max-width: 800px) { .tabs { overflow-x: auto; scrollbar-width: none; } .tab { white-space: nowrap; flex-shrink: 0; } }
 .tab.on { color: var(--blue); border-bottom-color: var(--blue); }
 .issue-side { display: flex; flex-direction: column; gap: 16px; }
 .status-btn { border: 0; height: 32px; padding: 0 12px; border-radius: var(--radius); font-weight: 600; }
@@ -1018,6 +1020,7 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-edit { max-width: 960px; }
 .cat-role-filter { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-subtle); }
 .cat-role-filter .select { max-width: 260px; color: var(--text); }
+@media (max-width: 600px) { .cat-role-filter { margin-left: 0; width: 100%; } .cat-role-filter .select { flex: 1; min-width: 0; max-width: none; } }
 .cat-people { list-style: none; padding: 0; margin: 8px 0 0; }
 .cat-person { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .cat-person-name { font-weight: 600; }

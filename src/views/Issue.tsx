@@ -3,7 +3,7 @@ import { ISSUE_KIND } from "../kinds";
 import { COLUMNS, ISSUE_TYPES, PICKABLE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Issue, type IssueLink, type Resolution } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, toast, useStore,
+  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, setPageSpace, toast, useStore,
 } from "../store";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
 import {
@@ -50,6 +50,9 @@ export function IssueModal({ issueKey }: { issueKey: string }) {
 
 export function IssuePage({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
+  // The sidebar shows the issue's space (for a track: its event's tracks).
+  useEffect(() => { setPageSpace(issue?.space); }, [issue?.space]);
+  useEffect(() => () => setPageSpace(undefined), []);
   if (missing) return <div className="empty-state"><h2>{issueKey} does not exist</h2><p className="muted">It may have been deleted.</p><Link to="/">Go home</Link></div>;
   if (!issue) return <div className="center-fill"><Spinner /></div>;
   return <div className="page issue-page"><IssueDetail issue={issue} /></div>;

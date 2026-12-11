@@ -3,7 +3,7 @@ import { fhir, searchAll } from "../fhir";
 import { commToComment, taskToIssue, type Comment, type Issue } from "../model";
 import { Link, setQuery } from "../router";
 import { spaceHome } from "./common";
-import { requireAccount, useStore } from "../store";
+import { useStore } from "../store";
 import { Avatar, Spinner, StatusLozenge, TypeIcon, UserName, timeAgo } from "../ui";
 import { FormsToFill } from "../forms/pages";
 import { ViaAgent } from "../agent/AgentMenu";
@@ -86,9 +86,7 @@ function YourWork({ forms = true }: { forms?: boolean }) {
   return (
     <>
       <div className="tabs">
-        {me
-          ? <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>
-          : <button className="tab" onClick={() => requireAccount()}>Choose an account to see your work</button>}
+        {me && <button className={`tab ${tab === "assigned" ? "on" : ""}`} onClick={() => setTab("assigned")}>Assigned to me {mine && <span className="count">{mine.length}</span>}</button>}
         {me && forms && <button className={`tab ${tab === "forms" ? "on" : ""}`} onClick={() => setTab("forms")}>Forms to fill {toFill != null && <span className="count">{toFill}</span>}</button>}
         <button className={`tab ${tab === "recent" ? "on" : ""}`} onClick={() => setTab("recent")}>Recently updated</button>
         {me && <button className={`tab ${tab === "mentions" ? "on" : ""}`} onClick={() => setTab("mentions")}>Mentions {mentions && <span className="count">{mentions.length}</span>}</button>}
