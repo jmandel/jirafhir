@@ -5,13 +5,18 @@ https://jirafhir.exe.xyz · FHIR API at https://jirafhir.exe.xyz/fhir
 ## Architecture
 
 - **Storage:** an unmodified HAPI FHIR JPA server (R4, Postgres) is the only datastore. There is no application database.
-- **Bun server (~250 lines):** serves the React app and proxies `/fhir` to HAPI. It adds three things FHIR doesn't have:
-  - **Write allowlist:** only Task, Communication and Basic can be written, plus creating a Practitioner account.
-  - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by and `Communication.sender`.
+- **Bun server (~370 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
+  - **Write rules:** only Task, Communication and Basic can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules:
+    - Tasks are open to everyone.
+    - Only a comment's sender may edit or delete it. The exception is deleting an issue, which takes its comments with it.
+    - Sprints are open to everyone, and saved filters only to their author.
+    - Projects are read-only, apart from bumping the issue counter by one.
+  - **Identity stamping:** whoever you're acting as (`X-JiraFHIR-Acting-As`) is written into `Task` modified-by, `Communication.sender` and a saved filter's `author`.
+  - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
 - **Browser:** all reads and writes are FHIR REST calls. The in-app FHIR traffic inspector (key `i`) shows each one.
 
-Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sprints, 10 saved filters, 6 custom SearchParameters.
+Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sprints, 10 saved filters, 6 custom SearchParameters, and 30 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
 
 ## Resource mappings
 
@@ -24,6 +29,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Sprint | `Basic` (code `sprint`) | `subject` → project; extensions for state (future/active/closed), period, goal |
 | Saved filter | `Basic` (code `filter`) | `code.text` = name, `author` → Practitioner, extension holds the JQL text |
 | Activity / history | `Task/_history` | Versions diffed in the browser ("X changed Status: To Do → In Progress") |
+| Audit record | `Provenance` | One per write: `target` = the exact version written (`Task/x/_history/7`), `agent.who` = the acting Practitioner, `activity` = CREATE or UPDATE (v3-DataOperation), `recorded` = when |
 | Burndown | `Task/_history?_since=<sprint start>` | Type-level history replayed day by day |
 
 **Issue → Task**
@@ -41,6 +47,12 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
 | Epic or parent | `partOf` → Task |
 | Created / updated / resolved / due | `authoredOn` / `lastModified` / `executionPeriod.end` / `restriction.period.end` |
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
+
+**Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://jirafhir.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
+- CodeSystems and ValueSets: `kind` (project, sprint, filter), `issue-type`, `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
+- A StructureDefinition for each extension, with its context (Task, Basic or Practitioner), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference(Task)).
+- An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
+- The FHIR view of an issue has **Validate** buttons that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 
 **Custom SearchParameters** (created over REST before loading data):
 - `Task.sprint`, `Task.label`, `Task.summary` and `Task.text` (`description` plus `note`)
@@ -61,11 +73,13 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
   - The compiled URL is shown under the query box.
 - **Concurrency:**
   - Every edit is a `PUT` with `If-Match: W/"version"`. On a 412 the app re-reads, re-applies its change and retries.
-  - Issue keys come from a counter on the project's Basic resource, bumped under `If-Match`. `If-None-Exist` on the key guards against duplicates.
+  - Issue keys come from a counter on the project's Basic resource, bumped under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key. `If-None-Exist` on the key guards against duplicates.
+  - HAPI answers a stale `If-Match` with 409 Conflict, not the 412 the spec describes, so the app treats both as "someone else saved first".
 - **Transactions:**
   - Completing a sprint moves every open issue in one Bundle, each entry with `ifMatch`.
-  - Deleting an issue removes the Task and its Communications together.
-- **History:** server versioning provides the audit trail and the activity feed with no extra code on the server.
+  - Creating an issue bumps the project counter and creates the Task in one Bundle.
+  - Deleting an issue removes the Task, its Communications and their Provenance together.
+- **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. The History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
 
 ## Rich text
 
@@ -105,10 +119,11 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 projects, 8 sp
   - Nested OR-of-AND queries took about 4 s on ~230 Tasks, against about 0.2 s for a simple OR.
 - **HAPI defaults that needed changing:**
   - Search results are cached for 60 s, which made the board stale until caching was disabled.
-  - Referential integrity blocks deleting a Task that comments still reference, hence the transaction delete.
+  - Referential integrity blocks deleting a Task that comments or Provenance still reference, hence the transaction delete. Deleting an issue therefore deletes its audit records, though the Task's `_history` remains.
 - **Server-assigned timestamps:** imported data can't carry real past history, so the burndown starts at import time. `Communication.sent` is client-set, which preserved GitHub timestamps but also allows backdating.
 - **No server-side aggregation:** reports are computed in the browser from search results.
 - **Rank isn't searchable or sortable without another custom parameter,** so ordering is done client-side.
-- **Authorization isn't FHIR's job:** the write allowlist and author stamping live in the proxy.
+- **Authorization isn't FHIR's job:** the write rules and author stamping live in the proxy. The proxy reads the stored resource before each update or delete to check who owns it.
+- **Validation of free-text codes:** HAPI doesn't look codes up in a `fragment` CodeSystem, so `$validate` warns about every label.
 
 **Verdict:** a plain FHIR server was enough to build an interactive multi-user tracker: board, backlog, sprints, search, history, comments and concurrent editing. The friction was in modelling non-clinical concepts (everything ended up in `Basic` plus extensions) and in the gaps and performance of HAPI's `_filter`, not in core REST behaviour.

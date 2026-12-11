@@ -3,3 +3,4 @@ data/raw
 *.log
 *.png
 !docs/*.png
+.claude/

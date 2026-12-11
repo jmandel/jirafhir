@@ -25,6 +25,15 @@ export class FhirError extends Error {
 }
 
 export async function fhir<T = any>(method: string, path: string, body?: any, headers: Record<string, string> = {}, quiet = false): Promise<T> {
+  const res = await fhirRequest(method, path, body, headers, quiet);
+  if (!res.ok) throw new FhirError(res.status, res.json);
+  return res.json as T;
+}
+
+export interface FhirResponse { ok: boolean; status: number; statusText: string; ms: number; bytes: number; headers: Record<string, string>; json: any }
+
+/** Like fhir(), but resolves with the status, timing and headers instead of throwing on errors. */
+export async function fhirRequest(method: string, path: string, body?: any, headers: Record<string, string> = {}, quiet = false): Promise<FhirResponse> {
   const entry: LogEntry = { id: ++seq, method, url: path, at: Date.now(), body };
   if (!quiet) { log.unshift(entry); if (log.length > 200) log.pop(); emit(); }
   const t0 = performance.now();
@@ -34,15 +43,17 @@ export async function fhir<T = any>(method: string, path: string, body?: any, he
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
-  const json = text ? JSON.parse(text) : null;
+  let json: any = null;
+  try { json = text ? JSON.parse(text) : null; } catch { json = text; }
   entry.status = r.status;
   entry.ms = Math.round(performance.now() - t0);
   entry.response = json;
   if (json?.resourceType === "Bundle") entry.summary = `Bundle · ${json.total ?? json.entry?.length ?? 0} ${json.total != null ? "total" : "entries"}`;
   else if (json?.resourceType) entry.summary = `${json.resourceType}/${json.id ?? ""}${json.meta?.versionId ? ` v${json.meta.versionId}` : ""}`;
   if (!quiet) emit();
-  if (!r.ok) throw new FhirError(r.status, json);
-  return json as T;
+  const hs: Record<string, string> = {};
+  r.headers.forEach((v, k) => { hs[k] = v; });
+  return { ok: r.ok, status: r.status, statusText: r.statusText, ms: entry.ms, bytes: text.length, headers: hs, json };
 }
 
 /** Search and follow `next` links until the full result set is in hand. */
@@ -53,7 +64,7 @@ export async function searchAll(path: string, quiet = false): Promise<any[]> {
     for (const e of b.entry || []) if (e.search?.mode !== "include") out.push(e.resource);
     const next = b.link?.find((l: any) => l.relation === "next")?.url;
     if (!next) break;
-    b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""), undefined, {}, quiet);
+    b = await fhir("GET", next.replace(/^.*?\/fhir\/?/, ""), undefined, {}, quiet);
   }
   return out;
 }

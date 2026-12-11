@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
+import { fhir, searchAll } from "../fhir";
+import { COLUMNS, ISSUE_TYPES, PRIORITIES, PROFILE_ISSUE, type ColumnId, type Comment, type Issue, type IssueLink } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
   addComment, canWrite, requireAccount, createIssue, deleteComment, deleteIssue, editComment, fetchIssueByKey, findIssueByKey, getState,
@@ -10,6 +11,7 @@ import {
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
 import { epicColor } from "./common";
+import { JsonView, OutcomeView } from "./JsonView";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 function useIssue(issueKey: string) {
@@ -322,11 +324,24 @@ function diff(a: Issue, b: Issue, name: (id?: string) => string, sprintName: (id
   return out;
 }
 
+/** Task version → the Provenance the proxy wrote for it (versions from before Provenance have none). */
+function useProvenance(issue: Issue) {
+  const [prov, setProv] = useState(new Map<string, string>());
+  useEffect(() => {
+    searchAll(`Provenance?target=Task/${issue.id}&_count=500`, true)
+      .then((ps) => setProv(new Map(ps.map((p) => [p.target?.[0]?.reference?.split("/_history/")[1], p.id]))))
+      .catch(() => {});
+  }, [issue.id, issue.versionId]);
+  return prov;
+}
+const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir-console?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
+
 function History({ issue }: { issue: Issue }) {
   const [versions, setVersions] = useState<Issue[] | null>(null);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data[issue.project]);
   useEffect(() => { loadHistory(issue.id).then(setVersions).catch(() => setVersions([])); }, [issue.id, issue.versionId]);
+  const prov = useProvenance(issue);
   if (!versions) return <Spinner />;
   const name = (id?: string) => (id ? users.get(id)?.name ?? id : undefined) as string;
   const sprintName = (id?: string) => (id ? data?.sprints.find((s) => s.id === id)?.name ?? id : undefined) as string;
@@ -339,7 +354,7 @@ function History({ issue }: { issue: Issue }) {
         <div key={v.versionId} className="hist-entry">
           <Avatar id={v.modifiedBy} size={28} />
           <div className="grow">
-            <div><b><UserName id={v.modifiedBy} /></b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(v.raw?.meta?.lastUpdated)} · v{v.versionId}</span></div>
+            <div><b><UserName id={v.modifiedBy} /></b> {changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} <span className="muted small">{timeAgo(v.raw?.meta?.lastUpdated)} · v{v.versionId}<ProvLink id={prov.get(v.versionId!)} /></span></div>
             {changes.filter((c) => c.from || c.to).map((c) => (
               <div key={c.field} className="hist-change"><span className="muted">{c.field}:</span> <span className="hist-from">{c.from}</span> → <span className="hist-to">{c.to}</span></div>
             ))}
@@ -349,7 +364,7 @@ function History({ issue }: { issue: Issue }) {
       {versions[0] && (
         <div className="hist-entry">
           <Avatar id={versions[0].reporter} size={28} />
-          <div><b><UserName id={versions[0].reporter} /></b> created the issue <span className="muted small">{timeAgo(versions[0].created)} · v{versions[0].versionId}</span></div>
+          <div><b><UserName id={versions[0].reporter} /></b> created the issue <span className="muted small">{timeAgo(versions[0].created)} · v{versions[0].versionId}<ProvLink id={prov.get(versions[0].versionId!)} /></span></div>
         </div>
       )}
     </div>
@@ -385,6 +400,13 @@ function fhirRows(i: Issue, t: any): [string, string, string][] {
   ];
 }
 
+/** "extension: sprint" links to the extension's StructureDefinition, which this server publishes. */
+function extLink(path: string, onClose?: () => void) {
+  const m = /^extension: ([\w-]+)(.*)$/.exec(path);
+  if (!m) return path;
+  return <>extension: <Link to={`/fhir-console?q=StructureDefinition/${m[1]}`} onClick={onClose} title={`StructureDefinition/${m[1]}`}>{m[1]}</Link>{m[2]}</>;
+}
+
 function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const t = issue.raw;
@@ -392,6 +414,15 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
   const base = `${location.origin}/fhir`;
   const curl = `curl -H 'Accept: application/fhir+json' ${base}/Task/${issue.id}`;
   const copy = (what: string, text: string) => { navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1500); };
+  const [validation, setValidation] = useState<{ profile: boolean; outcome?: any; busy?: boolean } | null>(null);
+  const validate = async (profile: boolean) => {
+    setValidation({ profile, busy: true });
+    // $validate answers with an OperationOutcome (with an error status if HAPI finds errors).
+    const outcome = await fhir("POST", `Task/$validate${profile ? `?profile=${encodeURIComponent(PROFILE_ISSUE)}` : ""}`, t)
+      .catch((e) => e.outcome ?? { issue: [{ severity: "error", diagnostics: e.message }] });
+    setValidation({ profile, outcome });
+  };
+  useEffect(() => setValidation(null), [issue.versionId]);
   return (
     <div className="fhir-view">
       <h1 className="issue-title fhir-title"><span className="mono">Task/{issue.id}</span> <span className="muted small">version {issue.versionId} · lastUpdated {t.meta?.lastUpdated}</span></h1>
@@ -403,15 +434,31 @@ function FhirView({ issue, onClose }: { issue: Issue; onClose?: () => void }) {
         {issue.parent && <Link to={`/fhir-console?q=${encodeURIComponent(`Task?_id=${issue.parent}&_revinclude=Task:part-of`)}`} className="btn btn-sm" onClick={onClose}>Epic + siblings</Link>}
         <button className="btn btn-sm" onClick={() => copy("curl", curl)}><Icon name="copy" size={12} /> {copied === "curl" ? "Copied" : "Copy curl"}</button>
         <button className="btn btn-sm" onClick={() => copy("json", json)}><Icon name="copy" size={12} /> {copied === "json" ? "Copied" : "Copy JSON"}</button>
+        <Link to={`/fhir-console?q=${encodeURIComponent(`Provenance?target=Task/${issue.id}&_include=Provenance:agent&_sort=-recorded`)}`} className="btn btn-sm" onClick={onClose}>Provenance</Link>
       </div>
+      <h3 className="section-h">Validate</h3>
+      <div className="row wrap gap-sm">
+        <button className="btn btn-sm" onClick={() => validate(true)} disabled={validation?.busy}>Validate against the issue profile</button>
+        <button className="btn btn-sm" onClick={() => validate(false)} disabled={validation?.busy}>Validate as a base R4 Task</button>
+        <Link to="/fhir-console?q=StructureDefinition/issue" className="btn btn-sm" onClick={onClose}>View the profile</Link>
+      </div>
+      {validation && (
+        <div className="fhir-validate">
+          <p className="muted small">
+            <code>POST Task/$validate{validation.profile ? "?profile=…/StructureDefinition/issue" : ""}</code> with the resource below.
+            {" "}Labels are free text, so a label missing from the label code system is only a warning.
+          </p>
+          {validation.busy ? <Spinner /> : <OutcomeView outcome={validation.outcome} />}
+        </div>
+      )}
       <h3 className="section-h">Where each field lives</h3>
       <div className="table-scroll"><table className="issue-table mapping fhir-map">
         <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>
-        <tbody>{fhirRows(issue, t).map(([f, path, v]) => <tr key={f}><td>{f}</td><td className="mono">{path}</td><td className="mono ellipsis-cell" title={v}>{v}</td></tr>)}</tbody>
+        <tbody>{fhirRows(issue, t).map(([f, path, v]) => <tr key={f}><td>{f}</td><td className="mono">{extLink(path, onClose)}</td><td className="mono ellipsis-cell" title={v}>{v}</td></tr>)}</tbody>
       </table></div>
       <h3 className="section-h">Resource <span className="muted small">GET {base}/Task/{issue.id}</span></h3>
-      <pre className="json tall">{json}</pre>
-      <p className="muted small">Edits in the Issue view are sent as <code>PUT Task/{issue.id}</code> with <code>If-Match: W/"{issue.versionId}"</code>; a 412 means someone else saved first.</p>
+      <JsonView value={t} className="tall" />
+      <p className="muted small">Edits in the Issue view are sent as <code>PUT Task/{issue.id}</code> with <code>If-Match: W/"{issue.versionId}"</code>; HAPI answers a stale version with 409 Conflict.</p>
     </div>
   );
 }

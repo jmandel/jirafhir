@@ -13,6 +13,10 @@ export const CS_KIND = `${NS}/CodeSystem/kind`;
 export const CS_ISSUE_TYPE = `${NS}/CodeSystem/issue-type`;
 export const CS_COLUMN = `${NS}/CodeSystem/workflow-column`;
 export const CS_LABEL = `${NS}/CodeSystem/label`;
+export const CS_LINK_TYPE = `${NS}/CodeSystem/link-type`;
+export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
+/** Profile every issue Task conforms to (published by scripts/conformance.ts). */
+export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
 export const SYS_ISSUE_KEY = `${NS}/sid/issue-key`;
 export const SYS_PROJECT_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
@@ -30,7 +34,6 @@ export const EXT = {
   sprintGoal: `${NS}/StructureDefinition/sprint-goal`,
   sprintState: `${NS}/StructureDefinition/sprint-state`,
   sprintPeriod: `${NS}/StructureDefinition/sprint-period`,
-  due: `${NS}/StructureDefinition/due-date`,
   githubLogin: `${NS}/StructureDefinition/github-login`,
   label: `${NS}/StructureDefinition/label`,
   jql: `${NS}/StructureDefinition/jql`,
