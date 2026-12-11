@@ -2,7 +2,7 @@
 // users in with GitHub. All application data lives in the FHIR server.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
-import { EXT } from "./src/model";
+import { CS_KIND, EXT } from "./src/model";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -81,26 +81,177 @@ async function upstream(method: string, path: string, body?: any) {
   return r.ok ? r.json() : undefined;
 }
 
-// Stamp the acting user onto what is written, so history and comments can be trusted.
-function stamp(resource: any, who: string) {
-  if (resource?.resourceType === "Task") {
-    resource.extension = (resource.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
-    resource.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
-  }
-  if (resource?.resourceType === "Communication") resource.sender = { reference: `Practitioner/${who}` };
+// ---------- writes ----------
+// Every write is checked against a few explicit rules, stamped with the acting user, and
+// sent to the FHIR server as one transaction that also records a Provenance per change.
+//  - Only Task, Communication and Basic can be written, one resource at a time by id:
+//    POST Type, PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same
+//    rules apply to each entry of a transaction Bundle.
+//  - Tasks: anyone may create, edit and delete them.
+//  - Communications (comments): only the sender may edit or delete one, except that
+//    deleting an issue deletes its comments in the same transaction.
+//  - Basic: sprints are open to everyone; saved filters only to their author; projects
+//    are read-only apart from bumping the issue counter by one.
+//  - Provenance is written only by this proxy, with the acting user as the agent.
+interface Write { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any }
+class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
+
+const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
+const kindOf = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code as string | undefined;
+const refId = (ref: string | undefined, type: string) => (ref?.startsWith(`${type}/`) ? ref.slice(type.length + 1).split("/")[0] : undefined);
+
+/** "Task" or "Task/abc"; anything else (queries, operations, _history, absolute URLs) is refused. */
+function parseUrl(method: string, url: string): Pick<Write, "type" | "id"> {
+  const m = /^([A-Z][A-Za-z]+)(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(url);
+  if (!m) throw new Denied(403, url.includes("?") ? `Conditional and bulk requests (${method} ${url}) are not allowed; address one resource by id` : `${method} ${url} is not allowed in JiraFHIR`);
+  if (method === "POST" ? m[2] : !m[2]) throw new Denied(403, method === "POST" ? `POST ${url} is not allowed; POST to ${m[1]} to create` : `${method} needs a resource id: ${m[1]}/<id>`);
+  return { type: m[1], id: m[2] };
 }
-function writeAllowed(method: string, path: string, body: any): boolean {
-  const type = path.split(/[/?]/)[0];
-  if (type === "" && method === "POST") {
-    if (body?.resourceType !== "Bundle" || !["transaction", "batch"].includes(body.type)) return false;
-    return (body.entry || []).every((e: any) => {
-      const t = (e.request?.url ?? "").split(/[/?]/)[0];
-      return WRITABLE.has(t) && (!e.resource || e.resource.resourceType === t);
-    });
+
+async function current(w: Write) {
+  if (w.method === "POST") return undefined;
+  const r = await fetch(`${UPSTREAM}/${w.type}/${w.id}`, { headers: { accept: "application/fhir+json" } });
+  return r.ok ? r.json() : undefined;
+}
+
+/** A project Basic minus its issue counter, with keys sorted, so two versions can be compared. */
+function withoutCounter(b: any): string {
+  const { meta: _m, text: _t, id: _i, ...rest } = b;
+  rest.extension = (rest.extension || []).filter((e: any) => e.url !== EXT.issueCounter);
+  const sort = (v: any): any => (Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
+  return JSON.stringify(sort(rest));
+}
+const counterOf = (b: any) => b?.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
+
+/** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
+function check(w: Write, who: string, all: Write[]) {
+  if (!WRITABLE.has(w.type)) throw new Denied(403, `${w.type} is read-only in JiraFHIR (writable: ${[...WRITABLE].join(", ")})`);
+  if (w.method !== "DELETE") {
+    if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
+    if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
   }
-  if (!WRITABLE.has(type)) return false;
-  if (method === "DELETE" && path.includes("?")) return false; // no conditional mass deletes
-  return !body || body.resourceType === type;
+  const r = w.resource, cur = w.current;
+  // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
+  const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
+  if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  if (w.type === "Task") {
+    if (r) {
+      r.extension = (r.extension || []).filter((e: any) => e.url !== EXT.modifiedBy);
+      r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
+    }
+  } else if (w.type === "Communication") {
+    const sender = refId(cur?.sender?.reference, "Practitioner");
+    if (cur && sender !== who) {
+      const task = refId(cur.partOf?.[0]?.reference, "Task");
+      const issueDeleted = w.method === "DELETE" && task && all.some((x) => x.method === "DELETE" && x.type === "Task" && x.id === task);
+      if (!issueDeleted) throw new Denied(403, `Only the author of a comment can ${w.method === "DELETE" ? "delete" : "edit"} it (Communication/${w.id} was sent by ${sender ?? "nobody"})`);
+    }
+    if (r) r.sender = { reference: `Practitioner/${who}` };
+  } else if (w.type === "Basic") {
+    const kinds = new Set([kindOf(r), kindOf(cur)].filter(Boolean));
+    if (kinds.has("project")) {
+      const ok = w.method === "PUT" && cur && kindOf(r) === "project" && withoutCounter(r) === withoutCounter(cur) && counterOf(r) === counterOf(cur) + 1;
+      if (!ok) throw new Denied(403, "Projects are read-only, apart from bumping the issue counter by one");
+    } else if (kinds.has("filter")) {
+      if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
+      const author = refId(cur?.author?.reference, "Practitioner");
+      if (cur && author !== who) throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
+      if (r) r.author = { reference: `Practitioner/${who}` };
+    } else if (!(kinds.size === 1 && kinds.has("sprint"))) {
+      throw new Denied(403, `Basic resources must be a sprint or a saved filter (code ${CS_KIND}|sprint or |filter)`);
+    }
+  }
+}
+
+function provenance(target: string, activity: "CREATE" | "UPDATE", who: string) {
+  return {
+    resourceType: "Provenance",
+    // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
+    meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
+    target: [{ reference: target }],
+    recorded: new Date().toISOString(),
+    activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+    agent: [{
+      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
+      who: { reference: `Practitioner/${who}` },
+    }],
+  };
+}
+
+/** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
+async function buildTransaction(writes: Write[], who: string) {
+  await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
+  for (const w of writes) check(w, who, writes);
+  const entry: any[] = writes.map((w) => ({
+    ...(w.fullUrl ? { fullUrl: w.fullUrl } : {}),
+    ...(w.resource ? { resource: w.resource } : {}),
+    request: {
+      method: w.method, url: w.id ? `${w.type}/${w.id}` : w.type,
+      ...(w.ifMatch ? { ifMatch: w.ifMatch } : {}), ...(w.ifNoneExist ? { ifNoneExist: w.ifNoneExist } : {}),
+    },
+  }));
+  for (const [k, w] of writes.entries()) {
+    if (w.method === "DELETE") {
+      // HAPI won't delete a resource that is still referenced, so its Provenance goes with it.
+      const b = await fetch(`${UPSTREAM}/Provenance?target=${w.type}/${w.id}&_elements=id&_count=1000`, { headers: { accept: "application/fhir+json" } }).then((r) => r.json());
+      for (const e of b.entry || []) entry.push({ request: { method: "DELETE", url: `Provenance/${e.resource.id}` } });
+      continue;
+    }
+    if (w.method === "POST") entry[k].fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
+    const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
+    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", who), request: { method: "POST", url: "Provenance" } });
+  }
+  return { resourceType: "Bundle", type: "transaction", entry };
+}
+
+/** A write from the browser: a single POST/PUT/DELETE or a transaction Bundle. */
+async function write(req: Request, path: string, json: any, who: string): Promise<Response> {
+  const single = path !== "";
+  let writes: Write[];
+  if (!single) {
+    if (req.method !== "POST" || json?.resourceType !== "Bundle") throw new Denied(403, `${req.method} to the server base is not allowed`);
+    if (json.type !== "transaction") throw new Denied(400, "Only transaction Bundles are accepted", "invalid");
+    writes = (json.entry || []).map((e: any) => {
+      const method = e.request?.method;
+      if (!["POST", "PUT", "DELETE"].includes(method)) throw new Denied(403, `Transaction entries must be POST, PUT or DELETE (got ${method ?? "none"})`);
+      return { method, ...parseUrl(method, e.request.url ?? ""), resource: e.resource, ifMatch: e.request.ifMatch, ifNoneExist: e.request.ifNoneExist, fullUrl: e.fullUrl };
+    });
+  } else {
+    if (!["POST", "PUT", "DELETE"].includes(req.method)) throw new Denied(405, `${req.method} is not supported`);
+    const method = req.method as Write["method"];
+    writes = [{ method, ...parseUrl(method, path), resource: json, ifMatch: req.headers.get("if-match") ?? undefined, ifNoneExist: req.headers.get("if-none-exist") ?? undefined }];
+  }
+  const tx = await buildTransaction(writes, who);
+  const r = await fetch(UPSTREAM, {
+    method: "POST",
+    headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : req.headers.get("prefer") ?? "return=minimal" },
+    body: JSON.stringify(tx),
+  });
+  const res = await r.json();
+  const headers = new Headers({ "content-type": "application/fhir+json" });
+  if (!r.ok) return fhirResponse(res, r.status, headers);
+  if (!single) {
+    res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
+    return fhirResponse(res, 200, headers);
+  }
+  // Answer a single write the way a plain POST/PUT/DELETE would be answered.
+  const e = res.entry[0];
+  if (e.response?.location) headers.set("location", `${UPSTREAM}/${e.response.location}`);
+  if (e.response?.etag) headers.set("etag", e.response.etag.startsWith("W/") ? e.response.etag : `W/"${e.response.etag}"`);
+  if (e.response?.lastModified) headers.set("last-modified", new Date(e.response.lastModified).toUTCString());
+  const body = e.resource ?? e.response?.outcome ?? null;
+  const status = parseInt(e.response?.status) || 200;
+  return fhirResponse(body, status === 204 && body ? 200 : status, headers);
+}
+
+/** Send a FHIR response to the browser, with server URLs rewritten to point back through this proxy. */
+function fhirResponse(body: any, status: number, headers = new Headers()) {
+  const out = new Headers();
+  headers.forEach((v, k) => out.set(k, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`)));
+  out.set("access-control-allow-origin", "*");
+  out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
+  const text = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
+  return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status, headers: out });
 }
 
 async function proxy(req: Request): Promise<Response> {
@@ -116,41 +267,44 @@ async function proxy(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
   const headers = new Headers();
-  for (const h of ["accept", "content-type", "if-match", "if-none-exist", "prefer", "cache-control"]) {
+  for (const h of ["accept", "content-type", "prefer", "cache-control"]) {
     const v = req.headers.get(h);
     if (v) headers.set(h, v);
   }
   let body: string | undefined;
   if (req.method !== "GET" && req.method !== "HEAD") {
     const text = await req.text();
-    const json = text ? JSON.parse(text) : undefined;
+    let json: any;
+    try { json = text ? JSON.parse(text) : undefined; } catch {
+      return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
+    }
+    // $validate only reads, so anyone may ask whether a resource conforms (POST Task/$validate?profile=…).
+    if (req.method === "POST" && /^[A-Z][A-Za-z]+(\/[A-Za-z0-9.-]{1,64})?\/\$validate(\?|$)/.test(path)) body = text;
     // Creating an account needs no identity; it's how you get one.
-    if (req.method === "POST" && path.replace(/\?.*/, "") === "Practitioner") {
+    else if (req.method === "POST" && path === "Practitioner") {
       const p = sanitizePractitioner(json);
       if (!p) return Response.json(outcome("invalid", "A new account needs a name"), { status: 400 });
       headers.set("content-type", "application/fhir+json");
       const r = await fetch(`${UPSTREAM}/Practitioner`, { method: "POST", headers, body: JSON.stringify(p) });
-      const created = await r.text();
-      return new Response(created.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status: r.status, headers: { "content-type": "application/fhir+json", "access-control-allow-origin": "*" } });
+      return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
+    } else {
+      const who = await actor(req);
+      if (!who) return Response.json(outcome("login", "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes"), { status: 401 });
+      try {
+        return await write(req, path, json, who);
+      } catch (e) {
+        if (e instanceof Denied) return fhirResponse(outcome(e.code, e.message), e.status, new Headers({ "content-type": "application/fhir+json" }));
+        throw e;
+      }
     }
-    const who = await actor(req);
-    if (!who) return Response.json(outcome("login", "Choose an account (X-JiraFHIR-Acting-As: <Practitioner id>) before making changes"), { status: 401 });
-    if (!writeAllowed(req.method, path, json)) return Response.json(outcome("forbidden", "This FHIR interaction is read-only in JiraFHIR"), { status: 403 });
-    if (json?.resourceType === "Bundle") for (const e of json.entry || []) stamp(e.resource, who);
-    else stamp(json, who);
-    body = json ? JSON.stringify(json) : undefined;
   }
   const r = await fetch(`${UPSTREAM}/${path}`, { method: req.method, headers, body });
-  // Rewrite absolute links so paging and Location headers point back through this proxy.
   const out = new Headers();
   for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
     const v = r.headers.get(h);
-    if (v) out.set(h, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`));
+    if (v) out.set(h, v);
   }
-  out.set("access-control-allow-origin", "*");
-  out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
-  const text = await r.text();
-  return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status: r.status, headers: out });
+  return fhirResponse(await r.text(), r.status, out);
 }
 
 const outcome = (code: string, text: string) => ({ resourceType: "OperationOutcome", issue: [{ severity: "error", code, diagnostics: text }] });
