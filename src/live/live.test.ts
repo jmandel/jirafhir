@@ -53,6 +53,8 @@ describe("topics", () => {
     expect(parseFilters(["Task?space=SIA,PCT", "status=done"])).toEqual({ space: ["SIA", "PCT"], status: ["done"] });
     expect(parseFilters(["Task.space=SIA"])).toEqual({ space: ["SIA"] });
     expect(typeof parseFilters(["nonsense"])).toBe("string");
+    // A name that Object.prototype also has is just a name (not an inherited value).
+    expect(parseFilters(["constructor=x", "tostring=y"])).toEqual({ constructor: ["x"], tostring: ["y"] } as any);
   });
   test("triggers and filters", () => {
     const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIA" });
