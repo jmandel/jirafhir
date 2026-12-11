@@ -1016,7 +1016,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-field { margin-bottom: 8px; }
 .cat-field-name { font-size: 13px; font-weight: 600; color: var(--text-subtle); }
 .cat-footnote { margin-top: 40px !important; font-size: 13px; color: var(--text-subtlest); }
-.cat-footnote a { color: var(--text-subtle); }
 .cat-edit { max-width: 960px; }
 .cat-role-filter { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-subtle); }
 .cat-role-filter .select { max-width: 260px; color: var(--text); }

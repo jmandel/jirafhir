@@ -289,7 +289,7 @@ export function PageEditor({ id }: { id: string }) {
     : state.saving || state.dirty ? `Saving…${editing}` : state.published ? `Published${editing}` : `Saved${editing}`;
   return (
     <div className="page wiki-edit">
-      <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}<Link to={pageHref(page)}>{page.title}</Link> / <span>Edit</span></div>
+      <div className="crumbs">{space && <><Link to={spaceHome(space.key)}>{space.name}</Link> / </>}{page.title !== space?.name && <><Link to={pageHref(page)}>{page.title}</Link> / </>}<span>Edit</span></div>
       <div className="wiki-edit-head">
         <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
         <div className="wiki-edit-actions">

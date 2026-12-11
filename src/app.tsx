@@ -425,7 +425,7 @@ function AccountChooser() {
     <Modal onClose={() => closeAccountPrompt(false)} label="Choose an account" width={520}>
       <div className="modal-head"><h2>{mode === "pick" ? "Who are you?" : "Create an account"}</h2><button className="icon-btn" onClick={() => closeAccountPrompt(false)} aria-label="Close"><Icon name="close" /></button></div>
       <div className="modal-body">
-        <p className="muted small acct-note">Accounts are FHIR <code>Practitioner</code> resources. There are no passwords: pick anyone, and your edits are recorded as theirs. This browser remembers your choice.</p>
+        <p className="muted small acct-note">There are no passwords: pick anyone, and your edits are recorded as theirs. This browser remembers your choice.</p>
         {mode === "pick" ? (
           <>
             <input autoFocus className="input" placeholder="Search people by name or GitHub login" value={q} onChange={(e) => { setQ(e.target.value); setHi(0); }}
@@ -560,7 +560,7 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
         <div className="modal-foot">
           <label className="check-label"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Create another</label>
           <div className="grow" />
-          <span className="muted small">POST Task · ⌘↵</span>
+          <span className="muted small">⌘↵ to create</span>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!summary.trim() || busy}>{busy ? "Creating…" : "Create"}</button>
         </div>
@@ -643,7 +643,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
           );
         })}
       </div>
-      <div className="palette-foot muted small">Server search: <code>Task?text:contains=…</code>; forms by title from <code>Questionnaire</code> · ↑↓ to move · ↵ to open</div>
+      <div className="palette-foot muted small">↑↓ to move · ↵ to open</div>
     </Modal>
   );
 }

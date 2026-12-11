@@ -547,7 +547,7 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
       <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="modal-head"><h2>Ask someone to fill this</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="modal-body">
-          <p className="muted small">Creates a form request (a <code>Task</code> with code <code>fill-form</code>) in the space. It shows on the board and in their Inbox, and moves to Done when they submit the form.</p>
+          <p className="muted small">They see it in their Inbox and on the board. It closes when they submit the form.</p>
           <div className="form-grid">
             <label>Person <span className="req">*</span></label>
             <Picker options={people} value={who} onPick={setWho} className="field-btn" width={300}>{who ? <><Avatar id={who} size={20} /> <UserName id={who} /></> : <span className="muted">Choose someone</span>}</Picker>
@@ -562,7 +562,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
         </div>
         <div className="modal-foot">
           <div className="grow" />
-          <span className="muted small">POST Task</span>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!who || busy}>{busy ? "Asking…" : "Ask"}</button>
         </div>
