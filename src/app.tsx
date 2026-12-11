@@ -522,7 +522,7 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
             <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
             <label htmlFor="c-desc">Description</label>
-            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} space={space} minRows={5} onSubmit={submit} />
+            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} space={space} minRows={5} onSubmit={submit} imageContext={pr ? `Group/${pr.id}` : undefined} />
             <label>Assignee</label>
             <div className="row gap">
               <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>

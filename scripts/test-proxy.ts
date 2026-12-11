@@ -1318,6 +1318,174 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("delete the page", (await req(A, "DELETE", `Composition/${pg.id}`)).status, 200);
 }
 // ======================================================================================
+// ---- images: Binary uploads, serving and the sweeper (src/binary, docs/security-model.md "Images") ----
+// Kept as one block so it merges cleanly with other additions. The sweeper check needs the FHIR
+// server itself as a second argument (or FHIR_UPSTREAM); it is skipped without it.
+{
+  console.log("# Images (Binary)");
+  const UP = process.argv[3] ?? process.env.FHIR_UPSTREAM;
+  if (UP && /\.exe\.xyz/.test(UP)) throw new Error("Refusing to run against production");
+  const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+  const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+  // Tokens are B's, so these runs don't add to A's token list (which the agent block reads).
+  const mintTok = async (scope: string) => {
+    const x = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": B }, body: JSON.stringify({ scope, label: `Image test ${scope.split(":")[0]}` }) });
+    return (await x.json()).token as string;
+  };
+  const b64 = (b: number[]) => Buffer.from(b).toString("base64");
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const JPEG = b64([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+  const WEBP = b64([...Buffer.from("RIFF"), 26, 0, 0, 0, ...Buffer.from("WEBPVP8L"), 13, 0, 0, 0, 0x2f, 0, 0, 0, 0x10, 7, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 7, 0]);
+  const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString("base64");
+  const img = (contentType: string, data: string, ctx: string) => ({ resourceType: "Binary", contentType, securityContext: { reference: ctx }, data });
+
+  // Fixtures, as A: an issue in SIA; a PCT issue for "another space".
+  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
+  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
+  r = await req(A, "POST", "", tx([
+    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8b001", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "image test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" } }, request: { method: "POST", url: "Task" } },
+  ]), { prefer: "return=representation" });
+  expect("fixture: an issue", r.status, 200, r.json);
+  const it = r.json.entry[1].resource;
+  const pct = (await req(null, "GET", "Task?group-identifier=PCT&_count=1")).json.entry[0].resource;
+  const ctx = `Task/${it.id}`;
+
+  console.log("## Uploads");
+  const made: string[] = [];
+  for (const [type, data] of [["image/png", PNG], ["image/jpeg", JPEG], ["image/gif", GIF], ["image/webp", WEBP]] as const) {
+    r = await req(A, "POST", "Binary", img(type, data, ctx));
+    expect(`upload ${type}`, r.status, 201, r.json);
+    if (r.json?.id) made.push(r.json.id);
+  }
+  const [pngId, jpegId, gifId] = made;
+  r = await req(A, "POST", "Binary", { ...img("image/png", PNG, ctx), meta: { tag: [{ code: "x" }] }, id: "chosen-id", extension: [{ url: "x", valueString: "y" }] });
+  expect("an upload with extra fields", r.status, 201, r.json);
+  made.push(r.json.id);
+  assert("…is stored with only contentType, securityContext and data (the server picks the id)", r.json.id !== "chosen-id" && !r.json.extension && !r.json.meta?.tag, JSON.stringify(r.json).slice(0, 200));
+  assert("…and the answer leaves out the bytes", r.json.data === undefined && r.json.contentType === "image/png");
+  const pv = await provFor(`Binary/${pngId}`);
+  assert("an upload has a Provenance naming the uploader", pv.length === 1 && pv[0].agent[0].who.reference === `Practitioner/${A}` && pv[0].activity.coding[0].code === "CREATE");
+
+  console.log("## Refused uploads");
+  r = await req(A, "POST", "Binary", img("image/svg+xml", SVG, ctx));
+  expect("SVG", r.status, 415, r.json);
+  r = await req(A, "POST", "Binary", img("image/png", SVG, ctx));
+  expect("SVG bytes declared as PNG", r.status, 415, r.json);
+  r = await req(A, "POST", "Binary", img("image/png", JPEG, ctx));
+  expect("JPEG bytes declared as PNG (type and bytes disagree)", r.status, 415, r.json);
+  r = await req(A, "POST", "Binary", img("text/html", Buffer.from("<script>alert(1)</script>").toString("base64"), ctx));
+  expect("text/html", r.status, 415, r.json);
+  r = await req(A, "POST", "Binary", img("image/png", "not base64!", ctx));
+  expect("data that is not base64", r.status, 400, r.json);
+  const big = Buffer.alloc(5 * 1024 * 1024 + 10_000); Buffer.from(PNG, "base64").copy(big);
+  r = await req(A, "POST", "Binary", img("image/png", big.toString("base64"), ctx));
+  expect("a 5 MB + 10 kB image (body under the upload cap, decoded over 5 MB)", r.status, 413, r.json);
+  r = await req(A, "POST", "Binary", JSON.stringify(img("image/png", PNG + "A".repeat(7_100_000), ctx)));
+  expect("a body over the upload cap", r.status, 413, r.json);
+  r = await req(null, "POST", "Binary", img("image/png", PNG, ctx));
+  expect("no account", r.status, 401, r.json);
+  r = await req(A, "POST", "Binary", img("image/png", PNG, "Task/does-not-exist-xyz"));
+  expect("securityContext that does not exist", r.status, 422, r.json);
+  r = await req(A, "POST", "Binary", img("image/png", PNG, "Practitioner/u-you"));
+  expect("securityContext of a type images can't belong to", r.status, 422, r.json);
+  r = await req(A, "POST", "Binary", { resourceType: "Binary", contentType: "image/png", data: PNG });
+  expect("no securityContext", r.status, 422, r.json);
+  const draft = (await req(null, "GET", "Composition?status=preliminary&_count=1&_elements=id")).json.entry?.[0]?.resource;
+  if (draft) expect("an image on a page's draft (images belong to the page)", (await req(A, "POST", "Binary", img("image/png", PNG, `Composition/${draft.id}`))).status, 422);
+  r = await req(A, "POST", "Binary", img("image/png", PNG, ctx), { "if-none-exist": "_id=x" });
+  expect("conditional create", r.status, 403, r.json);
+  r = await req(A, "POST", "Binary?_format=xml", img("image/png", PNG, ctx));
+  expect("POST Binary?_format=…", r.status, 403, r.json);
+  r = await req(A, "POST", "Binary", Buffer.from(PNG, "base64").toString("latin1"), { "content-type": "image/png" });
+  expect("raw image bytes as the body (not a FHIR Binary)", r.status, 415, r.json);
+  r = await req(A, "PUT", "Binary/new-image-id-xyz", { ...img("image/png", PNG, ctx), id: "new-image-id-xyz" });
+  expect("PUT to a new id", r.status, 403, r.json);
+  r = await req(A, "PUT", `Binary/${pngId}`, { ...img("image/gif", GIF, ctx), id: pngId });
+  expect("PUT over an image", r.status, 403, r.json);
+  r = await req(A, "PATCH", `Binary/${pngId}`, [{ op: "replace", path: "/contentType", value: "text/html" }], { "content-type": "application/json-patch+json" });
+  expect("PATCH an image", r.status, 403, r.json);
+  r = await req(A, "POST", "", tx([{ resource: img("image/png", PNG, ctx), request: { method: "POST", url: "Binary" } }]));
+  expect("an upload inside a transaction", r.status, 403, r.json);
+  r = await req(A, "POST", "", tx([{ resource: { ...img("text/html", SVG, ctx), id: pngId }, request: { method: "PUT", url: `Binary/${pngId}` } }]));
+  expect("a Binary PUT inside a transaction", r.status, 403, r.json);
+  r = await req(null, "GET", `Binary/${pngId}/$binary-access-read?path=Binary`);
+  expect("HAPI's $binary-access-read", r.status, 403, r.json);
+
+  console.log("## Tokens");
+  const formUrl = (await req(null, "GET", "Questionnaire?status=active&_count=1&_elements=url")).json.entry[0].resource.url;
+  const [tForm, tIssue, tSpace] = [await mintTok(`form:${formUrl}`), await mintTok(`issue:${it.id}`), await mintTok("space:smart-imaging-2027-01-track")];
+  expect("a form token may not upload", (await req(null, "POST", "Binary", img("image/png", PNG, ctx), bearer(tForm))).status, 403);
+  r = await req(null, "POST", "Binary", img("image/png", PNG, ctx), bearer(tIssue));
+  expect("an issue token on its own Task", r.status, 201, r.json);
+  if (r.json?.id) made.push(r.json.id);
+  expect("an issue token on another Task", (await req(null, "POST", "Binary", img("image/png", PNG, `Task/${pct.id}`), bearer(tIssue))).status, 403);
+  r = await req(null, "POST", "Binary", img("image/png", PNG, ctx), bearer(tSpace));
+  expect("a space token on a Task in its space", r.status, 201, r.json);
+  if (r.json?.id) made.push(r.json.id);
+  expect("a space token on a Task in another space", (await req(null, "POST", "Binary", img("image/png", PNG, `Task/${pct.id}`), bearer(tSpace))).status, 403);
+
+  console.log("## Serving");
+  let x = await fetch(`${FHIR}/Binary/${pngId}`, { headers: { accept: "image/avif,image/webp,image/*,*/*;q=0.8" } });
+  const bytes = Buffer.from(await x.arrayBuffer());
+  assert("GET with Accept image/*: the raw bytes", x.status === 200 && bytes.equals(Buffer.from(PNG, "base64")), `${x.status} ${bytes.length} bytes`);
+  const want: Record<string, string> = {
+    "content-type": "image/png", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; img-src 'self' data:; sandbox",
+    "content-disposition": "inline", "cache-control": "public, max-age=31536000, immutable",
+  };
+  for (const [h, v] of Object.entries(want)) assert(`…${h}: ${v}`, x.headers.get(h) === v, String(x.headers.get(h)));
+  x = await fetch(`${FHIR}/Binary/${pngId}`, { headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "sec-fetch-dest": "document" } });
+  assert("a browser tab opening it gets the image too", x.status === 200 && x.headers.get("content-type") === "image/png");
+  x = await fetch(`${FHIR}/Binary/${jpegId}/_history/1`, { headers: { accept: "image/*" } });
+  assert("a version of it (_history/1) too", x.status === 200 && x.headers.get("content-type") === "image/jpeg");
+  r = await req(null, "GET", `Binary/${pngId}`);
+  assert("GET with Accept application/fhir+json: the FHIR Binary", r.status === 200 && r.json?.resourceType === "Binary" && r.json.data === PNG && r.json.securityContext?.reference === ctx);
+  x = await fetch(`${FHIR}/Binary/${pngId}?_format=json`);
+  assert("…and with _format=json", x.status === 200 && (await x.json()).resourceType === "Binary");
+  x = await fetch(`${FHIR}/Binary/does-not-exist-xyz`, { headers: { accept: "image/*" } });
+  assert("a missing image is 404", x.status === 404, String(x.status));
+
+  console.log("## Delete (undo)");
+  expect("someone else can't delete my upload", (await req(B, "DELETE", `Binary/${jpegId}`)).status, 403);
+  expect("the uploader can, within a day", (await req(A, "DELETE", `Binary/${jpegId}`)).status, 200);
+  await new Promise((res) => setTimeout(res, 500)); // the expunge runs after the answer
+  x = await fetch(`${FHIR}/Binary/${jpegId}/_history/1`, { headers: { accept: "image/*" } });
+  assert("…and its bytes are expunged (no old version to read)", x.status === 404, String(x.status));
+
+  if (UP) {
+    console.log("## Sweeper");
+    const { sweepBinaries } = await import("../src/binary/sweep");
+    // Refer to the PNG from a comment on the issue; leave the GIF unreferenced.
+    const cm = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: ctx }], payload: [{ contentString: `see ![shot](/fhir/Binary/${pngId})` }] });
+    expect("a comment showing the PNG", cm.status, 201, cm.json);
+    const logs: string[] = [];
+    let s = await sweepBinaries({ upstream: UP, only: [pngId, gifId], log: (m) => logs.push(m) });
+    assert("nothing is swept before it is a day old", s.deleted.length === 0 && s.kept.length === 0, JSON.stringify(s));
+    s = await sweepBinaries({ upstream: UP, now: Date.now() + 25 * 3600_000, only: [pngId, gifId], log: (m) => logs.push(m) });
+    assert("a day later: the unreferenced image is deleted", s.deleted.length === 1 && s.deleted[0] === gifId, JSON.stringify(s));
+    assert("…the referenced one is kept", s.kept.length === 1 && s.kept[0] === pngId);
+    assert("…the deletion is logged", logs.some((l) => l.includes(`Binary/${gifId}`)), logs.join(" | "));
+    x = await fetch(`${FHIR}/Binary/${gifId}`, { headers: { accept: "image/*" } });
+    assert("…and it is gone", x.status === 404, String(x.status));
+    expect("clean up: the comment", (await req(A, "DELETE", `Communication/${cm.json.id}`)).status, 200);
+  } else console.log("skip sweeper (needs the FHIR server's URL as the second argument)");
+
+  console.log("## Rate limit");
+  const cp = await req(null, "POST", "Practitioner", { resourceType: "Practitioner", name: [{ text: "Image rate test" }] });
+  let limited = 0;
+  for (let n = 0; n < 32; n++) {
+    const y = await req(cp.json.id, "POST", "Binary", img("image/gif", GIF, ctx));
+    if (y.status === 429) limited++;
+    else if (y.json?.id) await req(cp.json.id, "DELETE", `Binary/${y.json.id}`);
+  }
+  assert("uploads past the burst are refused (429)", limited >= 1, `${limited} refused`);
+
+  // Clean up: the uploader (A, or B for the token uploads) may delete for a day.
+  for (const id of made.filter((id) => id !== jpegId && id !== gifId)) if ((await req(A, "DELETE", `Binary/${id}`)).status === 403) await req(B, "DELETE", `Binary/${id}`);
+  await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Task/${it.id}` } }]));
+}
+// ======================================================================================
 
 console.log(failures ? `${failures} FAILED` : "all passed");
 process.exit(failures ? 1 : 0);

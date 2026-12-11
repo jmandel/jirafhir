@@ -317,7 +317,7 @@ export function PageEditor({ id }: { id: string }) {
         <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
       </div>
       <div ref={splitRef} className={`wiki-split show-${shown}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} /></div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} /></div>
         <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(shared.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
       </div>
       <p className="muted small wiki-help">

@@ -263,7 +263,7 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
   };
   return (
     <div className="desc-editor">
-      <MarkdownEditor autoFocus value={v} onChange={setV} space={issue.space} minRows={6}
+      <MarkdownEditor autoFocus value={v} onChange={setV} space={issue.space} minRows={6} imageContext={`Task/${issue.id}`}
         onSubmit={submit} onCancel={() => setEditing(false)} />
       <div className="row gap-sm">
         <button className="btn btn-primary btn-sm" onClick={submit}>{warn ? "Save anyway" : "Save"}</button>

@@ -52,6 +52,7 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Wiki page | `Composition` (`type` wiki\|wiki-page; a template: wiki\|wiki-template) | `subject` → the space Group, `title`, `status` final (amended after a publish), `author` = everyone who wrote it, `attester` (official) = who published this version, `date`; `section[]` with `title`, optional `code` (summary, links, description, roles/role, scenarios/scenario, key-dates, details), the Markdown in `section-markdown` and a generated `text`; `parent-page` + `page-order` for the tree; `from-template` (uri Composition/x/_history/n). The shared draft is `Composition/<id>-draft` (preliminary, `draft-of` → the page); `POST Composition/<id>/$publish` makes it the page's next version. Markdown ↔ sections: docs/realtime-design.md §6 |
 | Track page / event page | The space's home page: a wiki page with `category` wiki\|home (`Composition/page-<Group id>`) | Track pages are copies of the event's Track page template; their `## Roles` and `## Scenarios` entries are the sign-up choices |
 | Participation (sign-up) | `QuestionnaireResponse` (subject = track Group, `author` → Practitioner) to the track's Participation `Questionnaire` (`connectathon-form` = participation; roles and scenarios as answer options) | One per system; only its author may change or withdraw it. The participants list is made from these |
+| Image (in Markdown) | `Binary` | `contentType` (image/png, jpeg, gif or webp), `data` (base64, at most 5 MB), `securityContext` → what it belongs to: `Composition/<page id>` (the page, never its draft), `Task/<id>` (a description or a new comment), `Communication/<id>` (an edited comment) or `Group/<id>` (a new issue's space). Markdown shows it as `![alt](/fhir/Binary/<id>)`; the proxy serves the bytes at that URL. Immutable; the upload's `Provenance` names the uploader. Unreferenced images are swept after a day (see Rich text) |
 | Decision | `Task` (issue type `decision`) | An issue in the track space: the question in `description`, options, decision, rationale and evidence in `note`; Done = decided. `type = Decision` in a query |
 
 **Issue → Task**
@@ -140,9 +141,16 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - `@login` becomes a mention.
 - Editors have Write/Preview tabs, a toolbar, and `#` / `@` autocomplete.
 
+**Images**
+- Pasting or dropping an image into any Markdown editor (wiki pages, issue descriptions, the new-issue dialog, comments) uploads it as a `Binary` and inserts `![alt](/fhir/Binary/<id>)`. While it uploads, a placeholder `![Uploading <name>…]()` marks the spot (the renderer shows it as a status); it is replaced by locating its unique text, so typing elsewhere (or a co-editor typing) doesn't disturb it. In the wiki editor both go through the shared Yjs text, so every co-editor sees them. A failed upload removes its placeholder and shows an error.
+- Alt text is the file name without extension, or "Screenshot" for a clipboard image; edit it in the Markdown.
+- Before uploading, the browser scales the image to at most 2000 px on its longest side and re-encodes it as WebP (or PNG, when that is smaller: screenshots with few colours). Re-encoding drops EXIF and GPS metadata. GIFs under 5 MB are uploaded as they are (they may be animated).
+- `GET /fhir/Binary/<id>` answers an `<img>` or a browser tab with the bytes (`nosniff`, a sandboxing CSP, cached as immutable); asking for `application/fhir+json` gives the Binary resource.
+- An hourly sweeper deletes images older than a day that no current resource refers to (anywhere in the current version of an issue, comment, page or draft, form, response, space, sprint or filter). Older versions of a page are not consulted, so an image removed from a page disappears from its history too. An image pasted into an editor that stays unsaved for more than a day can be swept before it is saved.
+
 **Limits**
 - References in prose are text, not FHIR `Reference`s. Only the explicit issue links (extension) and mentions (`Communication.recipient`) are machine-readable, and descriptions have no recipient equivalent, so mentions there aren't searchable.
-- There are no attachments. Images must be external URLs, although `Attachment` / `DocumentReference` / `Binary` would fit.
+- Images are the only attachments: no other file types. Images by external URL still render.
 - Task-list checkboxes are read-only. There's no syntax highlighting, and other wiki markups and emoji shortcodes aren't supported.
 
 ## How it worked
