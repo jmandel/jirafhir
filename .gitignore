@@ -4,3 +4,4 @@ data/raw
 *.png
 !docs/*.png
 .claude/
+data/connectathon/

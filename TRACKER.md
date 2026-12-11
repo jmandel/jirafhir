@@ -34,6 +34,6 @@ Data: all 26 tracks plus SMART Imaging Access in depth. Copy everything on the t
 
 | Step | Status |
 |---|---|
-| 1. Research (process, templates, report-outs, 26 tracks extracted to data/connectathon/) | in progress |
-| 2. Feature design for approval (docs/connectathon-design.md) | after 1 |
+| 1. Research (process, templates, report-outs, 26 tracks extracted to data/connectathon/) | done (docs/connectathon-research.md) |
+| 2. Feature design (docs/connectathon-design.md) | approved: form-backed track pages; sign-ups and results as QuestionnaireResponses; bot example participants in SMART Imaging |
 | 3. Build (after streams R and F merge) | after 2 is approved |
