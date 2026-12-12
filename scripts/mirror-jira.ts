@@ -74,6 +74,11 @@ const FIELDS: [string, string, FieldDef["type"], boolean][] = [
   ["resolution_description", "Resolution Description", "markdown", false], ["resolution_vote", "Resolution Vote", "text", false],
   ["vote_date", "Vote Date", "date", false], ["proposal_type", "Proposal Type", "choice", false],
 ];
+/** HL7 Jira's workflows in the order an issue moves through them (board columns follow it); any other status comes after. */
+const FLOW = ["Submitted", "Triaged", "Waiting for Input", "Resolved - change required", "Applied", "Published", "Resolved - No Change", "Deferred", "Duplicate",
+  "Environment Setup", "QC Review", "Proposal Draft", "Content Check", "Consensus Review", "Sent For Implementation", "Tabled", "Proposal Implemented", "Change Not Needed",
+  "Ready for Review", "In Progress", "Complete", "Closed", "Withdrawn"];
+const flow = (s: { name: string }) => { const k = FLOW.indexOf(s.name); return k < 0 ? FLOW.length : k; };
 const PRIORITY: Record<string, Priority> = { highest: "stat", blocker: "stat", critical: "stat", high: "asap", major: "asap", medium: "urgent", low: "routine", lowest: "routine", minor: "routine", trivial: "routine" };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
 /** Jira writes +0000; FHIR needs +00:00. */
@@ -161,7 +166,7 @@ function trackerFor(p: string, ds: any[], old?: any): Tracker {
     id: `tracker-${p.toLowerCase()}`, key: p, name: PROJECT_NAME[p] ?? p, readOnly: true, source: `${JIRA}/projects/${p}`,
     description: `Mirrored from HL7 Jira (${JIRA}/projects/${p}): read-only here; discuss and change issues in Jira.`,
     counter: Math.max(oldCounter, ...ds.map((d) => byNum(d.key))),
-    states: [...states.values()].sort((a, b) => order(a) - order(b)),
+    states: [...states.values()].sort((a, b) => order(a) - order(b) || flow(a) - flow(b)),
     resolutions: [...res.values()],
     types: [...types.values()],
     fields: FIELDS.filter(([prop]) => ds.some((d) => fieldValues(d, prop).length)).map(([prop, name, type, multiple]) => ({

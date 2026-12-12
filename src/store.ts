@@ -219,7 +219,9 @@ export function loadSpace(key: string, force = false): Promise<void> {
     const tasks = [...open, ...doneTasks];
     setPD(id, {
       // A whole copy already here (an issue page read it) beats the list's partial one of the same version.
-      issues: new Map(tasks.map((t) => { const had = pd(id).issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })),
+      // Issues read one by one (an issue page) that this load does not cover (an old done one, an open one past
+      // OPEN_LOADED) stay.
+      issues: new Map([...[...pd(id).issues].filter(([, i]) => !isPartial(i)), ...tasks.map((t): [string, Issue] => { const had = pd(id).issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })]),
       sprints: sprints.map(basicToSprint).sort(sprintOrder),
       loaded: true,
       since: maxUpdated(tasks),
