@@ -42,6 +42,9 @@ export function agentAuth(d: Deps) {
   const noPepper = () => d.deny(503, "Agent tokens are disabled: the server has no SESSION_SECRET", "security");
   const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
   const cache = new Map<string, { t: TokenRecord; at: number }>();
+  // Tokens revoked through this server. A lookup that started before a revoke can finish after it;
+  // without this it would put the old, unrevoked record back in the cache for CACHE_FOR.
+  const revokedHere = new Map<string, string>();
 
   async function put(path: string, body: any, ifMatch?: string) {
     const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", ...(ifMatch ? { "if-match": `W/"${ifMatch}"` } : {}) }, body: JSON.stringify(body) });
@@ -55,10 +58,11 @@ export function agentAuth(d: Deps) {
   }
   async function load(id: string, fresh = false): Promise<TokenRecord | undefined> {
     const c = cache.get(id);
-    if (!fresh && c && Date.now() - c.at < CACHE_FOR) return c.t;
+    if (!fresh && c && Date.now() - c.at < CACHE_FOR) return revokedHere.has(id) && !c.t.revoked ? { ...c.t, revoked: revokedHere.get(id) } : c.t;
     const b = await d.read(`Basic/${id}`);
     if (!b || !isTokenBasic(b)) { cache.delete(id); return; }
     const t = basicToToken(b);
+    if (!t.revoked && revokedHere.has(id)) t.revoked = revokedHere.get(id);
     cache.set(id, { t, at: Date.now() });
     return t;
   }
@@ -211,6 +215,7 @@ export function agentAuth(d: Deps) {
   }
   async function revoke(t: TokenRecord, owner: string) {
     const revoked = { ...t, revoked: new Date().toISOString() };
+    revokedHere.set(t.id, revoked.revoked);
     await transaction([
       { resource: tokenToBasic(revoked), request: { method: "PUT", url: `Basic/${t.id}` } },
       { resource: tokenDevice(revoked, await d.practitionerName(owner)), request: { method: "PUT", url: `Device/${t.device}` } },

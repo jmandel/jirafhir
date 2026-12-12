@@ -22,7 +22,8 @@ import { compileQuery, parseQuery, pushNot, runCompiled, type Clause, type Node 
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { propKey, propSystem, propsOf, propSortKey, propToken, type PropValue } from "./properties";
 import { actionsOf, ownerSystem } from "./checklist";
-import { MAX_ROWS, storedTarget, type Embed, type EmbedKind, type PageLink } from "./model";
+import { EMBED_KINDS, MAX_COUNTED, MAX_COUNTS, MAX_ROWS, countSpec, isEmbedKind, storedTarget, type CountSpec, type Embed, type EmbedKind, type PageLink } from "./model";
+import { FIELDS as ISSUE_FIELDS } from "../querySuggest";
 
 // ---------- context ----------
 export interface ResolveSpace { id: string; key: string; name: string; raw?: any }
@@ -77,9 +78,17 @@ export interface FieldDef {
   param?: (op: string, values: string[]) => string | undefined;
 }
 export interface ColumnDef { id: string; label: string; hint: string }
+/** What a row names, for count columns (`row`, `row.<field>`): a space, a person, a page, a form… */
+export type RefType = "space" | "person" | "page" | "form" | "response" | "issue";
+/** One thing a row names: its id (a form's canonical url too). */
+export interface Ref { type: RefType; id: string; url?: string }
+/** The type of reference each resolver takes (what `row.<field>` must name to be compared with it). */
+const REF_OF: Partial<Record<Resolver, RefType>> = { space: "space", person: "person", page: "page", template: "page", form: "form" };
 export interface KindDef {
   kind: EmbedKind; resourceType: string; noun: string; plural: string;
   fields: FieldDef[]; columns: ColumnDef[]; defaults: string[];
+  /** In a count column, `row` is the row itself (`self`) and `row.<name>` one of `refs`. */
+  row: { self: RefType; refs: { name: string; type: RefType; hint: string }[] };
   /** What other field and column names mean: a page property (pages), a question's text (responses). */
   free?: "property" | "answer";
   /** Two fields that narrow together with one parameter when both are given (= or IN) at the top level. */
@@ -114,6 +123,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "space", label: "Space", hint: "Space key" },
     ],
     defaults: ["key", "summary", "assignee", "status"],
+    row: { self: "issue", refs: [{ name: "space", type: "space", hint: "The issue's space" }, { name: "assignee", type: "person", hint: "Task.owner" }, { name: "reporter", type: "person", hint: "Task.requester" }] },
   },
   pages: {
     kind: "pages", resourceType: "Composition", noun: "page", plural: "pages", free: "property",
@@ -122,6 +132,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { name: "title", hint: "Page title", ops: ["=", "!=", "~"], param: titleParam("title") },
       { name: "text", hint: "Words anywhere in the page (full text)", ops: ["~"], param: (op, v) => (op === "~" ? `_text=${enc(v[0])}` : undefined) },
       { name: "updated", hint: "Last published", ops: DATE, param: dateParam("_lastUpdated") },
+      { name: "links", hint: "Pages that link to or show a page (`links = \"Title\"`, `links = row`)", ops: ["=", "!="], resolve: "page", param: eqParam("link-target", (id) => `Composition/${id}`) },
     ],
     columns: [
       { id: "title", label: "Title", hint: "Page title" }, { id: "space", label: "Space", hint: "The page's space" },
@@ -129,6 +140,11 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "parent", label: "Parent", hint: "The page it sits under" },
     ],
     defaults: ["title", "updated"],
+    row: { self: "page", refs: [
+      { name: "space", type: "space", hint: "The page's space" }, { name: "parent", type: "page", hint: "The page it sits under" },
+      { name: "template", type: "page", hint: "The template it was made from" }, { name: "publisher", type: "person", hint: "Who published this version" },
+      { name: "<people property>", type: "person", hint: "A property of type people (row.Leads)" },
+    ] },
   },
   actions: {
     kind: "actions", resourceType: "Composition", noun: "action item", plural: "action items",
@@ -146,6 +162,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "done", label: "Done", hint: "Ticked or not" }, { id: "space", label: "Space", hint: "The page's space" },
     ],
     defaults: ["item", "owner", "due", "page"],
+    row: { self: "page", refs: [{ name: "owner", type: "person", hint: "Whose item" }, { name: "page", type: "page", hint: "Where it is written" }, { name: "space", type: "space", hint: "The page's space" }] },
     pair: { fields: ["owner", "done"], param: (owners, done) => `action-owner-done=${owners.flatMap((o) => done.map((d) => enc(`${ownerSystem(o)}|${d}`))).join(",")}` },
   },
   responses: {
@@ -162,6 +179,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "status", label: "Status", hint: "Response status" }, { id: "submitted", label: "Submitted", hint: "When" },
     ],
     defaults: ["author", "submitted"],
+    row: { self: "response", refs: [{ name: "author", type: "person", hint: "Who answered" }, { name: "form", type: "form", hint: "The form" }, { name: "space", type: "space", hint: "The response's subject" }] },
   },
   forms: {
     kind: "forms", resourceType: "Questionnaire", noun: "form", plural: "forms",
@@ -177,6 +195,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "version", label: "Version", hint: "Questionnaire.version" }, { id: "updated", label: "Updated", hint: "Last change" },
     ],
     defaults: ["title", "status", "owner"],
+    row: { self: "form", refs: [{ name: "space", type: "space", hint: "The form's space" }, { name: "owner", type: "person", hint: "Who owns it" }] },
   },
   people: {
     kind: "people", resourceType: "Practitioner", noun: "person", plural: "people",
@@ -191,20 +210,21 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "email", label: "Email", hint: "Practitioner.telecom" }, { id: "organization", label: "Organization", hint: "As written on its source page" },
     ],
     defaults: ["name", "organization"],
+    row: { self: "person", refs: [{ name: "space", type: "space", hint: "The spaces they are a member of" }] },
   },
 };
 
 // ---------- result ----------
 export interface Cell {
   text: string;
-  kind?: "title" | "key" | "people" | "date" | "datetime" | "status" | "link" | "number" | "done";
+  kind?: "title" | "key" | "people" | "date" | "datetime" | "status" | "link" | "number" | "done" | "count";
   href?: string; people?: string[]; date?: string; done?: boolean;
   /** A property that does not fit its declared type, or a soft warning (outside its window). */
   problem?: string; warning?: boolean;
   sort: string | number;
 }
 export interface Row { id: string; ref: string; href: string; cells: Record<string, Cell>; done?: boolean }
-export interface Column { id: string; label: string }
+export interface Column { id: string; label: string; count?: CountSpec }
 export interface Result {
   kind: EmbedKind; columns: Column[]; rows: Row[];
   /** How many matched (when known), and whether the list was cut at MAX_ROWS. */
@@ -249,7 +269,12 @@ const V = (tokens: (string | undefined)[], extra: Omit<Values, "tokens"> = {}): 
 const words = (s?: string): Values => V([propToken(s ?? "")], { texts: [s ?? ""] });
 
 /** One row of a kind, before cells: its link, what each field means on it (undefined: applied by the search), each column's cell. */
-interface Source { id: string; ref: string; href: string; done?: boolean; values(field: string): Values | undefined; cell(col: Column): Cell }
+interface Source {
+  id: string; ref: string; href: string; done?: boolean; values(field: string): Values | undefined; cell(col: Column): Cell;
+  /** What the row names, for count columns: itself (no field), or `row.<field>` (KindDef.row). */
+  refs(field?: string): Ref[];
+}
+const refs = (type: RefType, ids: (string | undefined)[]): Ref[] => ids.filter((x): x is string => Boolean(x)).map((id) => ({ type, id }));
 
 function check(n: Node | null, src: Source, resolved: Map<Clause, string[]>): boolean {
   if (!n) return true;
@@ -316,9 +341,15 @@ function columnsFor(e: Embed, def: KindDef): { columns: Column[]; notes: string[
   const names = e.show?.length ? e.show : def.defaults;
   const notes: string[] = [];
   const columns: Column[] = [];
+  let counts = 0;
   for (const n of names) {
     const known = def.columns.find((c) => c.id === n.toLowerCase() || c.label.toLowerCase() === n.toLowerCase());
-    if (known) columns.push({ id: known.id, label: known.label });
+    const count = countSpec(n);
+    if (count) {
+      if (++counts > MAX_COUNTS) { notes.push(`At most ${MAX_COUNTS} count columns in one list; “${n}” is not shown`); continue; }
+      const label = countLabel(count, columns);
+      columns.push({ id: `count:${counts}`, label, count });
+    } else if (known) columns.push({ id: known.id, label: known.label });
     else if (def.free === "property") columns.push({ id: `property:${propKey(n)}`, label: n });
     else if (def.free === "answer") columns.push({ id: `answer:${n.toLowerCase()}`, label: n });
     else notes.push(`Unknown column “${n}”; try ${def.columns.map((c) => c.id).join(", ")}`);
@@ -369,14 +400,28 @@ function pageSources(c: any, ctx: ResolveCtx): Source[] {
   const props = pageProps(c);
   const prop = (label: string) => props.find((p) => p.key === propKey(label));
   const publisher = (c.attester || []).find((a: any) => a.mode === "official")?.party?.reference?.replace(/^Practitioner\//, "");
+  // The pages it links to or shows (stamped issue-link extensions), for `links = …`.
+  const linkTargets = (c.extension || []).filter((e: any) => e.url === EXT.link && ["links to", "transcludes"].includes(e.extension?.find((x: any) => x.url === "type")?.valueCode))
+    .map((e: any) => e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference).filter((r: any) => r?.startsWith("Composition/")).map((r: string) => r.slice(12));
   return [{
     id: c.id, ref: `Composition/${c.id}`, href: b.href,
+    refs(field) {
+      switch (field?.toLowerCase()) {
+        case undefined: return refs("page", [c.id]);
+        case "space": return refs("space", [b.sid]);
+        case "parent": case "under": return refs("page", [b.parent]);
+        case "template": return refs("page", [b.template]);
+        case "publisher": return refs("person", [publisher]);
+        default: return refs("person", prop(field!)?.people ?? []);
+      }
+    },
     values(field) {
       const scope = pageScopeValues(field, b);
       if (scope) return scope;
       if (field === "title") return words(c.title);
       if (field === "updated") return V([], { dates: [c.meta?.lastUpdated ?? ""] });
       if (field === "text") return undefined; // full text: applied by the search
+      if (field === "links") return V(linkTargets);
       const p = prop(field);
       if (!p) return V([]);
       // Undeclared (text) values still compare as dates or numbers when they look like one.
@@ -404,6 +449,14 @@ function actionSources(c: any, ctx: ResolveCtx): Source[] {
   const b = pageBits(c, ctx);
   return actionsOf(c).map((a) => ({
     id: `${c.id}#${a.id}`, ref: `Composition/${c.id}`, href: b.href, done: a.done,
+    refs(field) {
+      switch (field?.toLowerCase()) {
+        case undefined: case "page": return refs("page", [c.id]);
+        case "owner": return refs("person", [a.owner]);
+        case "space": return refs("space", [b.sid]);
+        default: return [];
+      }
+    },
     values(field) {
       const scope = pageScopeValues(field, b);
       if (scope) return scope;
@@ -454,6 +507,15 @@ function responseSources(qr: any, ctx: ResolveCtx, forms: any[]): Source[] {
   const spaceIds = [qr.subject?.reference?.replace(/^Group\//, ""), ...(f?.useContext || []).map((u: any) => u.valueReference?.reference?.replace(/^Group\//, ""))];
   return [{
     id: qr.id, ref: `QuestionnaireResponse/${qr.id}`, href: `/responses/${qr.id}`,
+    refs(field) {
+      switch (field?.toLowerCase()) {
+        case undefined: return refs("response", [qr.id]);
+        case "author": return refs("person", [author]);
+        case "form": return url ? [{ type: "form", id: f?.id ?? url, url }] : [];
+        case "space": return refs("space", [qr.subject?.reference?.startsWith("Group/") ? qr.subject.reference.slice(6) : undefined]);
+        default: return [];
+      }
+    },
     values(field) {
       if (field === "form") return V([url], { texts: [f?.title ?? ""] });
       if (field === "author") return V([author], { texts: [userName(ctx, author)] });
@@ -481,6 +543,14 @@ function formSources(q: any, ctx: ResolveCtx): Source[] {
   const owner = (q.extension || []).find((x: any) => x.url?.endsWith("/form-owner"))?.valueReference?.reference?.replace(/^Practitioner\//, "");
   return [{
     id: q.id, ref: `Questionnaire/${q.id}`, href: `/forms/${q.id}`,
+    refs(field) {
+      switch (field?.toLowerCase()) {
+        case undefined: return [{ type: "form", id: q.id, url: q.url ?? q.id }];
+        case "space": return refs("space", [sid]);
+        case "owner": return refs("person", [owner]);
+        default: return [];
+      }
+    },
     values(field) {
       if (field === "title") return words(q.title);
       if (field === "space") return V([sid, space?.key]);
@@ -508,6 +578,13 @@ function personSources(p: any, ctx: ResolveCtx): Source[] {
   const memberships = ctx.spaces.flatMap((s) => (s.raw?.member || []).filter((m: any) => m.entity?.reference === `Practitioner/${p.id}`).map((m: any) => ({ s, roles: (m.extension || []).filter((x: any) => x.url === CAT_EXT_GROUP.memberRole).map((x: any) => x.valueCode as string) })));
   return [{
     id: p.id, ref: `Practitioner/${p.id}`, href: `/issues?q=${encodeURIComponent(`assignee = ${login ?? p.id} ORDER BY updated DESC`)}`,
+    refs(field) {
+      switch (field?.toLowerCase()) {
+        case undefined: return refs("person", [p.id]);
+        case "space": return refs("space", memberships.map((m) => m.s.id));
+        default: return [];
+      }
+    },
     values(field) {
       if (field === "name") return words(name);
       if (field === "login") return V([login]);
@@ -527,42 +604,48 @@ function personSources(p: any, ctx: ResolveCtx): Source[] {
   }];
 }
 
-/** The search for a kind, from the parameters its top-level clauses give. */
-function searchFor(kind: EmbedKind, params: string[]): string {
+/** The search for a kind, from the parameters its top-level clauses give. `lean`: only what a count checks. */
+function searchFor(kind: EmbedKind, params: string[], lean = false): string {
   const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${MAX_ROWS}`].join("&")}`;
   const pages = [`type=${enc(`${CS_WIKI}|wiki-page`)}`, "status=final,amended"];
   switch (kind) {
     // Only what lists show: the properties are stamped extensions, so the page bodies stay on the server.
     case "pages": return q("Composition", [...pages, "_elements=id,title,subject,category,extension,attester"]);
     case "actions": return q("Composition", [...pages, ...(params.some((p) => p.startsWith("action-")) ? [] : ["action-done=true,false"]), "_elements=id,title,subject,category,extension"]);
-    case "responses": return q("QuestionnaireResponse", ["_sort=-authored"]);
+    case "responses": return q("QuestionnaireResponse", lean ? ["_elements=questionnaire,subject,author,status,authored"] : ["_sort=-authored"]);
     case "forms": return q("Questionnaire", ["_elements=id,url,name,title,status,version,useContext,extension,meta"]);
     default: return q("Practitioner", ["_elements=id,name,telecom,extension"]);
   }
 }
 
-async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
-  const def = LIST_KINDS[e.kind];
-  const parsed = parseQuery([e.query, e.order].filter(Boolean).join(" "));
-  const root = parsed.root ? pushNot(parsed.root) : null;
+/**
+ * A query's rows before the per-row check: the names in it resolved, the search narrowed with its
+ * top-level clauses, run, and each resource turned into a Source. `preset`: clauses whose values are
+ * already resolved (a count column's `row` clauses, given every row's values); `lean`: a count's
+ * smaller search (responses without their answers and forms).
+ */
+async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx, io: IO, opts: { preset?: Map<Clause, string[]>; max?: number; lean?: boolean } = {}) {
+  const def = LIST_KINDS[kind];
   const field = (name: string) => def.fields.find((f) => f.name === name);
   // Resolve every name in the query (spaces, people, pages, templates, forms) once.
-  const resolved = new Map<Clause, string[]>();
+  const resolved = new Map<Clause, string[]>(opts.preset ?? []);
   const person = personLookup(ctx.users, ctx.me);
   for (const c of clausesOf(root)) {
     const f = field(c.field);
     if (!f && !def.free) throw new Error(`Unknown field “${c.field}” for ${def.plural}; try ${def.fields.map((x) => x.name).join(", ")}`);
     if (f && !f.ops.some((o) => o.toLowerCase() === c.op)) throw new Error(`${c.field} supports ${f.ops.join(", ")}`);
+    if (resolved.has(c)) continue;
     if (f?.resolve) resolved.set(c, await Promise.all(c.values.map((v) => resolveValue(f.resolve!, v, ctx, io))));
     else if (!f && def.free === "property") resolved.set(c, c.values.map((v) => (v.startsWith("@") || /^me$/i.test(v) ? person(v) ?? v : v)));
   }
-  // Narrow the search with the top-level clauses that have a parameter.
+  // Narrow the search with the top-level clauses that have a parameter (and a short list of values).
   const params: string[] = [];
   const tops = topClauses(root);
-  const paired = def.pair && def.pair.fields.map((n) => tops.find((c) => c.field === n && isEq(c.op)));
+  const usable = (c: Clause) => { const n = (resolved.get(c) ?? c.values).length; return n > 0 && n <= 100; };
+  const paired = def.pair && def.pair.fields.map((n) => tops.find((c) => c.field === n && isEq(c.op) && usable(c)));
   if (def.pair && paired?.every(Boolean)) params.push(def.pair.param(resolved.get(paired[0]!) ?? paired[0]!.values, resolved.get(paired[1]!) ?? paired[1]!.values));
   for (const c of tops) {
-    if (paired?.every(Boolean) && paired.includes(c)) continue;
+    if ((paired?.every(Boolean) && paired.includes(c)) || !usable(c)) continue;
     const f = field(c.field);
     const vals = resolved.get(c) ?? c.values;
     const p = f?.param?.(c.op, vals);
@@ -572,55 +655,242 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
       params.push(`property=${vals.map((v, k) => `${enc(propSystem(propKey(c.field)))}|${enc(token(v, c.values[k]))}`).join(",")}`);
     }
   }
-  if (e.kind === "responses" && !params.some((p) => /^(questionnaire|author)=/.test(p))) {
+  if (kind === "responses" && !params.some((p) => /^(questionnaire|author)=/.test(p))) {
     // Without a form or an author the search is every response on the server: narrow by space.
-    const sp = topClauses(root).find((c) => c.field === "space" && isEq(c.op));
+    const sp = tops.find((c) => c.field === "space" && isEq(c.op) && usable(c));
     if (!sp) throw new Error("A responses list needs a form (form = \"Name\"), a space or an author");
     params.push(`subject=${resolved.get(sp)!.map((id) => `Group/${id}`).join(",")}`);
   }
-  const search = searchFor(e.kind, params);
-  const { resources, more } = await fetchAll(io, search, e.kind === "people" ? 2000 : MAX_ROWS);
+  const search = searchFor(kind, params, opts.lean);
+  const { resources, more } = await fetchAll(io, search, opts.max ?? (kind === "people" ? 2000 : MAX_ROWS));
   let sources: Source[];
-  if (e.kind === "pages") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => pageSources(c, ctx));
-  else if (e.kind === "actions") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => actionSources(c, ctx));
-  else if (e.kind === "responses") {
-    const urls = [...new Set(resources.map((r) => (r.questionnaire ?? "").split("|")[0]).filter(Boolean))];
+  if (kind === "pages") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => pageSources(c, ctx));
+  else if (kind === "actions") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => actionSources(c, ctx));
+  else if (kind === "responses") {
+    const urls = opts.lean ? [] : [...new Set(resources.map((r) => (r.questionnaire ?? "").split("|")[0]).filter(Boolean))];
     const forms = urls.length ? (await fetchAll(io, `Questionnaire?url=${urls.map(enc).join(",")}&_elements=id,url,title,version,useContext&_count=200`, 500)).resources : [];
     sources = resources.flatMap((r) => responseSources(r, ctx, forms));
-  } else if (e.kind === "forms") {
+  } else if (kind === "forms") {
     const latest = new Map<string, any>();
     for (const q of resources) { const cur = latest.get(q.url ?? q.id); if (!cur || (parseInt(q.version ?? "1") || 1) > (parseInt(cur.version ?? "1") || 1)) latest.set(q.url ?? q.id, q); }
     sources = [...latest.values()].flatMap((q) => formSources(q, ctx));
   } else sources = resources.flatMap((p) => personSources(p, ctx));
+  return { sources, resolved, search, more };
+}
+
+async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
+  const def = LIST_KINDS[e.kind];
+  const parsed = parseQuery([e.query, e.order].filter(Boolean).join(" "));
+  const root = parsed.root ? pushNot(parsed.root) : null;
+  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io);
   const { columns, notes } = columnsFor(e, def);
-  const rows: Row[] = sources.filter((s) => check(root, s, resolved)).map((s) => ({
+  const matched = sources.filter((s) => check(root, s, resolved));
+  const counted = await countColumns(e.kind, columns, matched.map((s) => (f?: string) => s.refs(f)), ctx, io);
+  const rows: Row[] = matched.map((s, k) => ({
     id: s.id, ref: s.ref, href: s.href, ...(s.done != null ? { done: s.done } : {}),
-    cells: Object.fromEntries(columns.map((c) => [c.id, s.cell(c)])),
+    cells: Object.fromEntries(columns.map((c) => [c.id, c.count ? counted.cell(c, k) : s.cell(c)])),
   }));
   sortRows(rows, parsed.order, columns, def);
-  return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, searches: [search], notes };
+  return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
+}
+
+// ---------- count columns ----------
+// `count(<kind> where <query>)` on a show line: for each row, how many <kind> match the query, where
+// the query names the row as `row` (the row itself) or `row.<field>` (a space, person, page or form
+// the row names; KindDef.row). One search per column for the whole list, never one per row: each
+// `row` clause is given every row's values at once (narrowing the search, e.g.
+// QuestionnaireResponse?subject=Group/a,Group/b,…), at most MAX_COUNTED items are read with only
+// the elements the check needs, and the items are grouped by row here.
+
+/** The issue fields a count can compare with the row, and what they take. */
+const ISSUE_JOIN: Record<string, RefType> = { space: "space", project: "space", assignee: "person", reporter: "person" };
+const ROW_VALUE = /^row(?:\.(.+))?$/i;
+const NOUN_OF: Record<RefType, string> = { space: "a space", person: "a person", page: "a page", form: "a form", response: "a response", issue: "an issue" };
+
+/** The fields of a kind that a count can compare with the row, with what each takes. */
+export const joinFields = (kind: EmbedKind): { name: string; type: RefType }[] => (kind === "issues"
+  ? Object.entries(ISSUE_JOIN).map(([name, type]) => ({ name, type }))
+  : LIST_KINDS[kind].fields.flatMap((f) => (f.resolve && REF_OF[f.resolve] ? [{ name: f.name, type: REF_OF[f.resolve]! }] : [])));
+
+export interface CountJoin { clause: Clause; rowField?: string; accepts: RefType; top: boolean }
+export interface CountPlan { kind: EmbedKind; root: Node | null; joins: CountJoin[] }
+
+/**
+ * Check a count column against the list it is in (the editor and the resolver share this): its kind,
+ * its query, and that each `row` clause compares a field with something the row names of the same
+ * type. Throws a readable message.
+ */
+export function planCount(outer: EmbedKind, spec: CountSpec): CountPlan {
+  if (spec.problem) throw new Error(spec.problem);
+  if (!isEmbedKind(spec.kind)) throw new Error(`“${spec.kind}” is not a list kind; count ${EMBED_KINDS.join(", ")}${/^comments?$/.test(spec.kind) ? " (comments are not a list kind)" : ""}`);
+  const kind = spec.kind;
+  const def = LIST_KINDS[kind], outerDef = LIST_KINDS[outer];
+  const parsed = parseQuery(spec.where);
+  if (parsed.order.length) throw new Error("A count has no ORDER BY");
+  const root = parsed.root ? pushNot(parsed.root) : null;
+  const tops = topClauses(root);
+  const joins: CountJoin[] = [];
+  const fieldNames = kind === "issues" ? ISSUE_FIELDS.map((f) => f.name) : def.fields.map((f) => f.name);
+  for (const c of clausesOf(root)) {
+    if (!fieldNames.includes(c.field) && !(kind !== "issues" && def.free)) throw new Error(`Unknown field “${c.field}” for ${def.plural}; try ${fieldNames.slice(0, 10).join(", ")}`);
+    if (!c.values.some((v) => ROW_VALUE.test(v))) continue;
+    if (c.values.length > 1 || !["=", "!="].includes(c.op)) throw new Error(`Compare with the row using = or != (${c.field} ${c.op} …)`);
+    const accepts = kind === "issues" ? ISSUE_JOIN[c.field] : REF_OF[def.fields.find((f) => f.name === c.field)?.resolve as Resolver];
+    const joinable = kind === "issues" ? Object.keys(ISSUE_JOIN) : def.fields.filter((f) => f.resolve && REF_OF[f.resolve]).map((f) => f.name);
+    if (!accepts) throw new Error(`${def.plural} cannot compare ${c.field} with the row; compare ${joinable.join(", ")}`);
+    if (kind === "issues" && (c.op !== "=" || !tops.includes(c))) throw new Error("In an issues count, compare with the row using = in a clause joined by AND");
+    const rowField = ROW_VALUE.exec(c.values[0])![1]?.trim();
+    const type: RefType | undefined = !rowField ? outerDef.row.self
+      : outerDef.row.refs.find((r) => r.name.toLowerCase() === rowField.toLowerCase())?.type ?? (outer === "pages" ? "person" : undefined);
+    if (!type) throw new Error(`row.${rowField}: a row of ${outerDef.plural} names ${outerDef.row.refs.map((r) => r.name).join(", ")} (or row, the ${outerDef.noun} itself)`);
+    if (type !== accepts) throw new Error(`${c.field} takes ${NOUN_OF[accepts]}, and ${rowField ? `row.${rowField}` : "row"} is ${NOUN_OF[type]}${accepts === "space" ? "; try row.space" : ""}`);
+    joins.push({ clause: c, rowField, accepts, top: tops.includes(c) });
+  }
+  if (!joins.length) throw new Error(`A count names the row it counts for, e.g. count(${kind} where space = row.space)`);
+  return { kind, root, joins };
+}
+
+/** A count column's default name: its kind ("Responses"), numbered when two columns would share it. */
+export function countLabel(spec: CountSpec, columns: Column[]): string {
+  const base = spec.label ?? (isEmbedKind(spec.kind) ? LIST_KINDS[spec.kind].plural.replace(/^./, (x) => x.toUpperCase()) : spec.kind);
+  let label = base;
+  for (let n = 2; columns.some((c) => c.label.toLowerCase() === label.toLowerCase()); n++) label = `${base} (${n})`;
+  return label;
+}
+
+/** A row's reference as the counted kind's field compares it (a form by its url, an issue's space by its key). */
+function joinValue(ref: Ref, accepts: RefType, kind: EmbedKind, ctx: ResolveCtx): string | undefined {
+  if (ref.type !== accepts) return undefined;
+  if (accepts === "form") return ref.url ?? ref.id;
+  if (accepts === "space" && kind === "issues") return ctx.spaces.find((s) => s.id === ref.id)?.key;
+  return ref.id;
+}
+
+/** A query tree as text again (the issue compiler reads text). */
+const qv = (v: string) => (/^[\w.@-]+$/.test(v) && !/^(and|or|not|in|is|empty|this)$/i.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
+function nodeText(n: Node): string {
+  if (n.kind === "not") return `NOT (${nodeText(n.item)})`;
+  if (n.kind !== "clause") return n.items.map((x) => `(${nodeText(x)})`).join(` ${n.kind.toUpperCase()} `);
+  if (n.op === "in" || n.op === "not in") return `${n.field} ${n.op.toUpperCase()} (${n.values.map(qv).join(", ")})`;
+  if (n.op === "is empty" || n.op === "is not empty") return `${n.field} ${n.op.toUpperCase()}`;
+  return `${n.field} ${n.op} ${qv(n.values[0])}`;
+}
+function replaceClauses(n: Node | null, swap: Map<Clause, Node | null>): Node | null {
+  if (!n) return null;
+  if (n.kind === "clause") return swap.has(n) ? swap.get(n)! : n;
+  if (n.kind === "not") { const x = replaceClauses(n.item, swap); return x && { kind: "not", item: x }; }
+  const items = n.items.map((x) => replaceClauses(x, swap)).filter((x): x is Node => Boolean(x));
+  return items.length === 0 ? null : items.length === 1 ? items[0] : { kind: n.kind, items };
+}
+
+interface Counted { counts: number[]; search?: string; truncated: boolean }
+
+async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: string) => Ref[])[], ctx: ResolveCtx, io: IO): Promise<Counted> {
+  const { kind, root, joins } = planCount(outer, spec);
+  // Each row's values for each `row` clause, and all rows' values together.
+  const perRow = joins.map((j) => rows.map((r) => [...new Set(r(j.rowField).map((ref) => joinValue(ref, j.accepts, kind, ctx)).filter((v): v is string => Boolean(v)))]));
+  const union = perRow.map((xs) => [...new Set(xs.flat())]);
+  if (!rows.length || joins.some((j, i) => j.top && j.clause.op === "=" && !union[i].length)) return { counts: rows.map(() => 0), truncated: false };
+  if (kind === "issues") {
+    const swap = new Map<Clause, Node | null>(joins.map((j, i) => [j.clause, { kind: "clause", field: j.clause.field, op: "in", values: union[i] }]));
+    const text = nodeText(replaceClauses(root, swap)!);
+    const compiled = compileQuery(text, await issueQueryCtx(text, ctx, io));
+    const paths = (compiled.branches ?? [compiled.query]).map((p) => `${p}&_elements=groupIdentifier,owner,requester&_count=${MAX_ROWS}`);
+    const got = await Promise.all(paths.map((p) => fetchAll(io, p, MAX_COUNTED)));
+    const tasks = [...new Map(got.flatMap((g) => g.resources).map((t) => [t.id, t])).values()];
+    const val = (t: any, f: string) => (ISSUE_JOIN[f] === "space" ? t.groupIdentifier?.value : (f === "assignee" ? t.owner : t.requester)?.reference?.replace(/^Practitioner\//, ""))?.toLowerCase();
+    const counts = rows.map((_, k) => tasks.filter((t) => joins.every((j, i) => perRow[i][k].some((v) => v.toLowerCase() === val(t, j.clause.field)))).length);
+    return { counts, search: paths[0], truncated: got.some((g) => g.more) };
+  }
+  const def = LIST_KINDS[kind];
+  // Responses are read without their answers unless the query asks about one (or a form's title).
+  const lean = kind === "responses" && clausesOf(root).every((c) => def.fields.some((f) => f.name === c.field) && !(c.field === "form" && c.op === "~"));
+  const preset = new Map<Clause, string[]>(joins.map((j, i) => [j.clause, union[i]]));
+  const { sources, resolved, search, more } = await fetchSources(kind, root, ctx, io, { preset, max: MAX_COUNTED, lean });
+  let counts: number[];
+  if (joins.every((j) => j.top && j.clause.op === "=")) {
+    // The usual case: check the rest of the query once, then index the items by each `row` field's values.
+    const rest = replaceClauses(root, new Map(joins.map((j) => [j.clause, null])));
+    const pass = sources.filter((s) => check(rest, s, resolved));
+    const index = joins.map((j) => {
+      const m = new Map<string, Set<number>>();
+      pass.forEach((s, n) => { for (const t of s.values(j.clause.field)?.tokens ?? []) { if (!m.has(t)) m.set(t, new Set()); m.get(t)!.add(n); } });
+      return m;
+    });
+    counts = rows.map((_, k) => {
+      let hit: Set<number> | undefined;
+      joins.forEach((_j, i) => {
+        const here = new Set<number>();
+        for (const v of perRow[i][k]) for (const n of index[i].get(v.toLowerCase()) ?? []) here.add(n);
+        hit = hit ? new Set([...hit].filter((n) => here.has(n))) : here;
+      });
+      return hit?.size ?? 0;
+    });
+  } else {
+    counts = rows.map((_, k) => {
+      const r = new Map(resolved);
+      joins.forEach((j, i) => r.set(j.clause, perRow[i][k]));
+      return sources.filter((s) => check(root, s, r)).length;
+    });
+  }
+  return { counts, search, truncated: more };
+}
+
+/** Every count column of a list, in parallel; a mistake in one is a note, and its cells stay empty. */
+async function countColumns(outer: EmbedKind, columns: Column[], rows: ((field?: string) => Ref[])[], ctx: ResolveCtx, io: IO) {
+  const cols = columns.filter((c) => c.count);
+  const done = await Promise.all(cols.map((c) => countOne(outer, c.count!, rows, ctx, io).catch((err: any) => String(err?.message ?? err))));
+  const by = new Map<string, Counted>();
+  const notes: string[] = [];
+  cols.forEach((c, i) => {
+    const d = done[i];
+    if (typeof d === "string") notes.push(`${c.label}: ${d}`);
+    else {
+      by.set(c.id, d);
+      if (d.truncated) notes.push(`${c.label}: counts stop at ${MAX_COUNTED} ${isEmbedKind(c.count!.kind) ? LIST_KINDS[c.count!.kind].plural : "items"}; narrow the count`);
+    }
+  });
+  return {
+    searches: [...by.values()].flatMap((d) => (d.search ? [d.search] : [])),
+    notes,
+    cell(c: Column, k: number): Cell { const n = by.get(c.id)?.counts[k]; return n == null ? none : cell(String(n), { kind: "count", sort: n }); },
+  };
 }
 
 // ---------- issues ----------
-async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
-  const def = LIST_KINDS.issues;
+async function issueQueryCtx(src: string, ctx: ResolveCtx, io: IO) {
   const person = personLookup(ctx.users, ctx.me);
-  const src = [e.query, e.order].filter(Boolean).join(" ");
   // Sprint names need the sprints; read them only when the query names one.
   let sprints: { id: string; name: string }[] = [];
-  if (/\bsprint\b/i.test(e.query)) sprints = (await fetchAll(io, `Basic?code=${enc(`${CS_KIND}|sprint`)}&_elements=id,code&_count=500`, 500)).resources.map((b: any) => ({ id: b.id, name: b.code?.text ?? b.id }));
-  const compiled = compileQuery(src, {
-    me: ctx.me ?? "", thisSpace: ctx.spaces.find((s) => s.id === ctx.page?.space)?.key, userByName: (s) => person(s),
-    sprintByName: (s) => sprints.find((x) => x.name.toLowerCase() === s.toLowerCase())?.id,
+  if (/\bsprint\b/i.test(src)) sprints = (await fetchAll(io, `Basic?code=${enc(`${CS_KIND}|sprint`)}&_elements=id,code&_count=500`, 500)).resources.map((b: any) => ({ id: b.id, name: b.code?.text ?? b.id }));
+  return {
+    me: ctx.me ?? "", thisSpace: ctx.spaces.find((s) => s.id === ctx.page?.space)?.key, userByName: (s: string) => person(s),
+    sprintByName: (s: string) => sprints.find((x) => x.name.toLowerCase() === s.toLowerCase())?.id,
     issueIdByKey: () => undefined,
-  });
+  };
+}
+
+async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
+  const def = LIST_KINDS.issues;
+  const src = [e.query, e.order].filter(Boolean).join(" ");
+  const compiled = compileQuery(src, await issueQueryCtx(e.query, ctx, io));
   const run = await runCompiled(compiled, { get: (p) => io.get(p), all: async (p) => (await fetchAll(io, p, 1000)).resources }, MAX_ROWS);
   const issues: Issue[] = (run.bundle?.entry || []).map((x: any) => taskToIssue(x.resource));
   const { columns, notes } = columnsFor(e, def);
-  const rows: Row[] = issues.map((i) => {
+  const counted = await countColumns("issues", columns, issues.map((i) => (f?: string) => {
+    switch (f?.toLowerCase()) {
+      case undefined: return refs("issue", [i.id]);
+      case "space": return refs("space", [ctx.spaces.find((s) => s.key.toLowerCase() === i.space.toLowerCase())?.id]);
+      case "assignee": return refs("person", [i.assignee]);
+      case "reporter": return refs("person", [i.reporter]);
+      default: return [];
+    }
+  }), ctx, io);
+  const rows: Row[] = issues.map((i, k) => {
     const done = i.column === "done";
-    const c = (id: string): Cell => {
-      switch (id) {
+    const c = (col: Column): Cell => {
+      if (col.count) return counted.cell(col, k);
+      switch (col.id) {
         case "key": return cell(i.key, { kind: "key", href: `/browse/${i.key}`, done, sort: `${i.space}-${String(i.key.split("-").pop()).padStart(8, "0")}` });
         case "summary": return cell(i.summary, { kind: "title", href: `/browse/${i.key}` });
         case "status": return cell(done && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution)! : COLUMNS.find((x) => x.id === i.column)?.name ?? i.column, { kind: "status", done, sort: COLUMNS.findIndex((x) => x.id === i.column) });
@@ -637,10 +907,10 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
         default: return none;
       }
     };
-    return { id: i.id, ref: `Task/${i.id}`, href: `/browse/${i.key}`, cells: Object.fromEntries(columns.map((col) => [col.id, c(col.id)])) };
+    return { id: i.id, ref: `Task/${i.id}`, href: `/browse/${i.key}`, cells: Object.fromEntries(columns.map((col) => [col.id, c(col)])) };
   });
   const total = typeof run.bundle?.total === "number" ? run.bundle.total : rows.length;
-  return { kind: "issues", columns, rows, total, truncated: total > rows.length, searches: compiled.branches ? [...compiled.branches, compiled.query] : [compiled.query], notes };
+  return { kind: "issues", columns, rows, total, truncated: total > rows.length, searches: [...counted.searches, ...(compiled.branches ? [...compiled.branches, compiled.query] : [compiled.query])], notes: [...notes, ...counted.notes] };
 }
 
 /** Resolve one live list. Never throws: an error in the query comes back as `error`. */

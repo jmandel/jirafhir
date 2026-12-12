@@ -7,6 +7,9 @@ import { stampPage } from "./stamp";
 import { compileQuery, parseQuery } from "../query";
 import { pageComposition, markdownToSections } from "../wiki/model";
 import { renderBlocks } from "./render";
+import { checkPage, pageCompletion, type EditorVocab } from "./editor";
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
 
 const users = [{ id: "u-anne", name: "Anne Example", login: "anne" }, { id: "u-bob", name: "Bob Builder", login: "bob" }];
 const person = (h: string) => users.find((u) => u.login === h.replace(/^@/, "") || u.name.toLowerCase() === h.toLowerCase())?.id;
@@ -233,5 +236,112 @@ describe("live lists: the resolver", () => {
     const out = await renderBlocks('```pages\nfrom template "Track page"\n```\n\n![[Antitrust statement#Scope]]\n\n![[Nowhere]]', { id: "ev", subject: { reference: "Group/g-ev" } }, ctx, io);
     expect(out.embeds[0].result.rows.length).toBe(2);
     expect(out.transclusions.map((t) => t.markdown ?? t.missing)).toEqual(["Be nice.", "No page “Nowhere”"]);
+  });
+});
+
+// ---------- count columns ----------
+describe("live lists: count columns", () => {
+  const qrs = [
+    { resourceType: "QuestionnaireResponse", id: "r1", questionnaire: "https://x/Questionnaire/sia-participation|1", subject: { reference: "Group/g-sia" }, author: { reference: "Practitioner/u-anne" }, status: "completed" },
+    { resourceType: "QuestionnaireResponse", id: "r2", questionnaire: "https://x/Questionnaire/sia-participation|1", subject: { reference: "Group/g-sia" }, author: { reference: "Practitioner/u-bob" }, status: "completed" },
+    { resourceType: "QuestionnaireResponse", id: "r3", questionnaire: "https://x/Questionnaire/fc-participation|1", subject: { reference: "Group/g-fc" }, author: { reference: "Practitioner/u-bob" }, status: "completed" },
+  ];
+  const forms = [
+    { resourceType: "Questionnaire", id: "sia-participation", url: "https://x/Questionnaire/sia-participation", title: "SMART Imaging: participation", status: "active", version: "1" },
+    { resourceType: "Questionnaire", id: "fc-participation", url: "https://x/Questionnaire/fc-participation", title: "FHIRcast: participation", status: "active", version: "1" },
+    { resourceType: "Questionnaire", id: "survey", url: "https://x/Questionnaire/survey", title: "Survey", status: "active", version: "1" },
+  ];
+  const tasks = [["SIA-1", "SIA", "todo"], ["SIA-2", "SIA", "done"], ["FC-1", "FC", "todo"], ["PCT-1", "PCT", "todo"]].map(([key, space, col], n) => ({ resourceType: "Task", id: `t${n}`, identifier: [{ system: "x", value: key }], groupIdentifier: { value: space }, owner: { reference: "Practitioner/u-anne" }, businessStatus: { coding: [{ code: col }] } }));
+  const linker = page("lk", "Notes", "g-sia", "Notes");
+  const io = (log: string[]): IO => ({
+    async get(path: string) {
+      log.push(path);
+      const q = new URLSearchParams(path.split("?")[1] ?? "");
+      if (path.startsWith("QuestionnaireResponse?")) {
+        let xs = qrs;
+        if (q.get("subject")) xs = xs.filter((r) => q.get("subject")!.split(",").includes(r.subject.reference));
+        if (q.get("questionnaire")) xs = xs.filter((r) => q.get("questionnaire")!.split(",").includes(r.questionnaire.split("|")[0]));
+        return { entry: xs.map((resource) => ({ resource })) };
+      }
+      if (path.startsWith("Questionnaire?")) return { entry: forms.map((resource) => ({ resource })) };
+      if (path.startsWith("Task?")) {
+        const g = q.get("group-identifier")?.split(",") ?? [];
+        return { entry: tasks.filter((t) => !g.length || g.includes(t.groupIdentifier.value)).map((resource) => ({ resource })) };
+      }
+      if (path.startsWith("Composition?") && q.get("link-target")) {
+        const want = q.get("link-target")!.split(",");
+        const linked = { ...linker, extension: [...(linker.extension || []), ...want.map((t) => ({ url: "https://stoke.exe.xyz/fhir/StructureDefinition/issue-link", extension: [{ url: "type", valueCode: "links to" }, { url: "target", valueReference: { reference: t } }] }))] };
+        return { entry: [{ resource: linked }] };
+      }
+      return fakeIO([]).get(path);
+    },
+  });
+  test("sign-ups per track: one search for the whole list, grouped by row; sortable; in CSV", async () => {
+    const log: string[] = [];
+    const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nORDER BY Sign-ups DESC\nshow title, count(responses where space = row.space) as Sign-ups\n```'), ctx, io(log));
+    expect(r.error).toBeUndefined();
+    expect(r.notes).toEqual([]);
+    expect(r.columns.map((c) => c.label)).toEqual(["Title", "Sign-ups"]);
+    expect(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text])).toEqual([["SMART Imaging", "2"], ["FHIRcast", "1"]]);
+    const counts = log.filter((l) => l.startsWith("QuestionnaireResponse?"));
+    expect(counts.length).toBe(1);
+    expect(counts[0]).toContain("subject=Group/g-");
+    expect(counts[0]).toContain("_elements=questionnaire,subject,author,status,authored");
+    expect(r.searches.length).toBe(2);
+    expect(resultCsv(r)).toBe("Title,Sign-ups\nSMART Imaging,2\nFHIRcast,1\n");
+  });
+  test("issues per space with a condition; commas inside the count; a default label", async () => {
+    const log: string[] = [];
+    const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nshow title, count(issues where space = row.space AND status in (Done, "In Review"))\n```'), ctx, io(log));
+    expect(r.error).toBeUndefined();
+    expect(r.notes).toEqual([]);
+    expect(r.columns.map((c) => c.label)).toEqual(["Title", "Issues"]);
+    expect(Object.fromEntries(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]))).toEqual({ "SMART Imaging": "2", FHIRcast: "1" });
+    const t = log.filter((l) => l.startsWith("Task?"));
+    expect(t.length).toBe(1);
+    expect(decodeURIComponent(t[0])).toMatch(/group-identifier=(FC,SIA|SIA,FC)/);
+    expect(t[0]).toContain("_elements=groupIdentifier,owner,requester");
+  });
+  test("pages that link to each row; responses per form", async () => {
+    const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nshow title, count(pages where links = row) as Linked from\n```'), ctx, io([]));
+    expect(r.notes).toEqual([]);
+    expect(r.rows.map((x) => x.cells["count:1"].text)).toEqual(["1", "1"]);
+    const f = await resolveEmbed(embed("```forms\nshow title, count(responses where form = row) as Responses\n```"), ctx, io([]));
+    expect(f.error).toBeUndefined();
+    expect(f.notes).toEqual([]);
+    expect(Object.fromEntries(f.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]))).toEqual({ "SMART Imaging: participation": "2", "FHIRcast: participation": "1", Survey: "0" });
+  });
+  test("mistakes are notes on the column, the list still shows", async () => {
+    const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nshow title, count(comments where about = row), count(responses where author = row.space), count(responses where space = row.colour)\n```'), ctx, io([]));
+    expect(r.rows.length).toBe(2);
+    expect(r.notes[0]).toMatch(/comments are not a list kind/);
+    expect(r.notes[1]).toMatch(/author takes a person, and row.space is a space/);
+    expect(r.notes[2]).toMatch(/space takes a space, and row.colour is a person/);
+    expect(r.rows[0].cells["count:1"].text).toBe("—");
+  });
+  const vocab: EditorVocab = {
+    spaces: [{ key: "SIA", name: "SMART Imaging" }], users: users.map((u) => ({ ...u })), forms: [], pages: [], helpHref: "/help/pages",
+    templates: [{ id: "tpl", title: "Track page", schema: [{ label: "Leads", key: "leads", type: "people" }] }],
+  };
+  test("the editor checks count columns as you type", () => {
+    const md = '```pages\nfrom template "Track page"\nshow title, count(responses where space = row.space) as Sign-ups, count(responses where author = row.space), count(nope where x = row)\n```';
+    const d = checkPage(md, vocab);
+    expect(d.map((x) => md.slice(x.from, x.to))).toEqual(["count(responses where author = row.space)", "count(nope where x = row)"]);
+    expect(d[0].message).toMatch(/author takes a person/);
+    expect(d[1].message).toMatch(/not a list kind/);
+  });
+  test("the editor completes inside count(…): kinds, then fields, then row values of the right type", () => {
+    const at = (text: string) => {
+      const md = `\`\`\`pages\nfrom template "Track page"\nshow title, ${text}\n\`\`\``;
+      const pos = md.indexOf(text) + text.length;
+      return pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), pos, true))?.options.map((o) => o.label) ?? [];
+    };
+    expect(at("cou")).toContain("count(");
+    expect(at("count(resp")).toContain("responses");
+    expect(at("count(responses where sp")).toContain("space");
+    const vals = at("count(responses where space = ");
+    expect(vals).toContain("row.space");
+    expect(vals).not.toContain("row.Leads");
+    expect(at("count(responses where author = ")).toContain("row.Leads");
   });
 });

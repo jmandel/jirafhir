@@ -72,6 +72,57 @@ export function splitRef(ref: string): { page: string; section?: string } {
   return { page, ...(section ? { section } : {}) };
 }
 
+/** Split on commas outside parentheses and quotes (a show line: `title, count(issues where status in (A, B))`). */
+export function splitTop(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0, quote = "", cur = "";
+  for (const ch of s) {
+    if (quote) { if (ch === quote) quote = ""; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) { out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+/**
+ * A count column on a `show` line: `count(<kind> where <query>)`, optionally `as <Label>`. The
+ * query names the row it counts for as `row` (the row itself) or `row.<field>`.
+ */
+export interface CountSpec {
+  kind: string; where: string; label?: string;
+  /** What is wrong with how it is written (no closing parenthesis, text after it that is not `as …`). */
+  problem?: string;
+}
+/** Most count columns in one list (each is one more search). */
+export const MAX_COUNTS = 4;
+/** Most items one count column reads; past it the counts stop, with a note. */
+export const MAX_COUNTED = 1000;
+export function countSpec(col: string): CountSpec | undefined {
+  const s = col.trim();
+  const m = /^count\s*\(/i.exec(s);
+  if (!m) return undefined;
+  let depth = 0, quote = "", end = -1;
+  for (let i = m[0].length - 1; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) { if (ch === quote) quote = ""; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")" && --depth === 0) { end = i; break; }
+  }
+  const inner = s.slice(m[0].length, end < 0 ? s.length : end).trim();
+  const rest = end < 0 ? "" : s.slice(end + 1).trim();
+  const w = /^([A-Za-z]+)(?:\s+where\s+([\s\S]*))?$/i.exec(inner);
+  const label = /^as\s+(.+)$/i.exec(rest)?.[1]?.trim().replace(/^["']|["']$/g, "");
+  const problem = end < 0 ? "count( is not closed" : rest && !label ? `Write the column name as “as Name” (got “${rest}”)` : !w?.[2] ? "Write count(<kind> where <query>), e.g. count(responses where space = row.space)" : undefined;
+  return { kind: (w?.[1] ?? inner.split(/\s/)[0] ?? "").toLowerCase(), where: w?.[2]?.trim() ?? "", ...(label ? { label } : {}), ...(problem ? { problem } : {}) };
+}
+/** The list kinds a list's count columns read (the list refreshes when they change). */
+export const countKindsOf = (e: Embed): EmbedKind[] => (e.show ?? []).flatMap((n) => { const c = countSpec(n); return c && isEmbedKind(c.kind) ? [c.kind] : []; });
+
 /** The body of a live list: its query lines, ORDER BY and show line. */
 export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "order" | "show" | "showSpans"> {
   const parts: string[] = [];
@@ -86,7 +137,7 @@ export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" 
       const kw = raw.search(/show\b/i) + 4;
       const start = at + kw + (raw.slice(kw).length - raw.slice(kw).trimStart().length);
       let off = 0;
-      for (const piece of (sm[1] ?? "").split(",")) {
+      for (const piece of splitTop(sm[1] ?? "")) {
         const name = piece.trim();
         const lead = piece.length - piece.trimStart().length;
         if (name) { show.push(name); showSpans.push({ name, from: start + off + lead, to: start + off + lead + name.length }); }

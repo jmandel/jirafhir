@@ -12,6 +12,7 @@ import { participationUrl } from "../src/connectathon/questionnaires";
 import { homePageId } from "../src/connectathon/pages";
 import { CS_WIKI, EXT_PAGE, compositionToPage, draftComposition, draftIdOf, markdownToSections, pageComposition } from "../src/wiki/model";
 import { extensionParts, fhirPathPatch, fpOp } from "../src/patch";
+import { merge3 } from "../src/wiki/merge";
 import { CS_PRESENCE, presenceBundle, readPresence } from "../src/live/presence";
 import { CS_DOC, docBundle, docParams, fromBase64, readDoc } from "../src/live/doc";
 import * as Y from "yjs";
@@ -34,7 +35,7 @@ async function req(as: string | null, method: string, path: string, body?: any, 
   const text = await r.text();
   let json: any;
   try { json = text ? JSON.parse(text) : null; } catch { json = text; }
-  return { status: r.status, etag: r.headers.get("etag"), location: r.headers.get("location"), json };
+  return { status: r.status, etag: r.headers.get("etag"), location: r.headers.get("location"), headers: r.headers, json };
 }
 function expect(name: string, got: number, want: number, json?: any) {
   const ok = got === want;
@@ -592,7 +593,7 @@ console.log("# Page blocks");
   const body = [
     `Chair: @lloydbot`, "", `![[Blocks template ${stamp}#Properties]]`, "",
     "## Properties", "", "- Status: scheduled", "- Kickoff: next week", "- Room: B12", "",
-    "## Tracks", "", "```pages", `from template "Blocks template ${stamp}"`, "show title, Status, Kickoff", "```", "",
+    "## Tracks", "", "```pages", `from template "Blocks template ${stamp}"`, "show title, Status, Kickoff, count(responses where space = row.space) as Sign-ups", "```", "",
     "## Actions", "", "- [ ] @lloydbot Draft the charter by 2027-01-07", "- [ ] Bring snacks",
   ].join("\n");
   const forged = { url: `${NS}/StructureDefinition/page-property`, extension: [{ url: "key", valueCode: "forged" }, { url: "label", valueString: "Forged" }, { url: "type", valueCode: "text" }] };
@@ -634,6 +635,10 @@ console.log("# Page blocks");
   const rows = emb.filter((x: any) => x.name === "row");
   assert("…a list's FHIR search and rows (this page, made from the template)", emb.some((x: any) => x.name === "search" && /from-template:below=/.test(x.valueString)) && rows.length === 1 && rows[0].part[0].valueReference.reference === `Composition/${pg.id}`);
   assert("…a cell flags a value that does not fit", JSON.stringify(rows[0]).includes("Not a date"));
+  const signups = (await req(null, "GET", `QuestionnaireResponse?subject=Group/${SIA}&_summary=count`, undefined, { "cache-control": "no-cache" })).json.total;
+  const signupCell = rows[0].part.find((x: any) => x.name === "cell" && x.part[0].valueString === "Sign-ups")?.part.find((x: any) => x.name === "text")?.valueString;
+  assert("…a count column: one search for the list's rows, and each row's count (sign-ups: responses about the row's space)",
+    emb.some((x: any) => x.name === "column" && x.valueString === "Sign-ups") && emb.some((x: any) => x.name === "search" && x.valueString.includes(`QuestionnaireResponse?`) && x.valueString.includes(`subject=Group/${SIA}`)) && signupCell === String(signups), `${signupCell} vs ${signups}`);
   const tr = p("transclusion")[0]?.part || [];
   assert("…a transclusion's Markdown", tr.find((x: any) => x.name === "target")?.valueReference?.reference === `Composition/${tpl.id}` && /Status:/.test(tr.find((x: any) => x.name === "markdown")?.valueMarkdown ?? ""));
   expect("$render with ?draft=true", (await req(null, "POST", `Composition/${pg.id}/$render?draft=true`)).status, 200);
@@ -643,16 +648,57 @@ console.log("# Page blocks");
   const tick = (as: string | null, done: boolean) => req(as, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: itemId }, { name: "done", valueBoolean: done }] });
   expect("anonymous $tick", (await tick(null, true)).status, 401);
   expect("$tick of an item that does not exist", (await req(B, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: "nope" }, { name: "done", valueBoolean: true }] })).status, 404);
+  const md = (c: any) => compositionToPage(c).sections.map((s) => s.markdown).join("\n");
+  const draftBefore = (await req(null, "GET", `Composition/${draftId}`)).json;
   r = await tick(B, true);
   expect("$tick", r.status, 200, r.json);
-  const md = (c: any) => compositionToPage(c).sections.map((s) => s.markdown).join("\n");
   assert("…the page's line is ticked, the item done, a new version by the ticker", /- \[x\] @lloydbot Draft the charter/.test(md(r.json)) && part(ext(r.json, "action-item")[0], "done")?.valueBoolean === true && r.json.attester?.[0]?.party?.reference === `Practitioner/${B}` && r.json.author.some((a: any) => a.reference === `Practitioner/${B}`) && r.json.author.some((a: any) => a.reference === `Practitioner/${A}`));
   const dr = (await req(null, "GET", `Composition/${draftId}`)).json;
-  assert("…the draft, where that line was since edited, is left alone (the editors' text wins)", /- \[ \] @lloydbot Draft the new charter/.test(md(dr)));
+  assert("…the draft, where that line was since edited, has the same item ticked by id, the editor's wording kept", /- \[x\] @lloydbot Draft the new charter/.test(md(dr)) && !/Draft the charter/.test(md(dr)) && r.headers.get("x-stoke-tick-draft") === "ticked", `${r.headers.get("x-stoke-tick-draft")} · ${md(dr).match(/- \[.\] @lloydbot.*/)?.[0]}`);
+  assert("…as an ordinary draft write: a new version, no co-editing lineage (open editors merge it as an outside change)", Number(dr.meta.versionId) === Number(draftBefore.meta.versionId) + 1 && !(dr.extension || []).some((e: any) => e.url === EXT_PAGE.lineage));
+  {
+    // What an open editor does with it (src/wiki/coedit.ts): 3-way, from the draft it last saw to the new one, onto its unsaved text.
+    const typing = md(draftBefore).replace("- [ ] Bring snacks", "- [ ] Bring snacks and coffee");
+    const merged = merge3(md(draftBefore), typing, md(dr));
+    assert("…an editor typing elsewhere keeps their typing and gets the tick", merged.includes("- [x] @lloydbot Draft the new charter") && merged.includes("Bring snacks and coffee"), merged.match(/- \[.\].*/g)?.join(" | "));
+  }
   const tp = (await provFor(`Composition/${pg.id}`))[0];
   assert("…with a Provenance saying what was ticked, by whom", /^tick: @lloydbot Draft the charter/.test(tp?.reason?.[0]?.text ?? "") && tp.agent[0].who.reference === `Practitioner/${B}`, tp?.reason?.[0]?.text);
   assert("…and the owner's open items no longer find it", !(await found(`action-owner-done=${encodeURIComponent("https://stoke.exe.xyz/fhir/Practitioner/u-lloydbot")}|false`)).includes(pg.id));
   expect("a direct PUT of the published page is still refused", (await req(B, "PUT", `Composition/${pg.id}`, { ...r.json, title: "x" }, { "if-match": `W/"${r.json.meta.versionId}"` })).status, 403);
+  {
+    // Publishing the draft keeps the tick (before, the draft's edited line won at publish, unticked).
+    expect("publish the draft", (await req(A, "POST", `Composition/${pg.id}/$publish`)).status, 200);
+    const pub = (await req(null, "GET", `Composition/${pg.id}`, undefined, { "cache-control": "no-cache" })).json;
+    assert("…the published page has the editor's wording, still ticked, same item id", /- \[x\] @lloydbot Draft the new charter/.test(md(pub)) && part(ext(pub, "action-item")[0], "id")?.valueString === itemId && part(ext(pub, "action-item")[0], "done")?.valueBoolean === true);
+  }
+  {
+    // An item deleted from the draft: the page changes, the draft is left alone, and the Provenance says so.
+    const cur = (await req(null, "GET", `Composition/${draftId}`)).json;
+    const without = md(cur).split("\n").filter((l) => !/@lloydbot Draft the new charter/.test(l)).join("\n");
+    expect("draft: delete the action item's line", (await req(A, "PUT", `Composition/${draftId}`, draftComposition(pg, { title: pg.title, sections: markdownToSections(without) }, cur), { "if-match": `W/"${cur.meta.versionId}"` })).status, 200);
+    const before = (await req(null, "GET", `Composition/${draftId}`)).json;
+    r = await tick(B, false);
+    expect("$tick (untick) an item the draft no longer has", r.status, 200, r.json);
+    const after = (await req(null, "GET", `Composition/${draftId}`)).json;
+    const reason = (await provFor(`Composition/${pg.id}`))[0]?.reason?.[0]?.text ?? "";
+    assert("…the page is unticked, the draft is left alone, and that is noted", /- \[ \] @lloydbot Draft the new charter/.test(md(r.json)) && after.meta.versionId === before.meta.versionId && r.headers.get("x-stoke-tick-draft") === "missing" && /draft no longer has this item/.test(reason), `${r.headers.get("x-stoke-tick-draft")} · ${reason}`);
+  }
+  {
+    // An agent ticks with its token: attributed to the token's owner, via the agent's Device.
+    const ORIGIN = FHIR.replace(/\/fhir\/?$/, "");
+    const mint = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope: `space:${SIA}`, label: "Tick agent" }) });
+    const tk = await mint.json();
+    expect("mint a space token for the page's space", mint.status, 201, tk);
+    r = await req(null, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: itemId }, { name: "done", valueBoolean: true }] }, { authorization: `Bearer ${tk.token}` });
+    expect("$tick with an agent token", r.status, 200, r.json);
+    const ap = (await provFor(`Composition/${pg.id}`))[0];
+    assert("…the line is ticked, the version is the owner's, and the Provenance names the agent's Device as performer (shown as “via agent”)",
+      /- \[x\] @lloydbot Draft the new charter/.test(md(r.json)) && r.json.attester?.[0]?.party?.reference === `Practitioner/${A}` && ap?.agent?.[0]?.who?.reference === `Practitioner/${A}` && ap?.agent?.some((a: any) => a.who?.reference === `Device/${tk.device}`) && /^tick:/.test(ap?.reason?.[0]?.text ?? ""),
+      JSON.stringify(ap?.agent?.map((a: any) => a.who?.reference)));
+    const other = await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope: "space:cat44-pct", label: "Other space agent" }) }).then((x) => x.json());
+    expect("…a token for another space may not tick it", (await req(null, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: itemId }, { name: "done", valueBoolean: false }] }, { authorization: `Bearer ${other.token}` })).status, 403);
+  }
 
   // $rename: a declared property, across the template and every page made from it, in one transaction.
   r = await req(B, "POST", `Composition/${tpl.id}/$rename`, { resourceType: "Parameters", parameter: [{ name: "property", valueString: "Status" }, { name: "to", valueString: "State" }] });

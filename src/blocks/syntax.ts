@@ -3,9 +3,9 @@
 // from this registry, and the list kinds, fields, columns and property types come from the code
 // that parses and runs them (LIST_KINDS, PROP_TYPES), so the docs cannot drift from the parser.
 // syntax.test.ts checks that every list kind and property type appears in both.
-import { LIST_KINDS } from "./resolve";
+import { LIST_KINDS, joinFields } from "./resolve";
 import { PROP_TYPES, type PropType } from "./properties";
-import { EMBED_KINDS, MAX_EMBEDS, MAX_ROWS, MAX_TRANSCLUSIONS, type EmbedKind } from "./model";
+import { EMBED_KINDS, MAX_COUNTED, MAX_COUNTS, MAX_EMBEDS, MAX_ROWS, MAX_TRANSCLUSIONS, type EmbedKind } from "./model";
 import { FIELDS as ISSUE_FIELDS } from "../querySuggest";
 
 export interface SyntaxItem {
@@ -57,6 +57,16 @@ export const SYNTAX: SyntaxSection[] = [
       {
         id: "lists-kinds", title: "Kinds, fields and columns",
         text: EMBED_KINDS.map((k) => `\`${k}\`: ${KIND_TEXT[k]}. Fields: ${fieldList(k)}. Columns: ${columnList(k)}.`).join("\n"),
+      },
+      {
+        id: "lists-counts", title: "Counting what points at each row",
+        text: [
+          `A column \`count(<kind> where <query>)\` on the \`show\` line shows, for each row, how many of that kind match the query. In the query, \`row\` is the row itself and \`row.<field>\` something the row names: its space, its parent page, a person. \`as Name\` names the column; without it the column is named after the kind (Responses). Counts sort like any column and are in the CSV. At most ${MAX_COUNTS} count columns per list, each counting at most ${MAX_COUNTED}.`,
+          `What a row names: ${EMBED_KINDS.map((k) => `${k}: \`row\` (the ${LIST_KINDS[k].noun}), ${LIST_KINDS[k].row.refs.map((r) => `\`row.${r.name}\` (${r.type})`).join(", ")}`).join("; ")}.`,
+          `What a count can compare with the row (field = row…, or !=): ${EMBED_KINDS.map((k) => `${k}: ${joinFields(k).map((f) => `${f.name} (${f.type})`).join(", ")}`).join("; ")}. The two sides must be the same type: \`space = row.space\`, \`author = row.Leads\`, \`form = row\` on a forms list, \`links = row\` (pages that link to or show the row's page). Comments are not a list kind, so they cannot be counted.`,
+        ].join("\n"),
+        example: "```pages\nfrom template \"Track page\"\nshow title, Leads, count(responses where space = row.space) as Sign-ups\n```",
+        fhir: "One search per count column for the whole list, never one per row: the row clause is given every row's values at once, only the elements the check needs are read, and the results are grouped by row. Sign-ups per track page: QuestionnaireResponse?subject=Group/<a>,Group/<b>,…&_elements=questionnaire,subject,author,status,authored (a sign-up's subject is its track's Group). Open issues per space: Task?group-identifier=A,B&…&_elements=groupIdentifier,owner,requester. Pages linking to each row: Composition?link-target=Composition/<a>,Composition/<b>.",
       },
       {
         id: "lists-scopes", title: "Page-relative scopes",

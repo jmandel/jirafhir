@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { SYNTAX, llmsPagesSyntax } from "./syntax";
 import { EMBED_KINDS, splitBlocks } from "./model";
 import { PROP_TYPES } from "./properties";
-import { LIST_KINDS } from "./resolve";
+import { LIST_KINDS, joinFields } from "./resolve";
 
 const help = JSON.stringify(SYNTAX);
 const agents = llmsPagesSyntax("https://stoke.test/fhir");
@@ -13,6 +13,17 @@ test("every list kind, with its fields and columns, is in the help page and the 
     expect(agents).toContain(`\`${k}\``);
     for (const c of LIST_KINDS[k].columns) { expect(help).toContain(c.id); expect(agents).toContain(c.id); }
     for (const f of LIST_KINDS[k].fields) { expect(help).toContain(f.name); expect(agents).toContain(f.name); }
+  }
+});
+
+test("count columns: the syntax, what each kind's row names and what a count can compare with it, in both", () => {
+  for (const doc of [help, agents]) {
+    expect(doc).toContain("count(<kind> where <query>)");
+    expect(doc).toContain("as Name");
+    for (const k of EMBED_KINDS) {
+      for (const r of LIST_KINDS[k].row.refs) expect(doc).toContain(`row.${r.name}`);
+      for (const f of joinFields(k)) expect(doc).toContain(`${f.name} (${f.type})`);
+    }
   }
 });
 

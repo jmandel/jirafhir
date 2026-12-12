@@ -12,7 +12,7 @@ import { headingId } from "../markdown";
 import { useShowFhir } from "../settings";
 import { onNotice, watchKind } from "../live/client";
 import { EXT } from "../model";
-import { splitBlocks, pageLinksStored, storedTarget, MAX_EMBEDS, type Embed, type EmbedKind } from "./model";
+import { splitBlocks, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, type Embed, type EmbedKind } from "./model";
 import { renderBlocks, type Rendered, type Transcluded } from "./render";
 import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./resolve";
 import { propsOf, readProps, type PropValue } from "./properties";
@@ -41,7 +41,7 @@ function useBlocks(md: string, raw: any, ctx: ResolveCtx, reader: IO = io) {
   const [out, setOut] = useState<Rendered>();
   const [tick, setTick] = useState(0);
   const has = useMemo(() => splitBlocks(md).some((b) => b.type !== "md"), [md]);
-  const kinds = useMemo(() => [...new Set(splitBlocks(md).flatMap((b) => (b.type === "embed" ? [TOPIC_KIND[b.embed.kind]] : b.type === "transclude" ? ["page"] : [])))], [md]);
+  const kinds = useMemo(() => [...new Set(splitBlocks(md).flatMap((b) => (b.type === "embed" ? [b.embed.kind, ...countKindsOf(b.embed)].map((k) => TOPIC_KIND[k]) : b.type === "transclude" ? ["page"] : [])))], [md]);
   useEffect(() => {
     if (!has) { setOut(undefined); return; }
     let on = true;
@@ -162,6 +162,7 @@ function CellView({ c }: { c?: Cell }) {
     case "datetime": return <span className="nowrap">{fmtWhen(c.date ?? c.text, c.text)}{warn}</span>;
     case "status": return <><span className={`lozenge ${c.done ? "lozenge-done" : "lozenge-new"}`}>{c.text}</span>{warn}</>;
     case "done": return <span>{c.done ? "✓ Done" : "Open"}</span>;
+    case "count": return <span className="num">{c.text}</span>;
     case "key": return <Link to={c.href!} className={`nowrap ${c.done ? "issue-ref is-done" : "issue-ref"}`}>{c.text}</Link>;
     case "title": return <span className={c.done ? "embed-done" : undefined}>{link(c.text)}{warn}</span>;
     default: return <>{link(c.text)}{warn}</>;
@@ -226,7 +227,7 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
                 {rows.map((r) => (
                   <li key={r.id} className={r.done ? "embed-done-row" : undefined}>
                     <div className="embed-row-title"><CellView c={r.cells[result.columns[0]?.id]} /></div>
-                    {result.columns.length > 1 && <div className="embed-row-meta">{result.columns.slice(1).filter((c) => r.cells[c.id] && r.cells[c.id].text !== "—").map((c, i) => <span key={c.id} className="embed-meta-item">{i > 0 && <span aria-hidden> · </span>}<span className="sr-only">{c.label}: </span><CellView c={r.cells[c.id]} /></span>)}</div>}
+                    {result.columns.length > 1 && <div className="embed-row-meta">{result.columns.slice(1).filter((c) => r.cells[c.id] && r.cells[c.id].text !== "—").map((c, i) => <span key={c.id} className={r.cells[c.id].kind === "count" ? "embed-meta-item embed-meta-count" : "embed-meta-item"}>{i > 0 && <span aria-hidden> · </span>}<span className={r.cells[c.id].kind === "count" ? undefined : "sr-only"}>{c.label}: </span><CellView c={r.cells[c.id]} /></span>)}</div>}
                   </li>
                 ))}
               </ul>
@@ -234,13 +235,13 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
               <div className="table-scroll"><table className="issue-table embed-table">
                 <thead><tr>{result.columns.map((c) => {
                   const dir = sort?.col === c.id ? sort.dir : 0;
-                  return <th key={c.id} className="sortable" aria-sort={dir === 1 ? "ascending" : dir === -1 ? "descending" : undefined}>
+                  return <th key={c.id} className={c.count ? "sortable num" : "sortable"} aria-sort={dir === 1 ? "ascending" : dir === -1 ? "descending" : undefined}>
                     <button className="th-sort" onClick={() => setSort(dir === 1 ? { col: c.id, dir: -1 } : dir === -1 ? null : { col: c.id, dir: 1 })}>{c.label}{dir !== 0 && <span className="sort-arrow">{dir === 1 ? "▲" : "▼"}</span>}</button>
                   </th>;
                 })}</tr></thead>
                 <tbody>{rows.map((r) => (
                   <tr key={r.id} className={r.done ? "embed-done-row" : undefined} onClick={(ev) => { if (!(ev.target as HTMLElement).closest("a,button,input") && r.href.startsWith("/")) navigate(r.href); }}>
-                    {result.columns.map((c) => <td key={c.id}><CellView c={r.cells[c.id]} /></td>)}
+                    {result.columns.map((c) => <td key={c.id} className={c.count ? "num" : undefined}><CellView c={r.cells[c.id]} /></td>)}
                   </tr>
                 ))}</tbody>
               </table></div>
