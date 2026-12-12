@@ -11,9 +11,9 @@ Design: docs/fhir-design.md "Trackers and spaces", docs/workspace-design.md "Tra
 | `scripts/migrate-trackers.ts` | done; rehearsed on the Dec 12 production dump (47 resources in 1 s; second run writes nothing); run on test HAPI and stoke-port |
 | Production: deploy; `conformance.ts`; `migrate-trackers.ts --dry-run`, then without; `conformance.ts` again; restart the app | open (coordinator) |
 | HL7 Jira export: needs Josh signed in to jira.hl7.org in his Chromium (HL7 SSO asks for a password); the mirror ran on the fhir-community-search `jira-latest` snapshot (2026-06-08: FHIR, HTA, UP; no PSS) | blocked on sign-in |
-| Mirror (`scripts/mirror-jira.ts`) into stoke-port: read-only trackers FHIR, HTA, UP; work groups → ported spaces (fhir-i FHIRI, fmg FMG, sd SD, cdamg CDA) else JIRA; comments by mirrored accounts; refresh by Jira's updated time; removed issues labelled | done (snapshot data) |
+| Mirror (`scripts/mirror-jira.ts`) into stoke-port (143,700 resources in 580 s; HAPI 130 MB → 1,775 MB; re-run writes nothing): read-only trackers FHIR, HTA, UP; work groups → ported spaces (fhir-i FHIRI, fmg FMG, sd SD, cdamg CDA) else JIRA; comments by mirrored accounts; refresh by Jira's updated time; removed issues labelled | done (snapshot data) |
 | Confluence port: real space keys (`--yield-key FHIRI=FHIRITEST` on stoke-port), mirrored keys as live references, JQL tables as issues lists (`src/port/jql.ts`), whole FHIR-I space (1,439 pages) exported in bulk | done |
-| Open: PSS and the saved filters behind `filter=23033` (46 FHIR-I minutes pages) need the live Jira export; a full refresh rewrites every issue (each open tab's live poll would then page through it); the space Issues tab and boards of a 40k-issue fallback space load ~4,800 open issues | open |
+| Open: PSS and the saved filters behind `filter=23033` (46 FHIR-I minutes pages) need the live Jira export; a full refresh rewrites every issue (each open tab's live poll would then page through it); the 40k-issue fallback space JIRA has 5,159 open issues (a space loads its newest 1,000 open, cold 5.1 s for all 5,159 lean): split it by work group into more spaces once those are ported | open |
 
 # Confluence port prototype (Dec 2026)
 

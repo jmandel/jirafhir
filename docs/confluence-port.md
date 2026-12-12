@@ -184,6 +184,77 @@ Confluence (a read-only page view, at Josh's browser zoom) on the left, Stoke on
 | 14-drawio | Zoom Account Creation | draw.io preview images |
 | 15-attachments, 16-decisions-report | | the `attachments` list; the TSC "Decisions" `detailssummary` (0 rows here: the decision pages are outside the sample) |
 
+### 4b. Dec 12: the whole FHIR-I space, with HL7 Jira mirrored
+
+The 1,753-page port (the whole FHIR-I space plus the first slice's other spaces), graded before and after the Jira mirror:
+
+| | Before the mirror | After the mirror |
+|---|---|---|
+| exact | 451 | 474 |
+| approximate | 1,099 | 1,083 |
+| lossy | 203 | 196 |
+| Jira keys in pages that are live chips | 0 (links to jira.hl7.org) | 4,428 of 4,701 (the rest are PSS and other projects not mirrored) |
+
+The FHIR-I space alone: 1,439 pages, 426 exact, 870 approximate, 143 lossy.
+
+**JQL tables** (100 on the ported pages): 14 translate exactly and 2 approximately (a Jira-only sort or column dropped), and both are now `issues` lists. The other 84 stay links to the Jira search:
+
+| Not translated | Tables | Why |
+|---|---|---|
+| `filter = 23033` ("PSS Review") | 71 | a saved filter: its JQL comes only from a signed-in export (`--jira-filters`) |
+| `project = PSS` | 3 | PSS is not in the snapshot |
+| `filter = 22927`, `24466`, `12640`, `13966`, `14616` | 5 | saved filters, as above |
+| `cf[11401]` | 2 | a custom field the mirror does not carry |
+| `issueFunction in inBallot(…)` | 1 | a ScriptRunner function |
+
+Of the 46 pages that were lossy only because of Jira, 4 are now approximate and 42 remain lossy, all because of `filter = 23033`. In all, 80 pages are lossy only because of untranslated JQL, so the live export with saved filters is the next gain. Examples of translated lists that show rows: `cf-120755341` (41 rows) and `cf-265096084`, the FHIR-I WGM 202409 minutes (14 rows, with chips for each tracker discussed).
+
+**The mirror** (`scripts/mirror-jira.ts`), from the fhir-community-search `jira-latest` snapshot of 2026-06-08 (the live export needs a signed-in jira.hl7.org session, which the run did not have):
+
+- three read-only trackers: FHIR (50,586 issues), HTA and UP;
+- 90,527 comments (87,896, 264 and 2,367) as Communications by 1,592 mirrored accounts;
+- 143,700 resources in 1,753 transactions, in 580 s;
+- a re-run writes nothing (31 s);
+- the HAPI database grew from 130 MB to 1,775 MB.
+
+An issue's space comes from its Work Group:
+
+| Work Group | Space | Issues |
+|---|---|---|
+| fhir-i | FHIRI | 9,450 (930 open) |
+| sd | SD | 1,067 |
+| fmg | FMG | 115 |
+| cdamg | CDA | 2 |
+| any other, or none | JIRA ("HL7 Jira: other work groups") | about 40,000 (5,159 open) |
+
+Each tracker's states keep the order of HL7's workflow (Submitted, Triaged, Waiting for Input, Resolved - change required, Applied, Published, …), so board columns read as they do in Jira.
+
+**Scale on stoke-port** (through the app; cold is the first read after a restart, warm the read cache):
+
+| Read | Cold | Warm |
+|---|---|---|
+| JIRA space's 5,159 open issues, lean elements (32 MB) | 5.1 s | 0.68 s |
+| FHIRI space's 930 open issues (6 MB) | 560 ms | 131 ms |
+| tracker page: 25 newest and the total | 161 ms | 45 ms |
+| search `done = false` | 93 ms | |
+| search on a field (`workgroup = …`) | 78 ms | |
+| full text | 95 ms | |
+| 100 chips by key | 143 ms | |
+| all 1,957 accounts | 390 ms | |
+
+Because of the first row, a space loads its 1,000 most recently changed open issues and 200 done ones, and its Issues tab and board say how many more there are, with a link to Search. Searches page by `_offset` because HAPI's `next` links stop after about 3,000 results.
+
+**Seeding another server**, with the HAPI on `<hapi>` (for example, through `ssh -L 18081:localhost:8080 <host>`):
+
+```
+bun scripts/conformance.ts <hapi> && bun scripts/migrate-trackers.ts <hapi> && bun scripts/conformance.ts <hapi>
+bun scripts/port-confluence.ts <hapi> --export ~/hobby/.agent-scratch/trackers/cf-export --yield-key FHIRI=FHIRITEST
+bun scripts/mirror-jira.ts <hapi> --db ~/hobby/.agent-scratch/trackers/jira-data-2026-06-08.db
+bun scripts/port-confluence.ts <hapi> --export ~/hobby/.agent-scratch/trackers/cf-export --yield-key FHIRI=FHIRITEST
+```
+
+Then restart the app, whose read cache did not see these writes. The second port turns Jira keys into chips and JQL tables into lists once the trackers exist. `--yield-key FHIRI=FHIRITEST` re-keys stoke-port's existing Connectathon track space, which held the key FHIRI. Each step is idempotent.
+
 ## 5. Re-runs, edits in Stoke, cut-over and refresh
 
 - **Stable ids** come from Confluence ids: `cf-<pageId>`, `cf-tpl-<templateId>`, `cf-att-<attachmentId>`, `cf-c-<commentId>`, `cf-<space>`, `cf-<username>`. Page titles may change; ids do not.
