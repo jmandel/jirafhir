@@ -109,7 +109,9 @@ function migrateMarkdown(c: any): string {
 const stamp = pageStamper(read);
 const ordered = [...comps.filter(isTpl), ...comps.filter((c) => !isTpl(c))];
 let changed = 0;
-const strip = (c: any) => JSON.stringify({ ...c, meta: undefined, text: undefined });
+// Compared by content, not key order: HAPI returns elements in its own order.
+const canon = (v: any): any => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canon(v[k])])) : v;
+const strip = (c: any) => JSON.stringify(canon({ ...c, meta: undefined, text: undefined }));
 for (const c of ordered) {
   const md = migrateMarkdown(c);
   const { meta: _m, ...rest } = c;
