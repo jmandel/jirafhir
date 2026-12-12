@@ -981,9 +981,13 @@ const paramOf = (body: any, name: string) => (body?.parameter || []).find((x: an
 /**
  * POST Composition/<id>/$tick { item: <action item id>, done: true|false }: tick (or untick) one
  * action item's box from the reader view. The page's Markdown is the source, so this rewrites that
- * one line: in the published page (a new version, under the normal rules; the Provenance says what
- * was ticked) and, when the page has a draft with the same line, in the draft too, in one
- * transaction. Co-editors see the draft change arrive like any outside edit and merge it.
+ * one line's box: in the published page (a new version, under the normal rules; the Provenance says
+ * what was ticked) and in the draft's line for the same item, found by its id (stable across text
+ * edits), so an editor's rewording is kept and the tick survives the next publish; one transaction.
+ * The draft write is an ordinary draft PUT without a co-editing lineage, so open editors merge it as
+ * an outside change (3-way). An item deleted from the draft leaves the draft alone; the Provenance
+ * says so. The answer is the page; `x-stoke-tick-draft` says what happened to the draft (ticked,
+ * unchanged, missing: the draft no longer has the item, none: no draft).
  */
 async function tickItem(pageId: string, body: any, p: Principal): Promise<Response> {
   if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before ticking an item", "login");
@@ -993,17 +997,22 @@ async function tickItem(pageId: string, body: any, p: Principal): Promise<Respon
   if (!page || !isPageResource(page) || isDraft(page)) throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
   const it = actionsOf(page).find((x) => x.id === item);
   if (!it) throw new Denied(404, `Composition/${pageId} has no action item ${item}`, "not-found");
-  const what = `${done ? "tick" : "untick"}: ${it.text}`;
-  const writes: Write[] = [];
   const nextPage = editSections(page.section || [], (md) => tickInMarkdown(md, it.text, done));
-  if (nextPage) { const { meta: _m, ...rest } = page; writes.push({ method: "PUT", type: "Composition", id: pageId, resource: { ...rest, section: nextPage }, ifMatch: `W/"${page.meta.versionId}"`, editing: what }); }
+  // The draft's line for this item, by id: the ids are re-derived from the draft's Markdown against
+  // the ones stored on it, so a line edited since (even after its last save) still matches.
   const draft = await read(`Composition/${draftIdOf(pageId)}`);
-  const nextDraft = draft && editSections(draft.section || [], (md) => tickInMarkdown(md, it.text, done));
-  if (draft && nextDraft) { const { meta: _m, ...rest } = draft; writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: { ...rest, section: nextDraft }, ifMatch: `W/"${draft.meta.versionId}"`, editing: what }); }
-  if (!writes.length) return fhirResponse(page, 200, new Headers({ "content-type": "application/fhir+json" }));
+  const di = draft && actionsOf(await stampPage(structuredClone(draft), draft)).find((x) => x.id === item);
+  const nextDraft = di && editSections(draft.section || [], (md) => tickInMarkdown(md, di.text, done));
+  const draftState = !draft ? "none" : !di ? "missing" : nextDraft ? "ticked" : "unchanged";
+  const what = `${done ? "tick" : "untick"}: ${it.text}${draftState === "missing" ? " (the draft no longer has this item; left alone)" : ""}`;
+  const writes: Write[] = [];
+  if (nextPage) { const { meta: _m, ...rest } = page; writes.push({ method: "PUT", type: "Composition", id: pageId, resource: { ...rest, section: nextPage }, ifMatch: `W/"${page.meta.versionId}"`, editing: what }); }
+  if (nextDraft) { const { meta: _m, ...rest } = draft; writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: { ...rest, section: nextDraft }, ifMatch: `W/"${draft.meta.versionId}"`, editing: what }); }
+  const headers = () => new Headers({ "content-type": "application/fhir+json", "x-stoke-tick-draft": draftState });
+  if (!writes.length) return fhirResponse(page, 200, headers());
   const res = await send(writes, p, false);
   if (!res.ok) return res;
-  return fhirResponse(await read(`Composition/${pageId}`), 200, new Headers({ "content-type": "application/fhir+json" }));
+  return fhirResponse(await read(`Composition/${pageId}`), 200, headers());
 }
 
 /**
