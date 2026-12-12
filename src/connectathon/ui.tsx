@@ -47,7 +47,6 @@ function trackAgentTarget(space: Space, current: TrackPage, t: TrackData) {
     state: [
       t.leads.length ? `Led by ${t.leads.map((l) => l.name).join(", ")}` : "No leads listed",
       `${n} participant${n === 1 ? "" : "s"} signed up${n ? `, bringing ${t.participants.map((p) => p.system).join(", ")}` : ""}`,
-      t.kickoff ? `Kickoff ${t.kickoff}` : "No kickoff date yet",
       ...(t.draft ? ["The track page has unpublished changes in its draft"] : []),
     ],
     forms: [
