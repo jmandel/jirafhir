@@ -67,8 +67,9 @@ services:
       management.prometheus.metrics.export.enabled: "false"
       # JVM and pool numbers for ops on localhost:8080/actuator/metrics (not reachable through the proxy).
       management.endpoints.web.exposure.include: "health,metrics"
-      # Full-text search: _content and _text over every resource (wiki Markdown in extensions, issue
-      # descriptions, comments, forms), indexed by Hibernate Search into a local Lucene directory.
+      # Full-text search, indexed by Hibernate Search into a local Lucene directory: _content over each
+      # resource's `string` values (summaries, comments, form items; not Markdown) and _text over its
+      # narrative, where the proxy puts the whole text of issues, wiki pages and forms (src/narrative.ts).
       spring.jpa.properties.hibernate.search.enabled: "true"
       spring.jpa.properties.hibernate.search.backend.type: lucene
       spring.jpa.properties.hibernate.search.backend.analysis.configurer: ca.uhn.fhir.jpa.search.HapiHSearchAnalysisConfigurers$$HapiLuceneAnalysisConfigurer
