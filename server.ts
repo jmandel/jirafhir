@@ -21,6 +21,7 @@ import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
 import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
+import { appBundle } from "./src/appBundle";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -1159,10 +1160,15 @@ const uploads = uploadLimits(uploadLimitsFromEnv(process.env));
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
 const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
 
+/** Production: the app shell bundled once and served precompressed (src/appBundle.ts). Development: Bun's HTML import (hot reload). */
+const DEV = process.env.NODE_ENV !== "production";
+const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`);
+
 const server = Bun.serve({
   port: PORT,
-  development: process.env.NODE_ENV !== "production",
+  development: DEV,
   routes: {
+    ...shell?.routes,
     "/fhir": async (req) => gzipped(req, await fhirBaseRoute(req)),
     "/fhir/$stream": streamRoute,
     "/fhir/*": async (req) => gzipped(req, await proxy(req)),
@@ -1186,7 +1192,7 @@ const server = Bun.serve({
     // Cheap numbers for ops: the read cache and the live layer.
     "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),
-    "/*": index,
+    "/*": shell?.index ?? index,
   },
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
