@@ -606,7 +606,9 @@ function personSources(p: any, ctx: ResolveCtx): Source[] {
 
 /** The search for a kind, from the parameters its top-level clauses give. `lean`: only what a count checks. */
 function searchFor(kind: EmbedKind, params: string[], lean = false): string {
-  const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${MAX_ROWS}`].join("&")}`;
+  // A count reads lean resources (a few elements each), so it asks for a whole page of them at once
+  // (HAPI's largest, 1000) instead of following next links page by page (782 sign-ups were 5 round trips).
+  const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${lean ? 1000 : MAX_ROWS}`].join("&")}`;
   const pages = [`type=${enc(`${CS_WIKI}|wiki-page`)}`, "status=final,amended"];
   switch (kind) {
     // Only what lists show: the properties are stamped extensions, so the page bodies stay on the server.
