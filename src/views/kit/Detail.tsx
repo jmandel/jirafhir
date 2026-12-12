@@ -1,5 +1,5 @@
 // The detail layout every kind shares: crumbs (and Close in a dialog), the shared title row
-// (the object's actions, presence, Edit, Copy link, Delete, Agent ▾, FHIR ▾), the kind's main
+// (presence, the object's actions, Edit, Copy link, Delete, Agent ▾, FHIR ▾), the kind's main
 // area and its Details panel. History is the Activity section's tab on the page itself.
 import React from "react";
 import type { Kind } from "../../kinds";

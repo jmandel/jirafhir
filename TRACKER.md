@@ -2,7 +2,7 @@
 
 | Thread | Status |
 |---|---|
-| One header action row (`src/views/kit/PageHeader.tsx`): object actions, presence, Edit, History (event/track pages), Copy link, Delete, then Agent ▾ and FHIR ▾ last. The ⋯ menu is gone; "Ask someone to fill this", Amend / Continue draft, Create sub-task and Link issue moved into the row | done |
+| One header action row (`src/views/kit/PageHeader.tsx`): presence, object actions, Edit, History (event/track pages), Copy link, Delete, then Agent ▾ and FHIR ▾ last. The ⋯ menu is gone; "Ask someone to fill this", Amend / Continue draft, Create sub-task and Link issue moved into the row | done |
 | Marks: FHIR = cube, agent = robot head (`src/ui.tsx` icons `fhir`, `agent`), on the two menus, footer, FHIR page title, Provenance and history links, compiled query, via-agent, Agent tokens | done |
 | Show FHIR details (`src/settings.ts`, account menu next to Theme, signed in or out, `stoke.showFhir`, on by default): hides FHIR ▾, footer FHIR and How it works, palette FHIR, compiled query, Bundle export, resource ids and FHIR wording; plain wording instead | done |
 | New homes for things that only worked through the FHIR page: an edited comment's earlier versions (click "(edited)"); an agent token's writes (click its count on Agent tokens) | done |

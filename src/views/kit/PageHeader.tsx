@@ -1,5 +1,5 @@
 // The one header row every object page shares: the title, then one action row (right-aligned,
-// wrapping under the title when it does not fit): the page's own actions, who else is here, Edit,
+// wrapping under the title when it does not fit): who else is here, the page's own actions, Edit,
 // History (when it is on another page), Copy link, Delete, then always last and in this order
 // Agent ▾ and FHIR ▾. FHIR ▾ is part of the FHIR overlay (src/settings.ts) and hides with it.
 // Pages pass only what applies; nothing else goes in a header, and nothing is behind a "⋯".
@@ -43,8 +43,8 @@ export function PageHeader({ title, subject, space, section, actions, onEdit, ag
     <div className={`title-row ${className}`}>
       <div className="title-row-title">{title}</div>
       <div className="title-actions">
-        {actions}
         {(subject || space) && <PresenceAvatars subject={subject} space={space} section={section} />}
+        {actions}
         {onEdit && <button className="btn btn-sm" onClick={onEdit}><Icon name="edit" size={14} /> Edit</button>}
         {history && <Link className="btn btn-sm" to={history}><Icon name="clock" size={14} /> History</Link>}
         <button className="btn btn-sm" onClick={copyLink}><Icon name="link" size={14} /> Copy link</button>
