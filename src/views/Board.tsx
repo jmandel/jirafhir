@@ -5,7 +5,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { boardColumns, backlogState, stateOf, type Issue, type Tracker } from "../model";
 import { Link, setQuery, useLocation } from "../router";
-import { attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
+import { OPEN_LOADED, attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
@@ -170,7 +170,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   return (
     <div className="page w-list board-page">
       {header}
-      {tr.readOnly && <p className="muted small">Mirrored from {tr.source ? <a href={tr.source}>{new URL(tr.source).host}</a> : "elsewhere"}: read-only here. Open issues, and the {data.doneMore ? "most recently changed " : ""}resolved ones.</p>}
+      {tr.readOnly && <p className="muted small">Mirrored from {tr.source ? <a href={tr.source}>{new URL(tr.source).host}</a> : "elsewhere"}: read-only here.{(data.openTotal ?? 0) > OPEN_LOADED ? ` The ${OPEN_LOADED.toLocaleString()} most recently changed of the space's ${data.openTotal!.toLocaleString()} open issues.` : ""}</p>}
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search board" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search board" /></div>
         <div className="avatar-stack" role="group" aria-label="Filter by assignee">

@@ -1,6 +1,23 @@
+# Trackers, separate from spaces; HL7 Jira mirror (Dec 2026)
+
+Design: docs/fhir-design.md "Trackers and spaces", docs/workspace-design.md "Trackers". Josh's decision: a clean break (no defaults that make the new model act like the old, no shims; one migration, old code deleted).
+
+| Thread | Status |
+|---|---|
+| Model: tracker = Basic (code tracker; key prefix, counter, states with columns, resolutions, types, fields, source, read-only); space = Group (lists the trackers it uses, first = Create default); issue = Task with issue-tracker and issue-space extensions and issue-field values | done |
+| Proxy: keys minted from the tracker's counter (If-Match, retried), state/resolution/type/fields/Task.status checked against the tracker, mirrored issues and their comments refused, tracker key/counter/source/read-only immutable, spaces may change members and trackers | done; test-proxy 683 checks pass (dev mode, test HAPI) |
+| Query language: tracker, space, done, tracker fields by key or name (`workgroup = "FHIR Infrastructure"`); project retired with a pointer; autocomplete; list blocks and count() rows on `space` | done |
+| UI: Create picks the tracker; issue page shows tracker, key, space (movable), fields, "Discuss in Jira" on mirrors; board per space and tracker (columns from the tracker, 100 cards a column); Issues tab across trackers; `/t/<KEY>` tracker page; issue references are chips with summary and status | done |
+| `scripts/migrate-trackers.ts` | done; rehearsed on the Dec 12 production dump (47 resources in 1 s; second run writes nothing); run on test HAPI and stoke-port |
+| Production: deploy; `conformance.ts`; `migrate-trackers.ts --dry-run`, then without; `conformance.ts` again; restart the app | open (coordinator) |
+| HL7 Jira export: needs Josh signed in to jira.hl7.org in his Chromium (HL7 SSO asks for a password); the mirror ran on the fhir-community-search `jira-latest` snapshot (2026-06-08: FHIR, HTA, UP; no PSS) | blocked on sign-in |
+| Mirror (`scripts/mirror-jira.ts`) into stoke-port: read-only trackers FHIR, HTA, UP; work groups → ported spaces (fhir-i FHIRI, fmg FMG, sd SD, cdamg CDA) else JIRA; comments by mirrored accounts; refresh by Jira's updated time; removed issues labelled | done (snapshot data) |
+| Confluence port: real space keys (`--yield-key FHIRI=FHIRITEST` on stoke-port), mirrored keys as live references, JQL tables as issues lists (`src/port/jql.ts`), whole FHIR-I space (1,439 pages) exported in bulk | done |
+| Open: PSS and the saved filters behind `filter=23033` (46 FHIR-I minutes pages) need the live Jira export; a full refresh rewrites every issue (each open tab's live poll would then page through it); the space Issues tab and boards of a 40k-issue fallback space load ~4,800 open issues | open |
+
 # Confluence port prototype (Dec 2026)
 
-Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.org is ported into stoke-port.exe.xyz (private clone).
+Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.org is ported into stoke-port.exe.xyz (private clone); since Dec 12 the whole FHIR-I space (1,753 pages in all).
 
 | Thread | Status |
 |---|---|

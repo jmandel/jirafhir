@@ -51,6 +51,7 @@ export interface Converted {
 }
 
 const CONFLUENCE = "https://confluence.hl7.org", JIRA = "https://jira.hl7.org";
+const EMBED_FENCE = /^```(issues|pages|actions|responses|forms|people)\b/;
 
 // ---------- DOM helpers ----------
 const isEl = (n: ChildNode | undefined): n is Element => !!n && (n as any).type !== "text" && (n as any).type !== "comment" && (n as any).type !== "cdata" && "name" in (n as any);
@@ -147,6 +148,8 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   const level = (n: number) => Math.min(6, Math.max(2, n - top + 2));
 
   let inCell = 0, inHeading = 0, inTask = 0;
+  /** Live lists found inside a list item, written after the list (see list()). */
+  const hoisted: string[] = [];
   let styleNoted = false;
 
   const confluencePageUrl = (ref: PageRef) => `${cBase}/display/${encodeURIComponent(ref.spaceKey ?? ctx.spaceKey ?? "")}/${encodeURIComponent(ref.title).replace(/%20/g, "+")}`;
@@ -425,13 +428,16 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         else buf.push(c);
       }
       flush();
+      // A live list (```issues, ```pages…) works only as a top-level block: it goes right after the whole list.
+      hoisted.push(...parts.filter((x) => EMBED_FENCE.test(x)));
+      parts.splice(0, parts.length, ...parts.filter((x) => !EMBED_FENCE.test(x)));
       if (!parts.length) parts.push("");
       const pad = " ".repeat(marker.length);
       const [first, ...rest] = parts;
       let s = marker + indent(first, pad).slice(pad.length);
       for (const r of rest) s += (/^(\s*)([-*+]|\d+\.) /.test(r) ? "\n" : "\n\n") + indent(r, pad);
       return s;
-    }).join("\n");
+    }).join("\n") + (depth === 0 && hoisted.length ? `\n\n${hoisted.splice(0).join("\n\n")}` : "");
   }
   function taskList(el: Element): string {
     return kidEls(el, "ac:task").map((t) => {

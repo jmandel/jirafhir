@@ -93,14 +93,16 @@ async function fhir(method: string, path: string, body?: any) {
     throw new Error(`${method} ${path.slice(0, 120)} -> ${r.status} ${t.slice(0, 800)}`);
   }
 }
+/** Every result, by _offset pages in _id order (HAPI's next links stop after about 3,000 results). */
 async function all(path: string) {
   const out: any[] = [];
-  for (let b = await fhir("GET", path); b;) {
-    out.push(...(b.entry || []).map((e: any) => e.resource));
-    const next = b.link?.find((l: any) => l.relation === "next")?.url;
-    b = next ? await fhir("GET", next) : null;
+  const count = Number(/[?&]_count=(\d+)/.exec(path)?.[1] ?? 1000);
+  for (let offset = 0; ; offset += count) {
+    const b = await fhir("GET", `${path}${path.includes("?") ? "&" : "?"}_sort=_id&_offset=${offset}${/_count=/.test(path) ? "" : `&_count=${count}`}`);
+    const rs = (b.entry || []).map((e: any) => e.resource);
+    out.push(...rs);
+    if (rs.length < count) return out;
   }
-  return out;
 }
 const canon = (v: any): any => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canon(v[k])])) : v;
 const same = (a: any, b: any) => JSON.stringify(canon({ ...a, meta: undefined, text: undefined })) === JSON.stringify(canon({ ...b, meta: undefined, text: undefined }));
@@ -279,17 +281,26 @@ const stampOf = (t: any) => {
 };
 const summary: string[] = [];
 const BATCH = 80;
+// What the server holds of every mirrored project (links cross projects: an HTA issue may point at FHIR).
+const onServerOf = new Map<string, any[]>();
+for (const p of projects) {
+  const id = `tracker-${p.toLowerCase()}`;
+  onServerOf.set(p, existingTrackers.has(id) ? await all(`Task?tracker=Basic/${id}&_count=1000&_elements=identifier,extension,label`) : []);
+}
+const serverStamp = new Map([...onServerOf.values()].flat().map((t: any) => [t.id, stampOf(t)]));
+const known = new Set<string>([...onServerOf.values()].flat().map((t: any) => t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value).filter(Boolean));
+/** Issues whose links name an issue written later (in this or a later project): written again at the end. */
+const deferredAll = new Map<string, Tracker>();
+let batch: any[] = [];
 for (const p of projects) {
   const ds = docs.get(p)!;
   const tr = trackerFor(p, ds, existingTrackers.get(`tracker-${p.toLowerCase()}`));
   const trB = trackerToBasic(tr);
   const t1 = Date.now();
   if (!existingTrackers.has(tr.id) || !same(trB, existingTrackers.get(tr.id))) await writeBatch([trB], `tracker ${p}`);
-  const onServer = DRY && !existingTrackers.has(tr.id) ? [] : await all(`Task?tracker=Basic/${tr.id}&_count=1000&_elements=identifier,extension,label`);
-  const serverStamp = new Map(onServer.map((t: any) => [t.id, stampOf(t)]));
-  const known = new Set<string>([...onServer.map((t: any) => t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value)].filter(Boolean));
+  const onServer = onServerOf.get(p)!;
   const deferred = new Set<string>();
-  let changed = 0, comments = 0, batch: any[] = [];
+  let changed = 0, comments = 0;
   const flush = async () => { await writeBatch(batch, `${p} issues and comments`); batch = []; };
   // First the people and spaces the issues will point at (HAPI checks every reference).
   const spacesUsed = new Set<string>();
@@ -331,14 +342,7 @@ for (const p of projects) {
     if (changed % 2000 === 0) console.log(`  ${p}: ${changed} issues written (${Math.round((Date.now() - t1) / 1000)} s)`);
   }
   await flush();
-  // Links to issues written after the one that names them: those issues again, with every link.
-  let relinked = 0;
-  for (const key of deferred) {
-    const t = issueFor(docsByKey.get(key), tr, known, new Set());
-    batch.push(t); relinked++;
-    if (batch.length >= BATCH) await flush();
-  }
-  await flush();
+  for (const key of deferred) deferredAll.set(key, tr);
   // Issues that left Jira: noted with a label, never deleted.
   const inJira = new Set(ds.map((d) => taskId(d.key)));
   const gone = LIMIT ? [] : onServer.filter((t: any) => !inJira.has(t.id) && !(t.extension || []).some((e: any) => e.url === EXT.label && e.valueCoding?.code === "removed-from-jira"));
@@ -349,8 +353,19 @@ for (const p of projects) {
     if (batch.length >= BATCH) await flush();
   }
   await flush();
-  summary.push(`${p}: ${ds.length} issues in Jira, ${changed} ${DRY ? "would be written" : "written"} (${comments} comments), ${relinked} rewritten for forward links, ${gone.length} noted as removed; ${Math.round((Date.now() - t1) / 1000)} s`);
+  summary.push(`${p}: ${ds.length} issues in Jira, ${changed} ${DRY ? "would be written" : "written"} (${comments} comments), ${gone.length} noted as removed; ${Math.round((Date.now() - t1) / 1000)} s`);
   console.log(summary.at(-1));
 }
+// Links to issues written after the one that names them: those issues again, now with every link
+// (only if that changes them: a link to an issue that is in no mirrored project stays out).
+let relinked = 0;
+for (const [key, tr] of deferredAll) {
+  const t = issueFor(docsByKey.get(key), tr, known, new Set());
+  if (serverStamp.get(t.id) === stampOf(t) && !DRY) continue;
+  batch.push(t); relinked++;
+  if (batch.length >= BATCH) { await writeBatch(batch, "forward links"); batch = []; }
+}
+await writeBatch(batch, "forward links");
+summary.push(`${relinked} issues rewritten with links to issues written after them`);
 console.log(`\nwork group -> space:\n${[...mapping].sort((a, b) => b[1].issues - a[1].issues).map(([k, m]) => `  ${k}: ${m.issues}`).join("\n")}`);
 console.log(`\n${summary.join("\n")}\n${DRY ? "would write" : "wrote"} ${written} resources in ${txCount} transactions, ${Math.round((Date.now() - t0) / 1000)} s`);

@@ -77,9 +77,23 @@ function recordOwnWrites(location: string | null, json: any) {
   for (const e of json?.resourceType === "Bundle" ? json.entry || [] : []) add(e.response?.location);
 }
 
-/** Search and follow `next` links until the full result set is in hand. */
+/**
+ * The full result set of a search. With a `_count`, pages by `_offset` in a stable order (`_sort=_id`
+ * unless the search sorts): HAPI's `next` links stop after about 3,000 results (seen with 50,000 mirrored
+ * Jira issues), offset pages don't. Without one, follows `next` links.
+ */
 export async function searchAll(path: string, quiet = false): Promise<any[]> {
   const out: any[] = [];
+  const count = Number(/[?&]_count=(\d+)/.exec(path)?.[1] ?? 0);
+  if (count) {
+    const base = /[?&]_sort=/.test(path) ? path : `${path}${path.includes("?") ? "&" : "?"}_sort=_id`;
+    for (let offset = 0; ; offset += count) {
+      const b = await fhir("GET", offset ? `${base}&_offset=${offset}` : base, undefined, {}, quiet);
+      const matches = (b.entry || []).filter((e: any) => e.search?.mode !== "include");
+      for (const e of b.entry || []) if (e.search?.mode !== "include") out.push(e.resource);
+      if (matches.length < count || !b.link?.some((l: any) => l.relation === "next")) return out;
+    }
+  }
   let b = await fhir("GET", path, undefined, {}, quiet);
   for (;;) {
     for (const e of b.entry || []) if (e.search?.mode !== "include") out.push(e.resource);

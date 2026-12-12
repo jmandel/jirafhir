@@ -41,7 +41,8 @@ export function SpaceIssues({ spaceKey }: { spaceKey: string }) {
       <SpaceHeader space={space} view="list" actions={canCreate && <button className="btn btn-primary" onClick={() => openCreate("issue", space.key)}><Icon name="plus" /> New issue</button>} />
       {!data?.loaded ? <Spinner /> : !issues.length ? <p className="muted">No issues yet.</p> : <>
         {open.length > 0 ? <ul className="issue-rows">{shown.map(row)}</ul> : <p className="muted">No open issues.</p>}
-        {shown.length < open.length && <p><button className="link-btn" onClick={() => setAll(true)}>Show all {open.length} open</button> · <Link to={search(`space = ${space.key} AND done = false ORDER BY updated DESC`)}>Search them</Link></p>}
+        {shown.length < open.length && <p><button className="link-btn" onClick={() => setAll(true)}>Show all {open.length} loaded</button> · <Link to={search(`space = ${space.key} AND done = false ORDER BY updated DESC`)}>Search them</Link></p>}
+        {(data.openTotal ?? 0) > open.length && <p className="muted small">{data.openTotal!.toLocaleString()} open issues; these are the {open.length.toLocaleString()} most recently changed. <Link to={search(`space = ${space.key} AND done = false ORDER BY updated DESC`)}>All of them in Search</Link></p>}
         {done.length > 0 && <p><button className="link-btn" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>{showDone ? "Hide" : "Show"} {data.doneMore ? `the ${done.length} most recently changed` : done.length} done</button></p>}
         {showDone && <ul className="issue-rows">{done.map(row)}</ul>}
         {showDone && data.doneMore && <p><Link to={search(`space = ${space.key} AND done = true ORDER BY updated DESC`)}>All done issues in Search</Link></p>}

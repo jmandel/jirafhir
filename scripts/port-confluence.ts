@@ -56,16 +56,16 @@ async function req(method: string, path: string, body?: any) {
   const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   return { status: r.status, ok: r.ok, json };
 }
+/** Every result, by _offset pages in _id order (HAPI's next links stop after about 3,000 results). */
 async function searchAll(path: string) {
   const out: any[] = [];
-  let b = (await req("GET", path)).json;
-  for (;;) {
-    for (const e of b?.entry || []) out.push(e.resource);
-    const next = b?.link?.find((l: any) => l.relation === "next")?.url;
-    if (!next) break;
-    b = (await req("GET", next.replace(/^.*?\/fhir\/?/, ""))).json;
+  const count = Number(/[?&]_count=(\d+)/.exec(path)?.[1] ?? 1000);
+  for (let offset = 0; ; offset += count) {
+    const b = (await req("GET", `${path}${path.includes("?") ? "&" : "?"}_sort=_id&_offset=${offset}${/_count=/.test(path) ? "" : `&_count=${count}`}`)).json;
+    const rs = (b?.entry || []).map((e: any) => e.resource);
+    out.push(...rs);
+    if (rs.length < count) return out;
   }
-  return out;
 }
 
 // ---------- the export ----------

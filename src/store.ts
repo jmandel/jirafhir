@@ -14,9 +14,12 @@ import type { QueryContext } from "./query";
  * (across trackers) and its most recently changed done ones (at most DONE_LOADED; `doneMore` when
  * there are more), and its sprints.
  */
-interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean }
+/** `openTotal`: how many open issues the space owns (more than OPEN_LOADED: only the most recently changed are loaded). */
+interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean; openTotal?: number }
 /** Done issues a space keeps in memory (the newest first); older ones are found by search. */
 export const DONE_LOADED = 200;
+/** Open issues a space keeps in memory: all of them up to here; a bigger (mirrored) space loads its most recently changed. */
+export const OPEN_LOADED = 1000;
 /**
  * What boards, backlogs and lists read of each issue: everything but the description (note) and the
  * narrative, which are most of a mirrored issue's bytes. HAPI marks such a copy SUBSETTED; the issue page
@@ -196,7 +199,8 @@ const maxUpdated = (rs: any[], prev?: string) =>
 const inflight = new Map<string, Promise<void>>();
 /**
  * Load a space's issues and sprints (the Issues app's data for that space), by space key: every open
- * issue it owns, across its trackers, and its DONE_LOADED most recently changed done ones.
+ * issue it owns, across its trackers (the OPEN_LOADED most recently changed, in a big mirrored space), and
+ * its DONE_LOADED most recently changed done ones.
  */
 export function loadSpace(key: string, force = false): Promise<void> {
   const space = spaceByKey(key);
@@ -205,12 +209,13 @@ export function loadSpace(key: string, force = false): Promise<void> {
   if (!force && (pd(id).loaded || inflight.has(id))) return inflight.get(id) ?? Promise.resolve();
   const p = (async () => {
     setPD(id, { error: undefined });
-    const [open, done, sprints] = await Promise.all([
-      searchAll(`Task?space=Group/${id}&status:not=completed,cancelled&_count=1000&_elements=${LIST_ELEMENTS}`),
+    const [openB, done, sprints] = await Promise.all([
+      fhir("GET", `Task?space=Group/${id}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=${OPEN_LOADED}&_total=accurate&_elements=${LIST_ELEMENTS}`),
       fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`),
       searchAll(sprintsQuery(id)),
     ]);
     const doneTasks = (done.entry || []).map((e: any) => e.resource);
+    const open = (openB.entry || []).map((e: any) => e.resource);
     const tasks = [...open, ...doneTasks];
     setPD(id, {
       // A whole copy already here (an issue page read it) beats the list's partial one of the same version.
@@ -219,6 +224,7 @@ export function loadSpace(key: string, force = false): Promise<void> {
       loaded: true,
       since: maxUpdated(tasks),
       doneMore: Boolean(done.link?.some((l: any) => l.relation === "next")),
+      openTotal: openB.total ?? open.length,
     });
   })().catch((e) => setPD(id, { error: e.message })).finally(() => inflight.delete(id));
   inflight.set(id, p);

@@ -139,6 +139,9 @@ describe("macros", () => {
     expect(notes(`<p>${macro("jira", { key: "FHIR-9" })}</p>`, mirrored)[0]).toMatchObject({ what: "macro:jira", grade: "exact" });
     expect(md(macro("jira", { jqlQuery: "project = FHIR AND status = Triaged", columns: "key,summary" }), mirrored)).toBe("```issues\ntracker = FHIR AND status = Triaged\nORDER BY key\nshow key, summary\n```");
     expect(notes(macro("jira", { jqlQuery: "project = FHIR ORDER BY cf[11402]" }), mirrored)[0]).toMatchObject({ what: "macro:jira-query", grade: "approximate" });
+    // A list inside a list item goes right after the list (live lists are top-level blocks).
+    expect(md(`<ul><li>Block vote ${macro("jira", { jqlQuery: "project = FHIR AND status = Triaged" })}</li><li>next</li></ul>`, mirrored))
+      .toBe("- Block vote\n- next\n\n```issues\ntracker = FHIR AND status = Triaged\nORDER BY key\nshow key, summary, status\n```");
     const f = convertStorage(macro("jira", { jqlQuery: "filter=23033" }), mirrored);
     expect(f.markdown).toContain("*(not translated: filter 23033: a saved Jira filter)*");
     expect(f.notes[0]).toMatchObject({ what: "macro:jira-query", grade: "lossy" });
