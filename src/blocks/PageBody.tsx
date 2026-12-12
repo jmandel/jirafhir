@@ -95,14 +95,25 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
   );
 }
 
+/** One request per space for every block on the page (each prose block asks), shared for a few seconds. */
+const titleLoads = new Map<string, { at: number; p: Promise<Map<string, string>> }>();
+function loadTitles(spaceId: string): Promise<Map<string, string>> {
+  const c = titleLoads.get(spaceId);
+  if (c && Date.now() - c.at < 5_000) return c.p;
+  const p = fhir("GET", `Composition?subject=Group/${spaceId}&status=final,amended&_elements=id,title&_count=500`, undefined, {}, true)
+    .then((b: any) => new Map<string, string>((b.entry || []).map((x: any) => [String(x.resource.title ?? "").toLowerCase(), x.resource.id])));
+  titleLoads.set(spaceId, { at: Date.now(), p });
+  p.catch(() => titleLoads.delete(spaceId));
+  return p;
+}
+
 /** Titles of the pages in a space (for [[links]] the proxy has not stored yet, as in the editor preview). */
 function useKnownTitles(spaceId?: string) {
   const [map, setMap] = useState(new Map<string, string>());
   useEffect(() => {
     if (!spaceId) return;
     let on = true;
-    fhir("GET", `Composition?subject=Group/${spaceId}&status=final,amended&_elements=id,title&_count=500`, undefined, {}, true)
-      .then((b: any) => on && setMap(new Map((b.entry || []).map((x: any) => [String(x.resource.title ?? "").toLowerCase(), x.resource.id]))), () => {});
+    loadTitles(spaceId).then((m) => on && setMap(m), () => {});
     return () => { on = false; };
   }, [spaceId]);
   return map;
