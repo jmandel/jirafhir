@@ -1246,6 +1246,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       try { return await publish(pub[1], req.headers.get("if-match") ?? undefined, p); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("publish refused after an error:", (e as Error)?.message);
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the publish was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The publish could not be checked, so it was refused; nothing was saved");
       }
     }
@@ -1275,6 +1276,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         // Fail closed: an error while checking a write refuses it (the transaction was not sent, or HAPI rolled it back).
         console.error("write refused after an error:", (e as Error)?.message);
+        // HAPI unreachable or not answering (a restart, overload): say so, and when to try again.
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the write was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The write could not be checked, so it was refused; nothing was saved");
       }
     }
@@ -1386,6 +1389,8 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
 
 /** `path` (a JSON Pointer or FHIRPath) names the element a refusal is about, e.g. the failed `test`. */
 const outcome = (code: string, text: string, path?: string) => ({ resourceType: "OperationOutcome", issue: [{ severity: "error", code, diagnostics: text, ...(path ? { expression: [path] } : {}) }] });
+/** A failure to reach HAPI at all (connection refused or reset, a timeout), as opposed to a bug: answered 503 with Retry-After. */
+const upstreamDown = (e: unknown) => /ECONNRESET|ECONNREFUSED|ConnectionRefused|ConnectionClosed|socket connection was closed|Timeout|timed out|EPIPE|FailedToOpenSocket/i.test(`${(e as any)?.code ?? ""} ${(e as any)?.name ?? ""} ${(e as Error)?.message ?? ""}`);
 
 async function githubCallback(req: Request): Promise<Response> {
   const url = new URL(req.url);
