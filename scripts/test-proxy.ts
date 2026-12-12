@@ -2,6 +2,7 @@
 // app needs still works, everything else is refused, and each write leaves a Provenance.
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
+import { MAX_ANON } from "../src/live/server/subscriptions";
 import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
 import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
@@ -1070,8 +1071,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("anonymous doc-update (needs write access)", (await req(null, "POST", "Subscription", sub("doc-update", ["doc=Task/x#description"]))).status, 401);
   expect("an account cannot delete an anonymous visitor's Subscription", (await req(A, "DELETE", `Subscription/${an.id}`)).status, 403);
   let capped = 0;
-  for (let i = 0; i < 11 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIA"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
-  assert("anonymous Subscriptions are capped per client address (9: three per tab)", capped > 0 && capped <= 10, `capped at ${capped}`);
+  // The app under test must run with the same ANON_SUBSCRIPTIONS_PER_ADDRESS as this script (default 1,500).
+  for (let i = 0; i < MAX_ANON + 1 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIA"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
+  assert(`anonymous Subscriptions are capped per client address (${MAX_ANON})`, capped > 0 && capped <= MAX_ANON + 1, `capped at ${capped}`);
   expect("the anonymous visitor deletes its own", (await req(null, "DELETE", `Subscription/${an.id}`)).status, 200);
   made.splice(made.findIndex((m) => m.id === an.id), 1);
 
