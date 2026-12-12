@@ -103,7 +103,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           {tr?.readOnly && <p className="mirror-note small">Mirrored from {tr.source ? new URL(tr.source).host : "elsewhere"}; read-only here. {i.source && <a href={i.source} target="_blank" rel="noreferrer">Discuss in Jira <Icon name="external" size={12} /></a>}</p>}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
-          <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={i.space} section="description" /></h3>
+          <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={space?.key} section="description" /></h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
           {(children.length > 0 || i.type === "epic") && (
@@ -123,7 +123,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           )}
 
           <LinkedItems target={`Task/${i.id}`} self={i} writable={writable} />
-          <Activity kind={ISSUE_KIND} target={`Task/${i.id}`} version={i.versionId} space={i.space} writable={writable} lastSeen={hb.lastSeen}
+          <Activity kind={ISSUE_KIND} target={`Task/${i.id}`} version={i.versionId} space={space?.key} writable={writable} lastSeen={hb.lastSeen}
             onRestore={(v) => attempt(`Could not restore version ${v}`, async () => { await restoreVersion(`Task/${i.id}`, v, i.versionId); toast(`Restored ${i.key} to version ${v} (saved as a new version)`, "success"); })} />
   </>;
   const side = <>
@@ -219,7 +219,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   return (
     <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
       actions={writable && <>{i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
-      space={i.space} section={(s) => (s === "description" ? "the description" : s)}
+      space={space?.key} section={(s) => (s === "description" ? "the description" : s)}
       agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, spaceKey: space?.key, tracker: tr, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
@@ -285,6 +285,7 @@ function DueDate({ value, onSave }: { value?: string; onSave: (v: string | undef
 }
 
 function Description({ issue, writable, onSave }: { issue: Issue; writable: boolean; onSave: (v: string) => Promise<unknown> }) {
+  const spaceKey = useStore((s) => s.spaces.find((p) => p.id === issue.space)?.key);
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(issue.description);
   // Others see "… is editing" (advisory); saving while someone else edits it asks once.
@@ -295,7 +296,7 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
   if (!editing) {
     return (
       <div className={`description ${writable ? "editable" : ""}`} onClick={(e) => { if (writable && !(e.target as HTMLElement).closest("a")) setEditing(true); }}>
-        {issue.description ? <Markdown text={issue.description} space={issue.space} /> : <span className="muted">{writable ? "Add a description…" : "No description"}</span>}
+        {issue.description ? <Markdown text={issue.description} space={spaceKey} /> : <span className="muted">{writable ? "Add a description…" : "No description"}</span>}
       </div>
     );
   }
@@ -307,7 +308,7 @@ function Description({ issue, writable, onSave }: { issue: Issue; writable: bool
   };
   return (
     <div className="desc-editor">
-      <MarkdownEditor autoFocus value={v} onChange={setV} space={issue.space} minRows={6} imageContext={`Task/${issue.id}`}
+      <MarkdownEditor autoFocus value={v} onChange={setV} space={spaceKey} minRows={6} imageContext={`Task/${issue.id}`}
         onSubmit={submit} onCancel={() => setEditing(false)} />
       <div className="row gap-sm">
         <button className="btn btn-primary btn-sm" onClick={submit}>{warn ? "Save anyway" : "Save"}</button>

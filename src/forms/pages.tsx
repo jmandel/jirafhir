@@ -387,7 +387,7 @@ function FillPanel({ q, request, response, onSubmitted, inline = false }: { q: Q
       </p>
       {result && (
         <div className="ff-notice ok fill-result" role="status">
-          {result.issue ? <>Your response became issue <Link to={`/browse/${result.issue.key}`}>{result.issue.key}</Link> in {result.issue.space}. </> : null}
+          {result.issue ? <>Your response became issue <Link to={`/browse/${result.issue.key}`}>{result.issue.key}</Link> in {getState().spaces.find((p) => p.id === result.issue?.space)?.name ?? "its space"}. </> : null}
           {result.request ? <>Request <Link to={`/browse/${result.request.key}`}>{result.request.key}</Link> is now done. </> : null}
           <Link to={`/responses/${result.qr.id}`}>See your response</Link>
         </div>
@@ -622,7 +622,7 @@ export function FormsToFill({ me }: { me: string }) {
             <TypeIcon type="fill-form" />
             <div className="grow min0">
               <div className="ellipsis">{f ? formTitle(f) : i.summary}</div>
-              <div className="muted small ellipsis">{i.key} · {spaces.find((p) => p.key === i.space)?.name} · asked by <UserName id={i.reporter} />{i.due ? ` · due ${fmtDate(i.due)}` : ""}</div>
+              <div className="muted small ellipsis">{i.key} · {spaces.find((p) => p.id === i.space)?.name} · asked by <UserName id={i.reporter} />{i.due ? ` · due ${fmtDate(i.due)}` : ""}</div>
             </div>
             <span className="btn btn-sm btn-primary nowrap" aria-hidden>Fill out</span>
             <span className="muted small nowrap">{timeAgo(i.created)}</span>

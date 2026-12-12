@@ -65,7 +65,8 @@ const existing = new Map((await all(`Basic?code=${encodeURIComponent(CS_KIND + "
 console.log(`read ${groups.length} spaces, ${tasks.length} issues, ${existing.size} trackers in ${Date.now() - t0} ms`);
 
 const keyOf = (t: any) => t.identifier.find((i: any) => i.system === SYS_ISSUE_KEY).value as string;
-const prefixOf = (key: string) => key.replace(/-\d+$/, "");
+// A key is <prefix>-<n>; a key without a number (an imported epic, IGP-E1) belongs to its space's prefix (the old model's).
+const prefixOf = (key: string, t: any) => /^(.+)-\d+$/.exec(key)?.[1] ?? spaceOfTask(t) ?? key.split("-")[0];
 const numberOf = (key: string) => Number(/-(\d+)$/.exec(key)?.[1] ?? 0);
 const ext = (r: any, url: string) => (r.extension || []).find((e: any) => e.url === url);
 const trackerId = (prefix: string) => `tracker-${prefix.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
@@ -76,7 +77,7 @@ const spaceOfTask = (t: any) => t.groupIdentifier?.value as string | undefined
   ?? groups.find((g: any) => `Group/${g.id}` === ext(t, EXT.issueSpace)?.valueReference?.reference)?.identifier.find((i: any) => i.system === SYS_SPACE_KEY).value;
 const prefixes = new Map<string, { space?: string; max: number }>();
 for (const t of tasks) {
-  const k = keyOf(t), p = prefixOf(k);
+  const k = keyOf(t), p = prefixOf(k, t);
   const cur = prefixes.get(p) ?? { space: undefined, max: 0 };
   cur.max = Math.max(cur.max, numberOf(k));
   cur.space ??= t.groupIdentifier?.value === p ? p : spaceOfTask(t);
@@ -120,7 +121,7 @@ for (const g of groups) {
 const COLUMN_OF_STATUS: Record<string, string> = { draft: "backlog", ready: "todo", "in-progress": "inprogress", completed: "done", cancelled: "done" };
 let unknownSpace = 0;
 for (const t of tasks) {
-  const key = keyOf(t), tr = trackerByPrefix.get(prefixOf(key))!;
+  const key = keyOf(t), tr = trackerByPrefix.get(prefixOf(key, t))!;
   const spaceKey = spaceOfTask(t);
   const g = spaceKey ? groupByKey.get(spaceKey) : undefined;
   if (!g) { unknownSpace++; console.warn(`  ${key}: no space ${spaceKey ?? "(none)"}; left as it is`); continue; }

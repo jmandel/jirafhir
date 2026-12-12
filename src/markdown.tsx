@@ -14,6 +14,7 @@ import DOMPurify from "dompurify";
 import { navigate, setQuery } from "./router";
 import { findIssueByKey, getState, useStore } from "./store";
 import { isPlaceholderImage } from "./binary/model";
+import type { Space, Tracker } from "./model";
 
 // External links open in a new tab; internal ones are handled by the click delegate below.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -116,8 +117,12 @@ function makeMarked(ctx: RefContext) {
 }
 
 /** Everything the renderer needs to resolve references, rebuilt only when users or spaces change. */
+/** The key prefix of a GitHub-imported space's issues: its first tracker's. */
+const ghPrefix = (spaces: Space[], trackers: Tracker[], p?: Space) => trackers.find((t) => t.id === p?.trackers[0])?.key;
+
 function useRefContext(space?: string, pageRef?: (ref: string) => string | undefined): RefContext {
   const spaces = useStore((s) => s.spaces);
+  const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   return useMemo(() => {
     const byHandle = new Map<string, string>();
@@ -128,8 +133,9 @@ function useRefContext(space?: string, pageRef?: (ref: string) => string | undef
     }
     const p = spaces.find((x) => x.key === space);
     const gh = p?.source?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues/)?.[0];
-    return { keys: new Set(spaces.map((x) => x.key)), users: byHandle, space, ghIssues: gh, pageRef };
-  }, [spaces, users, space, pageRef]);
+    // Issue keys are <tracker prefix>-<n>: only trackers' prefixes are references (space keys are not).
+    return { keys: new Set(trackers.map((t) => t.key)), users: byHandle, space: ghPrefix(spaces, trackers, p), ghIssues: gh, pageRef };
+  }, [spaces, trackers, users, space, pageRef]);
 }
 
 /**
@@ -146,14 +152,14 @@ export function Markdown({ text, className = "", space, pageRef, onRendered }: {
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const spaces = getState().spaces;
+    const { spaces, trackers } = getState();
     for (const a of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       // Full GitHub issue URLs for issues we imported become internal references.
       const m = a.href.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/issues)\/(\d+)(?:[#?].*)?$/);
-      const p = m && spaces.find((x) => x.source === m[1]);
-      if (p && !a.classList.contains("issue-ref") && findIssueByKey(`${p.key}-${m![2]}`)) {
+      const prefix = m && ghPrefix(spaces, trackers, spaces.find((x) => x.source === m[1]));
+      if (prefix && !a.classList.contains("issue-ref") && findIssueByKey(`${prefix}-${m![2]}`)) {
         a.classList.add("issue-ref");
-        a.dataset.key = `${p.key}-${m![2]}`;
+        a.dataset.key = `${prefix}-${m![2]}`;
         if (a.textContent === a.href) a.textContent = a.dataset.key;
         a.removeAttribute("target");
         a.setAttribute("href", `/browse/${a.dataset.key}`);
