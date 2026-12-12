@@ -10,6 +10,7 @@ import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../stor
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { searchTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
+import { HIT_KINDS, HitRow, useSiteSearch } from "./SiteSearch";
 
 function queryContext() {
   const s = getState();
@@ -115,7 +116,7 @@ export function SearchView() {
     <div className="page search-page">
       {naming && <NameFilter q={q} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
-        <PageHeader title={<h1>Search issues</h1>}
+        <PageHeader title={<h1>Search</h1>}
           actions={writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
           agent={compiled ? searchTarget({ query: q, compiled, total: total ?? undefined }) : undefined}
           fhir={compiled ? compiled.branches?.[0] ?? compiled.query : undefined} />
@@ -168,6 +169,7 @@ export function SearchView() {
             {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} q={q} />}
             {results && results.length > 0 && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="stoke.columns" />}
           </div>
+          {textOf(q) && <OtherMatches text={textOf(q)!} />}
           {results && results.length > 0 && (
             <ListView className="results-table" rows={results.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
               onOpen={(i) => setQuery("selectedIssue", i.key, false)} sort={order} onSort={(field, dir) => run(withOrder(q, field, dir))}
@@ -179,6 +181,34 @@ export function SearchView() {
           {next && <div className="center pad"><button className="btn" onClick={more}>Load more (follows the Bundle's next link)</button></div>}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The words of the query's `text ~ "…"` clause, if it has one. */
+function textOf(q: string): string | undefined {
+  const m = q.match(/\btext\s*~\s*(?:"((?:[^"\\]|\\.)*)"|([^\s()]+))/i);
+  const t = (m?.[1] ?? m?.[2])?.replace(/\\"/g, '"').trim();
+  return t && t.length > 1 ? t : undefined;
+}
+
+/** For a text search: the pages, comments, forms and people with those words (issues are the table below). */
+function OtherMatches({ text }: { text: string }) {
+  const kinds = useMemo(() => HIT_KINDS.filter((k) => k !== "Issues"), []);
+  const hits = useSiteSearch(text, 5, kinds);
+  if (!hits?.length) return null;
+  return (
+    <div className="site-hits">
+      {kinds.map((k) => {
+        const hs = hits.filter((h) => h.kind === k);
+        return hs.length > 0 && (
+          <React.Fragment key={k}>
+            <div className="palette-group">{k}</div>
+            {hs.map((h) => <Link key={h.id} to={h.href} className="hit-row"><HitRow hit={h} q={text} /></Link>)}
+          </React.Fragment>
+        );
+      })}
+      <div className="palette-group">Issues</div>
     </div>
   );
 }

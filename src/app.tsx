@@ -22,8 +22,8 @@ import { About } from "./views/About";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 import { TokensPage } from "./agent/TokensPage";
-import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl, useFormSearch } from "./forms/pages";
-import { formTitle } from "./forms/model";
+import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl } from "./forms/pages";
+import { HIT_KINDS, HitRow, snippet, useSiteSearch, type Hit } from "./views/SiteSearch";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
@@ -567,30 +567,31 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
 function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => void }) {
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
-  const [remote, setRemote] = useState<Issue[]>([]);
+  const [byKey, setByKey] = useState<Issue[]>([]);
   const spaces = useStore((s) => s.spaces);
   const data = useStore((s) => s.data);
-  const forms = useFormSearch(q);
+  const key = q.trim().toUpperCase();
+  const isKey = /^[A-Z][A-Z0-9]*-\d+$/.test(key);
+  // Words: everything at once (src/views/SiteSearch.tsx). An issue key: straight to that issue.
+  const hits = useSiteSearch(isKey ? "" : q, 5);
   useEffect(() => {
-    if (q.trim().length < 2) { setRemote([]); return; }
-    const t = setTimeout(async () => {
-      const key = q.trim().toUpperCase();
-      const isKey = /^[A-Z]+-\w+$/.test(key);
-      const rs = await searchAll(isKey ? `Task?identifier=${encodeURIComponent(key)}` : `Task?text:contains=${encodeURIComponent(q.trim())}&_count=12&_sort=-_lastUpdated`, true).catch(() => []);
-      setRemote(rs.slice(0, 12).map(taskToIssue));
-    }, 180);
-    return () => clearTimeout(t);
-  }, [q]);
-  type Item = { id: string; label: React.ReactNode; hint?: string; run: () => void; group: string };
+    if (!isKey) { setByKey([]); return; }
+    let live = true;
+    searchAll(`Task?identifier=${encodeURIComponent(key)}`, true).then((rs) => live && setByKey(rs.map(taskToIssue))).catch(() => {});
+    return () => { live = false; };
+  }, [key, isKey]);
+  type Item = { id: string; label: React.ReactNode; hint?: string; run: () => void; group: string; hit?: boolean };
   const items: Item[] = useMemo(() => {
-    const ql = q.toLowerCase();
+    const ql = q.trim().toLowerCase();
+    // Issues already loaded in the browser whose key or summary matches, before the server's full-text hits.
     const local = Object.values(data).flatMap((d) => [...d.issues.values()])
       .filter((i) => ql && (i.key.toLowerCase().startsWith(ql) || i.summary.toLowerCase().includes(ql)))
-      .slice(0, 8);
-    const seen = new Set(local.map((i) => i.id));
-    const issues = [...local, ...remote.filter((r) => !seen.has(r.id))].slice(0, 12);
-    const out: Item[] = issues.map((i) => ({ id: i.id, group: "Issues", hint: i.key, label: <><TypeIcon type={i.type} /> <span className="ellipsis">{i.summary}</span></>, run: () => navigate(`/browse/${i.key}`) }));
-    out.push(...forms.map((f) => ({ id: `form-${f.id}`, group: "Forms", hint: `v${f.version} · ${f.status}`, label: <><Icon name="form" /> <span className="ellipsis">{formTitle(f)}</span></>, run: () => navigate(`/forms/${f.id}`) })));
+      .slice(0, 5);
+    const seen = new Set([...byKey, ...local].map((i) => `t-${i.id}`));
+    const issueHit = (i: Issue): Hit => ({ kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, context: spaces.find((s) => s.key === i.space)?.name, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.column === "done" });
+    const all = [...byKey.map(issueHit), ...local.map(issueHit), ...(hits ?? []).filter((h) => !seen.has(h.id))];
+    const out: Item[] = HIT_KINDS.flatMap((k) => all.filter((h) => h.kind === k).slice(0, k === "Issues" ? 8 : 5))
+      .map((h) => ({ id: h.id, group: h.kind, hit: true, label: <HitRow hit={h} q={q} />, run: () => navigate(h.href) }));
     // Connectathon events and tracks first: straight to their landing pages.
     const cat: Item[] = spaces.filter((p) => kindOfSpace(p)).map((p) => {
         const ev = kindOfSpace(p) === "track" ? eventSpaceOf(spaces, p) : undefined;
@@ -609,14 +610,14 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
       ]),
     ].filter((x) => !ql || String(x.id + " " + (x.label as any)?.props?.children?.toString()).toLowerCase().includes(ql) || x.group === "Actions");
     return [...out, ...nav];
-  }, [q, remote, data, spaces, forms]);
+  }, [q, hits, byKey, data, spaces]);
   useEffect(() => setHi(0), [q]);
   const run = (i: Item) => { onClose(); i.run(); };
   let lastGroup = "";
   return (
     <Modal onClose={onClose} label="Search" width={640} className="palette">
       <div className="palette-input"><Icon name="search" />
-        <input autoFocus placeholder="Search issues and forms, jump to a space…" value={q} onChange={(e) => setQ(e.target.value)}
+        <input autoFocus placeholder="Search issues, pages, comments, forms, people…" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(items.length - 1, h + 1)); }
             if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
@@ -630,14 +631,14 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
           return (
             <React.Fragment key={it.id}>
               {head}
-              <div className={`palette-item ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => run(it)}>
+              <div className={`palette-item ${it.hit ? "hit-item" : ""} ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => run(it)}>
                 {it.label}<span className="grow" />{it.hint && <span className="muted small mono">{it.hint}</span>}
               </div>
             </React.Fragment>
           );
         })}
       </div>
-      <div className="palette-foot muted small">↑↓ to move · ↵ to open</div>
+      <div className="palette-foot muted small">{hits === null ? "Searching…" : "↑↓ to move · ↵ to open"}</div>
     </Modal>
   );
 }

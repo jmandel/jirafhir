@@ -83,7 +83,12 @@ describe("Composition", () => {
     expect(c.subject.reference).toBe("Group/g1");
     expect(c.author).toEqual([{ reference: "Practitioner/u-a" }]);
     expect(c.attester[0].party.reference).toBe("Practitioner/u-a");
-    expect(c.text.div).toBe('<div xmlns="http://www.w3.org/1999/xhtml"><p>Page &lt;1&gt;</p></div>');
+    // The page's narrative is the whole page as escaped text (for _text): title, headings, paragraphs; no HTML from the Markdown.
+    expect(c.text.div.startsWith('<div xmlns="http://www.w3.org/1999/xhtml"><h1>Page &lt;1&gt;</h1><p>A short summary.</p><h2>Links</h2><p>- [Spec](https://example.org/spec)')).toBe(true);
+    expect(c.text.div).toContain("<h2>Roles</h2>");
+    expect(c.text.div).toContain("<h3>Server</h3>");
+    expect(c.text.div).toContain("Reads things.");
+    expect(c.text.div).not.toContain("One ###");
     const roles = c.section[3];
     expect(roles.section[0].extension[0]).toEqual({ url: EXT_PAGE.markdown, valueMarkdown: "Reads things." });
     // An empty section has no Markdown extension (FHIR has no empty strings) but still a narrative (cmp-1).

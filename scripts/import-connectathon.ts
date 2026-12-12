@@ -33,6 +33,7 @@ import {
 import { FORM_DATE } from "../src/connectathon/questionnaires";
 import { eventSections, homePage, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
 import { pageComposition } from "../src/wiki/model";
+import { stampNarrative } from "../src/narrative";
 import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
 import { exampleParticipation } from "../src/connectathon/examples";
 
@@ -288,7 +289,7 @@ for (const r0 of all) {
   if (current && same(current, r)) { tally.unchanged++; t.unchanged++; continue; }
   const activity = current ? "UPDATE" : "CREATE";
   if (activity === "CREATE") { tally.created++; t.created++; } else { tally.updated++; t.updated++; }
-  pending.push({ r, activity });
+  pending.push({ r: stampNarrative(r), activity });
 }
 
 let problems = 0;

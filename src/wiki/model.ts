@@ -26,6 +26,7 @@
 // sectionsToMarkdown(markdownToSections(md)) gives md back up to blank lines around headings.
 
 import { NS } from "../model";
+import { narrativeOf, paragraphs, stripHints, type Block } from "../narrative";
 
 export const CS_WIKI = `${NS}/CodeSystem/wiki`;
 export const EXT_PAGE = {
@@ -146,22 +147,15 @@ export function sectionsToMarkdown(sections: Section[]): string {
   return blocks.join("\n\n") + (blocks.length ? "\n" : "");
 }
 
-/** Markdown comments (template hints): kept in the source, never shown. */
-export const stripHints = (md: string) => md.replace(/<!--[\s\S]*?-->[ \t]*\n?/g, "").replace(/\n{3,}/g, "\n\n").trim();
+export { stripHints };
 
 // ---------- FHIR ----------
-const XHTML = "http://www.w3.org/1999/xhtml";
-const xmlEscape = (s: string) => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 /**
  * A minimal generated narrative: the Markdown source (without hints) as plain paragraphs. It keeps
  * the Composition valid (cmp-1, txt-2) and readable by other FHIR clients; the app renders the
  * Markdown extension.
  */
-export function narrative(markdown: string, fallback: string) {
-  const paras = stripHints(markdown).split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  const body = (paras.length ? paras : [fallback || "(empty)"]).map((p) => `<p>${xmlEscape(p)}</p>`).join("");
-  return { status: "generated", div: `<div xmlns="${XHTML}">${body}</div>` };
-}
+export const narrative = (markdown: string, fallback: string) => narrativeOf(paragraphs(markdown), fallback || "(empty)");
 
 function toFhirSection(s: Section): any {
   return {
@@ -183,14 +177,21 @@ function fromFhirSection(x: any): Section {
 }
 export const fhirSections = (sections: Section[]) => sections.filter((s) => s.title || s.markdown.trim() || s.sections?.length).map(toFhirSection);
 
-/** (Re)generate the narrative of a Composition and its sections from their Markdown (the proxy stamps this on every write). */
+const markdownOf = (x: any): string => (x.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown ?? "";
+/**
+ * (Re)generate the narratives of a Composition from its Markdown (the proxy stamps this on every
+ * write): each section's own text, and the Composition's text = the whole page (title, then every
+ * section's heading and paragraphs), so `Composition?_text=<word>` finds a word anywhere in the page.
+ */
 export function withNarrative(c: any): any {
   const fix = (x: any): any => ({
     ...x,
-    text: narrative((x.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown ?? "", x.title ?? ""),
+    text: narrative(markdownOf(x), x.title ?? ""),
     ...(x.section ? { section: x.section.map(fix) } : {}),
   });
-  return { ...c, text: narrative("", c.title ?? ""), ...(c.section ? { section: c.section.map(fix) } : {}) };
+  const blocks = (xs: any[], level: number): Block[] =>
+    (xs || []).flatMap((x) => [[Math.min(level, 6), x.title ?? ""] as Block, ...paragraphs(markdownOf(x)), ...blocks(x.section, level + 1)]);
+  return { ...c, text: narrativeOf([[1, c.title ?? ""], ...blocks(c.section, 2)], "(empty)"), ...(c.section ? { section: c.section.map(fix) } : {}) };
 }
 
 export function compositionToPage(c: any): Page {

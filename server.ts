@@ -22,6 +22,7 @@ import { MAX_IMAGE_BODY } from "./src/binary/model";
 import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
 import { appBundle } from "./src/appBundle";
+import { stampNarrative } from "./src/narrative";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -680,7 +681,11 @@ async function buildTransaction(writes: Write[], p: Principal) {
   for (const w of writes) await check(w, who, writes, extra, agent);
   // "Via agent": Tasks, comments and responses written with a token name its Device; any other write clears it.
   const via = agent && { device: agent.device, label: agent.label };
-  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
+  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) {
+    if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
+    // Issues and forms carry all their text in the narrative, for `_text` (src/narrative.ts); pages get theirs in the Composition rule.
+    stampNarrative(r);
+  }
   const entry: any[] = writes.map((w) => ({
     ...(w.fullUrl ? { fullUrl: w.fullUrl } : {}),
     ...(w.resource ? { resource: w.resource } : {}),

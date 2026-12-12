@@ -251,9 +251,14 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
     case "key": case "issuekey":
       if (!eqLike || neg) throw new Error("key supports = and IN");
       return { params: [["identifier", c.values.map((v) => v.toUpperCase()).join(",")]], why: "key" };
-    case "text": case "summary":
-      if (c.op !== "~") throw new Error(`Use ${c.field} ~ "words"`);
-      return { params: [[`${c.field}:contains`, c.values[0]]], filter: `${c.field} co ${fq(c.values[0])}` };
+    case "text":
+      // Full text: the issue's narrative holds its summary and whole description (src/narrative.ts).
+      // `_content` would miss the description (Markdown) and match status and type names, so `_text`.
+      if (c.op !== "~") throw new Error(`Use text ~ "words"`);
+      return { params: [["_text", c.values[0]]], why: "text (full-text search)" };
+    case "summary":
+      if (c.op !== "~") throw new Error(`Use summary ~ "words"`);
+      return { params: [["summary:contains", c.values[0]]], filter: `summary co ${fq(c.values[0])}` };
     case "created": case "updated": case "resolved": case "due": {
       const param = { created: "authored-on", updated: "_lastUpdated", resolved: "period", due: "due" }[c.field]!;
       if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
