@@ -306,6 +306,33 @@ export function findIssueByKey(issueKey: string): Issue | undefined {
   for (const d of Object.values(state.data)) for (const i of d.issues.values()) if (i.key === issueKey) return i;
 }
 
+/**
+ * Issues referenced in Markdown (FHIR-123 in a ported page) that no loaded space holds: fetched by key in
+ * batches, for the reference chips (summary, status). null = no such issue.
+ */
+const refIssues = new Map<string, Issue | null>();
+let refTick = 0;
+export const useRefTick = () => useStore(() => refTick);
+export const refIssue = (key: string) => findIssueByKey(key) ?? refIssues.get(key);
+const refPending = new Set<string>();
+export async function fetchRefIssues(keys: string[]) {
+  const want = [...new Set(keys)].filter((k) => !findIssueByKey(k) && !refIssues.has(k) && !refPending.has(k));
+  if (!want.length) return;
+  want.forEach((k) => refPending.add(k));
+  try {
+    for (let i = 0; i < want.length; i += 100) {
+      const chunk = want.slice(i, i + 100);
+      const ts = await searchAll(`Task?identifier=${chunk.map((k) => encodeURIComponent(`${SYS_ISSUE_KEY}|${k}`)).join(",")}&_count=100&_elements=identifier,description,status,statusReason,businessStatus,extension`, true);
+      const got = new Map(ts.map(taskToIssue).map((x) => [x.key, x]));
+      for (const k of chunk) refIssues.set(k, got.get(k) ?? null);
+    }
+  } finally {
+    want.forEach((k) => refPending.delete(k));
+    refTick++;
+    set({});
+  }
+}
+
 export async function fetchIssueByKey(issueKey: string): Promise<Issue | undefined> {
   const [t] = await searchAll(`Task?identifier=${encodeURIComponent(SYS_ISSUE_KEY + "|" + issueKey)}`);
   if (!t) return;

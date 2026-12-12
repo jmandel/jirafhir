@@ -130,6 +130,19 @@ describe("macros", () => {
     expect(q.markdown).toContain("https://jira.hl7.org/issues/?jql=issuetype%20%3D%20PSS");
     expect(q.notes[0]).toMatchObject({ what: "macro:jira-query", grade: "lossy" });
   });
+  test("jira, mirrored: a key is a bare live reference; JQL becomes an issues list, or a link with the reason", () => {
+    const mirrored: ConvertContext = {
+      ...ctx, issueKey: (k) => k.startsWith("FHIR-"),
+      jql: (q, cols) => (q.startsWith("project = FHIR") ? { query: "tracker = FHIR AND status = Triaged", order: "ORDER BY key", show: cols ? cols.split(",") : ["key", "summary", "status"], dropped: q.includes("cf[") ? ["ORDER BY cf[11402]"] : [] } : { error: "filter 23033: a saved Jira filter" }),
+    };
+    expect(md(`<p>${macro("jira", { key: "FHIR-9" })} - done</p>`, mirrored)).toBe("FHIR-9 - done");
+    expect(notes(`<p>${macro("jira", { key: "FHIR-9" })}</p>`, mirrored)[0]).toMatchObject({ what: "macro:jira", grade: "exact" });
+    expect(md(macro("jira", { jqlQuery: "project = FHIR AND status = Triaged", columns: "key,summary" }), mirrored)).toBe("```issues\ntracker = FHIR AND status = Triaged\nORDER BY key\nshow key, summary\n```");
+    expect(notes(macro("jira", { jqlQuery: "project = FHIR ORDER BY cf[11402]" }), mirrored)[0]).toMatchObject({ what: "macro:jira-query", grade: "approximate" });
+    const f = convertStorage(macro("jira", { jqlQuery: "filter=23033" }), mirrored);
+    expect(f.markdown).toContain("*(not translated: filter 23033: a saved Jira filter)*");
+    expect(f.notes[0]).toMatchObject({ what: "macro:jira-query", grade: "lossy" });
+  });
   test("children, pagetree, contentbylabel -> pages lists", () => {
     expect(md(macro("children", { sort: "title" }))).toBe("```pages\nunder this page\nORDER BY title\nshow title\n```");
     expect(md(macro("contentbylabel", { labels: "meeting-notes", spaces: "@self" }))).toBe('```pages\nin this space\nLabels ~ "meeting-notes"\nORDER BY updated DESC\nshow title, updated\n```');

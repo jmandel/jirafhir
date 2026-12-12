@@ -12,9 +12,9 @@ import React, { useEffect, useMemo, useRef } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { navigate, setQuery } from "./router";
-import { findIssueByKey, getState, useStore } from "./store";
+import { fetchRefIssues, findIssueByKey, getState, refIssue, useRefTick, useStore } from "./store";
 import { isPlaceholderImage } from "./binary/model";
-import type { Space, Tracker } from "./model";
+import { stateOf, statusLabel, type Issue, type Space, type Tracker } from "./model";
 
 // External links open in a new tab; internal ones are handled by the click delegate below.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -117,6 +117,28 @@ function makeMarked(ctx: RefContext) {
 }
 
 /** Everything the renderer needs to resolve references, rebuilt only when users or spaces change. */
+/**
+ * An issue reference as a chip: the key, the summary and the status in its tracker's words (struck
+ * through when done; the status's category is its colour, its text is the meaning). Unknown: just the key.
+ */
+function chip(a: HTMLAnchorElement, issue: Issue | null | undefined, trackers: Tracker[]) {
+  const key = a.dataset.key!;
+  a.classList.toggle("is-done", Boolean(issue?.done));
+  a.classList.toggle("is-missing", issue === null);
+  if (!issue) { a.title = issue === null ? `${key}: no such issue here` : key; return; }
+  const tr = trackers.find((t) => t.id === issue.tracker);
+  const status = statusLabel(tr, issue);
+  a.title = `${key}: ${issue.summary} (${status})`;
+  if (a.dataset.chip === `${issue.versionId}:${status}`) return;
+  a.dataset.chip = `${issue.versionId}:${status}`;
+  a.classList.add("issue-chip");
+  a.replaceChildren(
+    Object.assign(document.createElement("span"), { className: "chip-key", textContent: key }),
+    Object.assign(document.createElement("span"), { className: "chip-summary", textContent: issue.summary }),
+    Object.assign(document.createElement("span"), { className: `chip-status cat-${stateOf(tr, issue.status)?.category ?? "new"}`, textContent: status }),
+  );
+}
+
 /** The key prefix of a GitHub-imported space's issues: its first tracker's. */
 const ghPrefix = (spaces: Space[], trackers: Tracker[], p?: Space) => trackers.find((t) => t.id === p?.trackers[0])?.key;
 
@@ -145,6 +167,7 @@ function useRefContext(space?: string, pageRef?: (ref: string) => string | undef
 export function Markdown({ text, className = "", space, pageRef, onRendered }: { text: string; className?: string; space?: string; pageRef?: (ref: string) => string | undefined; onRendered?: (root: HTMLElement) => void }) {
   const ctx = useRefContext(space, pageRef);
   const data = useStore((s) => s.data);
+  const tick = useRefTick();
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target", "loading"] }), [text, ctx]);
 
@@ -164,14 +187,13 @@ export function Markdown({ text, className = "", space, pageRef, onRendered }: {
         a.removeAttribute("target");
         a.setAttribute("href", `/browse/${a.dataset.key}`);
       }
-      if (a.classList.contains("issue-ref")) {
-        const issue = findIssueByKey(a.dataset.key!);
-        a.title = issue ? `${issue.key}: ${issue.summary}` : a.dataset.key!;
-        a.classList.toggle("is-done", issue?.done);
-      }
+      if (a.classList.contains("issue-ref")) chip(a, refIssue(a.dataset.key!), trackers);
     }
+    // Issues no loaded space holds (a mirrored Jira issue in a ported page): fetched once, in batches.
+    const missing = [...root.querySelectorAll<HTMLAnchorElement>("a.issue-ref")].map((a) => a.dataset.key!).filter((k) => refIssue(k) === undefined);
+    if (missing.length) fetchRefIssues(missing);
     if (onRendered) onRendered(root);
-  }, [html, data, onRendered]);
+  }, [html, data, tick, onRendered]);
 
   return (
     <div ref={ref} className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }}

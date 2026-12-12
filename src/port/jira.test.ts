@@ -1,0 +1,64 @@
+// bun test src/port/jira.test.ts
+import { describe, expect, test } from "bun:test";
+import { jiraToMarkdown } from "./jira";
+import { jqlColumns, translateJql } from "./jql";
+import type { Tracker } from "../model";
+
+describe("Jira markup", () => {
+  test("headings, emphasis, code, links, mentions, lists", () => {
+    const md = jiraToMarkdown("h2. Proposal\nUse *bold* and _italic_ and {{Patient.name}}.\n* one\n** nested\n# first\nSee [the spec|https://hl7.org/fhir] or [https://x.org].\n[~grahamegrieve] agrees.", { user: (u) => (u === "grahamegrieve" ? "jira-grahamegrieve" : undefined) });
+    expect(md).toBe("## Proposal\nUse **bold** and *italic* and `Patient.name`.\n- one\n  - nested\n1. first\nSee [the spec](https://hl7.org/fhir) or <https://x.org>.\n@jira-grahamegrieve agrees.");
+  });
+  test("code and noformat blocks are fenced and left alone", () => {
+    expect(jiraToMarkdown("Before\n{code:json}\n{ \"a\": *1* }\n{code}\nAfter")).toBe("Before\n\n```json\n{ \"a\": *1* }\n```\n\nAfter");
+    expect(jiraToMarkdown("{noformat}x_y_z{noformat}")).toBe("```\nx_y_z\n```");
+  });
+  test("quotes and empty input", () => {
+    expect(jiraToMarkdown("{quote}said this\nand that{quote}")).toBe("> said this\n> and that");
+    expect(jiraToMarkdown(null)).toBe("");
+  });
+});
+
+const FHIR: Tracker = {
+  id: "tracker-fhir", key: "FHIR", name: "FHIR Specification Feedback", counter: 0, readOnly: true,
+  states: ["Submitted", "Triaged", "Waiting for Input", "Resolved - change required", "Applied", "Published", "Deferred"].map((n, k) => ({ code: n.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name: n, category: k < 4 ? "indeterminate" : "done", taskStatus: k < 4 ? "in-progress" : "completed" })),
+  resolutions: [{ code: "persuasive", name: "Persuasive", taskStatus: "completed" }],
+  types: ["Change Request", "Comment", "Question", "Technical Correction"].map((n) => ({ code: n.toLowerCase().replace(/ /g, "-"), name: n, pickable: true })),
+  fields: [
+    { key: "workgroup", name: "Work Group", type: "choice", multiple: false }, { key: "specification", name: "Specification", type: "choice", multiple: true },
+    { key: "grouping", name: "Grouping", type: "choice", multiple: true }, { key: "relatedpages", name: "Related Page(s)", type: "choice", multiple: true },
+    { key: "raisedinversion", name: "Raised in Version", type: "choice", multiple: true },
+  ],
+};
+const ctx = { trackers: [FHIR], user: (u: string) => (u === "marco_visser" ? "jira-marco-visser" : undefined), filter: (id: string) => (id === "1" ? `project = FHIR AND status = Triaged` : undefined) };
+const ok = (jql: string) => { const r = translateJql(jql, ctx); if ("error" in r) throw new Error(r.error); return r; };
+
+describe("JQL", () => {
+  test("project, work group and status", () => {
+    expect(ok(`project = FHIR AND "Work Group" = "FHIR Infrastructure" AND status != Applied`).query).toBe(`tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied`);
+    expect(ok(`project = "FHIR Specification Feedback" AND Specification = "SMART on FHIR (FHIR) [FHIR-smart]" AND status = Triaged`).query).toBe("tracker = FHIR AND specification = FHIR-smart AND status = Triaged");
+  });
+  test("lists, custom field ids, ORDER BY (with what has no Stoke form dropped)", () => {
+    const r = ok(`project = FHIR AND issuetype in ("Change Request", Comment, Question, "Technical Correction") AND status in (Submitted, Triaged, "Resolved - change required", "Waiting for Input", Deferred) AND Grouping = Block AND "Related Page(s)" = "FHIRPath (fluentpath): core [FHIR-core-fluentpath]" ORDER BY cf[11402] ASC, status DESC`);
+    expect(r.query).toBe(`tracker = FHIR AND type IN ("Change Request", Comment, Question, "Technical Correction") AND status IN (Submitted, Triaged, "Resolved - change required", "Waiting for Input", Deferred) AND grouping = Block AND relatedpages = FHIR-core-fluentpath`);
+    expect(r.order).toBe("ORDER BY status DESC");
+    expect(r.dropped).toEqual(["ORDER BY cf[11402]"]);
+    expect(ok(`cf[11402] = SWM-BV1`).query).toBe("grouping = SWM-BV1");
+    expect(ok(`reporter = marco_visser AND "Raised in Version" = "R4B"`).query).toBe("reporter = jira-marco-visser AND raisedinversion = R4B");
+    expect(ok(`project = FHIR AND description ~FHIRPath AND Grouping = Incubator`).query).toBe("tracker = FHIR AND text ~ FHIRPath AND grouping = Incubator");
+  });
+  test("Unresolved, saved filters, and what does not translate", () => {
+    expect(ok(`project = FHIR AND resolution = Unresolved`).query).toBe("tracker = FHIR AND resolution IS EMPTY");
+    expect(ok(`filter = 1`).query).toBe("(tracker = FHIR AND status = Triaged)");
+    const bad = (jql: string) => (translateJql(jql, ctx) as any).error as string;
+    expect(bad("filter=23033")).toMatch(/saved Jira filter/);
+    expect(bad(`project = PSS AND status = Consensus-Review`)).toMatch(/project PSS is not mirrored/);
+    expect(bad(`issueFunction in inBallot("2024-Jan - FHIR R6 Comment")`)).toMatch(/no Stoke field/);
+    expect(bad(`cf[11401] = block-vote-3`)).toMatch(/no Stoke field/);
+    expect(bad(`status = Nope`)).toMatch(/not a status/);
+  });
+  test("columns", () => {
+    expect(jqlColumns("key,summary,type,created,updated,due,assignee,reporter,priority,status,resolution", [FHIR]).show).toEqual(["key", "summary", "type", "created", "updated", "due", "assignee", "reporter", "priority", "status", "resolution"]);
+    expect(jqlColumns("key,summary,Work Group,customfield_99", [FHIR])).toEqual({ show: ["key", "summary", "Work Group"], dropped: ["customfield_99"] });
+  });
+});

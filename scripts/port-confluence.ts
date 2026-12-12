@@ -2,7 +2,7 @@
 // (docs/confluence-port.md), straight to HAPI with the same stamping as the proxy, like
 // scripts/import-connectathon.ts.
 //
-//   bun scripts/port-confluence.ts <fhir-base> --export <dir> [--dry-run] [--report <file.json>]
+//   bun scripts/port-confluence.ts <fhir-base> --export <dir> [--dry-run] [--report <file.json>] [--yield-key KEY=NEWKEY] [--jira-filters <file.json>]
 //        [--overwrite-edits] [--imported YYYY-MM-DD] [--yes]
 //
 // <dir> holds what the export step fetched: pages/<id>.json (content with body.storage, version,
@@ -10,7 +10,7 @@
 // users/<userKey>.json, comments/<pageId>.json, binaries/index.json (+ the cached files), spaces.json.
 //
 // Writes, with stable ids and PUT:
-//   Group/cf-<space>            one space per Confluence space (key = the Confluence key, "CF" + key if taken)
+//   Group/cf-<space>            one space per Confluence space (key = the Confluence key; --yield-key moves a Stoke space that has it)
 //   Practitioner/cf-<username>  page authors, editors, commenters and mentioned people (an existing
 //                               account with the same name is reused instead), marked as imported
 //   Composition/cf-<pageId>     each page: the converted Markdown, its place in the tree, the
@@ -24,7 +24,8 @@
 // attester is not the importer) or with an open draft is left alone unless --overwrite-edits.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { EXT, SYS_SPACE_KEY } from "../src/model";
+import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, basicToTracker } from "../src/model";
+import { jqlColumns, translateJql } from "../src/port/jql";
 import { importSourceExt, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
@@ -34,7 +35,7 @@ import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 // ---------- arguments ----------
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const BASE = (args.find((a, i) => !a.startsWith("--") && !["--export", "--report", "--imported", "--dump"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const BASE = (args.find((a, i) => !a.startsWith("--") && !["--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
 const EXPORT = opt("--export") ? resolve(opt("--export")!) : "";
 const REPORT = opt("--report");
@@ -87,12 +88,24 @@ for (const g of existingGroups) for (const i of g.identifier || []) if (i.system
 const spaceKeys = [...new Set([...cPages.map((p) => p.space.key), ...cTemplates.map((t) => t.space)])].filter((k) => cPages.some((p) => p.space.key === k));
 const stokeKey = new Map<string, string>();
 const groupId = (k: string) => `cf-${k.toLowerCase()}`;
-// Every ported space key gets a CF prefix: Stoke links any <SPACE KEY>-<n> in text to an issue, and
-// HL7's Confluence space keys are often HL7 Jira project keys too (FHIR), so "FHIR-53368" in minutes
-// would become a link to a Stoke issue that does not exist. A key still taken gets a number.
+// A ported space keeps its Confluence key: space keys and issue key prefixes are separate (issue keys
+// belong to trackers), so space FHIR and the mirrored Jira project FHIR do not collide. A key another
+// Stoke space already has must be given up by it, explicitly: --yield-key FHIRI=FHIRITEST renames that
+// space's key (written with the port; its id, pages and issues stay).
+const yields = new Map(args.flatMap((a, i) => (args[i - 1] === "--yield-key" ? [a.split("=") as [string, string]] : [])));
+const keyChanges: any[] = [];
 for (const k of spaceKeys) {
-  let key = `CF${k.toUpperCase().replace(/[^A-Z0-9]/g, "")}`, n = 2;
-  while (takenKeys.has(key) && takenKeys.get(key) !== groupId(k)) key = `CF${k.toUpperCase()}${n++}`;
+  const key = k.toUpperCase().replace(/[^A-Z0-9-]/g, "");
+  const holder = takenKeys.get(key);
+  if (holder && holder !== groupId(k)) {
+    const to = yields.get(key);
+    if (!to) { console.error(`Space key ${key} belongs to Group/${holder}; pass --yield-key ${key}=<new key> to move that space to another key`); process.exit(2); }
+    if (takenKeys.has(to)) { console.error(`--yield-key ${key}=${to}: ${to} is taken too`); process.exit(2); }
+    const g = (await req("GET", `Group/${holder}`)).json;
+    keyChanges.push({ ...g, identifier: (g.identifier || []).map((i: any) => (i.system === SYS_SPACE_KEY ? { ...i, value: to } : i)) });
+    takenKeys.set(to, holder);
+    console.log(`space key ${key}: Group/${holder} moves to ${to}`);
+  }
   stokeKey.set(k, key);
 }
 const src = (s: Parameters<typeof importSourceExt>[0]) => importSourceExt(s);
@@ -158,8 +171,32 @@ const downloadUrl = (a: any) => `${CONFLUENCE}${(a._links?.download ?? "").repla
 const binaryId = (attId: string) => `cf-att-${attId}`;
 const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(new Uint8Array(readFileSync(b.file).subarray(0, 32))); } catch { return undefined; } };
 
+// ---------- Jira: mirrored trackers (scripts/mirror-jira.ts) ----------
+// A Jira key in a page is a live reference when its issue is mirrored; a JQL table is an issues list
+// when it translates against the mirrored trackers (src/port/jql.ts). Saved filters (filter = N) need
+// their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
+const trackers = (await searchAll(`Basic?code=${encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker")}&_count=200`)).map(basicToTracker);
+const mirroredKeys = new Set<string>();
+for (const t of trackers.filter((x) => x.readOnly)) {
+  for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
+    const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
+    if (k) mirroredKeys.add(k);
+  }
+}
+const jiraFilters: Record<string, string> = opt("--jira-filters") ? JSON.parse(readFileSync(resolve(opt("--jira-filters")!), "utf8")) : {};
+const mirroredPeople = new Set((await searchAll("Practitioner?_count=1000&_elements=id")).map((x: any) => x.id).filter((id: string) => id.startsWith("jira-")));
+const jqlCtx = { trackers, filter: (id: string) => jiraFilters[id], user: (u: string) => { const id = `jira-${slug(u)}`; return mirroredPeople.has(id) ? id : undefined; } };
+console.log(`trackers ${trackers.map((t) => `${t.key}${t.readOnly ? " (mirror)" : ""}`).join(", ") || "none"}; ${mirroredKeys.size} mirrored issue keys; ${Object.keys(jiraFilters).length} saved Jira filters`);
+
 function contextFor(p: any, template = false): ConvertContext {
   return {
+    issueKey: (k) => mirroredKeys.has(k),
+    jql: (q, columns) => {
+      const t = translateJql(q.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&gt;/g, ">").replace(/&lt;/g, "<"), jqlCtx);
+      if ("error" in t) return t;
+      const cols = jqlColumns(columns, trackers);
+      return { query: t.query, order: t.order, show: cols.show, dropped: [...t.dropped, ...cols.dropped.map((c) => `column ${c}`)] };
+    },
     pageId: p.id, spaceKey: p.space?.key, title: p.title, template,
     page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit?.title; },
     pageById: (id) => (pageIds.has(id) ? cPages.find((x) => x.id === id)?.title : undefined),
@@ -337,6 +374,11 @@ async function plan(rs: any[]) {
       if (editedInApp(cur) || draft.ok) { t.kept++; kept.push(`${r.resourceType}/${r.id}${draft.ok ? " (open draft)" : ""}`); continue; }
     }
     if (cur && r.resourceType === "Binary") { t.unchanged++; continue; } // images are immutable
+    // A space keeps what others gave it: the trackers it uses (a Jira mirror adds its tracker) and its members.
+    if (cur && r.resourceType === "Group" && r.id.startsWith("cf-")) {
+      r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...(cur.extension || []).filter((e: any) => e.url === EXT.spaceTracker)];
+      if (cur.member?.length) r.member = cur.member;
+    }
     if (cur && same(cur, r)) { t.unchanged++; continue; }
     if (cur) t.updated++; else t.created++;
     out.push({ r, activity: cur ? "UPDATE" : "CREATE" });
@@ -361,7 +403,7 @@ async function write(pending: { r: any; activity: "CREATE" | "UPDATE" }[], size 
 // People and spaces first; then pages parents-first (links to pages not written yet are added in a
 // second pass); then images, comments.
 await write(await plan([...people.values()]));
-await write(await plan(groups));
+await write(await plan([...keyChanges, ...groups]));
 const existing = new Set(serverPages.map((p) => p.id));
 const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? compositions.find((y) => y.id === pid) : undefined; d++; if (d > 50) break; } return d; };
 const ordered = [...compositions].sort((a, b) => Number(isTemplate(b)) - Number(isTemplate(a)) || depthOf(a) - depthOf(b));
@@ -402,6 +444,19 @@ const report = {
   worst: [...reports].sort((a, b) => b.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped").length - a.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped").length).slice(0, 25).map((r) => ({ id: r.id, title: r.title, space: r.space, grade: r.grade, losses: summarize(r.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped")) })),
   templateGrades: templateReports.map((t) => ({ id: t.id, name: t.name, space: t.space, grade: t.grade, losses: summarize(t.notes) })),
   perPage: reports.map((r) => ({ id: r.id, title: r.title, space: r.space, grade: r.grade, bytes: r.bytes, mdBytes: r.mdBytes, labels: r.labels, attachments: r.attachments, comments: r.comments, notes: summarize(r.notes) })),
+  // Jira: keys that became live references, JQL tables that became issues lists, and the JQL that did not translate.
+  jira: (() => {
+    const all = reports.flatMap((r) => r.notes.map((n) => ({ r, n })));
+    const keys = all.filter((x) => x.n.what === "macro:jira");
+    const jql = all.filter((x) => x.n.what === "macro:jira-query");
+    const untranslated = new Map<string, { count: number; pages: Set<string> }>();
+    for (const x of jql.filter((x) => x.n.grade === "lossy")) { const u = untranslated.get(x.n.detail ?? "") ?? { count: 0, pages: new Set() }; u.count++; u.pages.add(x.r.id); untranslated.set(x.n.detail ?? "", u); }
+    return {
+      keys: { total: keys.length, live: keys.filter((x) => x.n.grade === "exact").length, link: keys.filter((x) => x.n.grade !== "exact").length },
+      jqlTables: { total: jql.length, exact: jql.filter((x) => x.n.grade === "exact").length, approximate: jql.filter((x) => x.n.grade === "approximate").length, untranslated: jql.filter((x) => x.n.grade === "lossy").length },
+      untranslated: [...untranslated].sort((a, b) => b[1].count - a[1].count).map(([jql, u]) => ({ jql, tables: u.count, pages: u.pages.size })),
+    };
+  })(),
 };
 if (REPORT) writeFileSync(REPORT, JSON.stringify(report, null, 1));
 console.log(`Confluence port (${DRY ? "dry run, nothing written" : "written"}) into ${BASE}, import date ${IMPORTED}:
@@ -409,4 +464,5 @@ console.log(`Confluence port (${DRY ? "dry run, nothing written" : "written"}) i
   pages ${reports.length} (exact ${gradeShare.exact}, approximate ${gradeShare.approximate}, lossy ${gradeShare.lossy}), templates ${templateReports.length}, images ${bins.length}, comments ${comms.length}
   writes (created/updated/unchanged/kept): ${Object.entries(tally).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}/${v.kept}`).join(", ")}
   ${kept.length ? `kept as edited in Stoke (--overwrite-edits to replace): ${kept.join(", ")}` : "nothing edited in Stoke since the last port"}
+  jira: ${report.jira.keys.live} of ${report.jira.keys.total} issue keys live, JQL tables ${report.jira.jqlTables.exact} exact + ${report.jira.jqlTables.approximate} approximate of ${report.jira.jqlTables.total} (${report.jira.jqlTables.untranslated} not translated)
   ${Math.round((Date.now() - t0) / 1000)} s${REPORT ? `; report: ${REPORT}` : ""}`);

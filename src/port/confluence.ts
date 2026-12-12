@@ -35,6 +35,10 @@ export interface ConvertContext {
   vote?: (title: string) => VoteResult | undefined;
   /** Jira issue snapshot captured at export time (summary, status), if any. */
   jira?: (key: string) => { summary?: string; status?: string } | undefined;
+  /** Is this Jira key an issue Stoke has (its project is a mirrored tracker)? Then it is written as a bare key: a live reference. */
+  issueKey?: (key: string) => boolean;
+  /** A JQL table -> an `issues` list: the query, ORDER BY and columns in Stoke's language, or why not. */
+  jql?: (jql: string, columns?: string) => { query: string; order?: string; show: string[]; dropped: string[] } | { error: string };
   confluenceBase?: string; jiraBase?: string;
   /** Converting a template: placeholders and template variables become hints. */
   template?: boolean;
@@ -317,6 +321,8 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       case "jira": {
         const key = param(m, "key");
         if (key && !param(m, "jqlQuery")) {
+          // A mirrored issue: the bare key, which Stoke shows as a live reference (summary and status).
+          if (ctx.issueKey?.(key)) { note("macro:jira", "exact", "mirrored issue"); return key; }
           const snap = ctx.jira?.(key);
           note("macro:jira", "approximate");
           return `[${key}](${jBase}/browse/${key})${snap?.summary ? ` ${escapeText(snap.summary, inCell > 0)}` : ""}${snap?.status ? ` (${escapeText(snap.status, inCell > 0)})` : ""}`;
@@ -550,10 +556,17 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         return [`Included from ${pageLink(ref)}`];
       }
       case "jira": {
-        const jql = param(m, "jqlQuery");
-        note("macro:jira-query", "lossy", jql);
-        const max = param(m, "maximumIssues");
-        return [`[Jira issues: ${escapeText(jql ?? "query")}](${jBase}/issues/?jql=${encodeURIComponent(jql ?? "")})${max ? "" : ""}`];
+        const jql = (param(m, "jqlQuery") ?? "").trim();
+        const link = `[Jira issues: ${escapeText(jql || "query")}](${jBase}/issues/?jql=${encodeURIComponent(jql)})`;
+        // Translated against the mirrored trackers: a live issues list. What has no Stoke form (a Jira-only
+        // sort, a column) makes it approximate; a query that can't translate stays a link with the reason.
+        const t = jql ? ctx.jql?.(jql, param(m, "columns")) : undefined;
+        if (t && "query" in t) {
+          note("macro:jira-query", t.dropped.length ? "approximate" : "exact", t.dropped.length ? `not carried over: ${t.dropped.join(", ")}` : undefined);
+          return [["```issues", t.query, ...(t.order ? [t.order] : []), `show ${t.show.join(", ")}`, "```"].join("\n")];
+        }
+        note("macro:jira-query", "lossy", t && "error" in t ? `${jql} (${t.error})` : jql);
+        return [`${link}${t && "error" in t ? ` *(not translated: ${escapeText(t.error)})*` : ""}`];
       }
       case "jirachart": case "jiraroadmap": { const jql = param(m, "jql") ?? param(m, "jqlQuery") ?? ""; note(`macro:${name}`, "lossy"); return [`[Jira chart: ${escapeText(decodeURIComponent(jql))}](${jBase}/issues/?jql=${encodeURIComponent(decodeURIComponent(jql))})`]; }
       case "attachments": {

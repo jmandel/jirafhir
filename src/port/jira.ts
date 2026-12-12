@@ -1,0 +1,72 @@
+// Jira wiki markup -> Markdown, for mirrored HL7 Jira issues and comments (scripts/mirror-jira.ts).
+// Pure and forgiving: what it does not know stays as text. Covers what HL7 Jira text uses: headings,
+// bold, italics, monospace, code and noformat blocks, quotes, lists, links, user mentions, images.
+//
+//   h2. Title            -> ## Title
+//   *bold* _it_ {{code}} -> **bold** *it* `code`
+//   {code:json}…{code}   -> ```json … ```
+//   [text|https://x]     -> [text](https://x)
+//   [~username]          -> @<the account the username was mirrored as>
+
+export interface JiraMarkupContext {
+  /** A Jira username -> the @handle to write (the mirrored account's id). */
+  user?: (username: string) => string | undefined;
+}
+
+export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupContext = {}): string {
+  if (!src) return "";
+  const text = src.replace(/\r\n?/g, "\n");
+  const out: string[] = [];
+  const blocks = text.split(/(\{code(?::[^}]*)?\}[\s\S]*?\{code\}|\{noformat\}[\s\S]*?\{noformat\})/g);
+  for (const b of blocks) {
+    const code = /^\{code(?::([^}|]*))?[^}]*\}([\s\S]*?)\{code\}$/.exec(b);
+    if (code) { out.push(`\n\`\`\`${(code[1] ?? "").trim()}\n${code[2].replace(/^\n|\n$/g, "")}\n\`\`\`\n`); continue; }
+    const nf = /^\{noformat\}([\s\S]*?)\{noformat\}$/.exec(b);
+    if (nf) { out.push(`\n\`\`\`\n${nf[1].replace(/^\n|\n$/g, "")}\n\`\`\`\n`); continue; }
+    out.push(prose(b, ctx));
+  }
+  return out.join("").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function prose(s: string, ctx: JiraMarkupContext): string {
+  // {quote}…{quote} blocks become quoted lines.
+  s = s.replace(/\{quote\}([\s\S]*?)\{quote\}/g, (_, q: string) => "\n" + q.trim().split("\n").map((l) => `> ${l}`).join("\n") + "\n");
+  // {panel}, {color} and the like: keep the text.
+  s = s.replace(/\{(?:panel|color|div|section|column)(?::[^}]*)?\}/g, "");
+  return s.split("\n").map((line) => {
+    let l = line;
+    const h = /^\s*h([1-6])\.\s+(.*)$/.exec(l);
+    if (h) return `${"#".repeat(Number(h[1]))} ${inline(h[2], ctx)}`;
+    if (/^\s*bq\.\s+/.test(l)) return `> ${inline(l.replace(/^\s*bq\.\s+/, ""), ctx)}`;
+    // Lists: "* a", "** b", "# one", "#* mixed".
+    const li = /^\s*([*#-]+)\s+(.*)$/.exec(l);
+    if (li && !/^-{4,}$/.test(li[1])) {
+      const marks = li[1];
+      const depth = marks.length - 1;
+      const bullet = marks.endsWith("#") ? "1." : "-";
+      return `${"  ".repeat(depth)}${bullet} ${inline(li[2], ctx)}`;
+    }
+    if (/^\s*-{4,}\s*$/.test(l)) return "---";
+    // Tables: ||head|| and |cell| rows stay readable as pipe rows.
+    if (/^\s*\|\|/.test(l)) { const cells = l.trim().replace(/^\|\||\|\|$/g, "").split("||"); return `| ${cells.map((c) => inline(c, ctx)).join(" | ")} |\n|${cells.map(() => " --- ").join("|")}|`; }
+    l = inline(l, ctx);
+    return l;
+  }).join("\n");
+}
+
+function inline(s: string, ctx: JiraMarkupContext): string {
+  // Links first, so their text is not re-marked: [text|url], [url], [~user].
+  const stash: string[] = [];
+  const keep = (x: string) => `\u0000${stash.push(x) - 1}\u0000`;
+  s = s.replace(/\{\{([^}]+)\}\}/g, (_, c: string) => keep(`\`${c}\``));
+  s = s.replace(/\[~([^\]]+)\]/g, (_, u: string) => keep(ctx.user?.(u) ? `@${ctx.user(u)}` : `@${u}`));
+  s = s.replace(/\[([^\]|]+)\|((?:https?|mailto):[^\]]+)\]/g, (_, t: string, u: string) => keep(`[${t}](${u.trim()})`));
+  s = s.replace(/\[((?:https?|mailto):[^\]|]+)\]/g, (_, u: string) => keep(`<${u.trim()}>`));
+  s = s.replace(/!([^!\s][^!]*?\.(?:png|jpe?g|gif|webp))(\|[^!]*)?!/gi, (_, f: string) => keep(/^https?:/.test(f) ? `![](${f})` : `(attachment: ${f})`));
+  s = s.replace(/(^|[\s(])\*(\S(?:[^*]*?\S)?)\*(?=[\s).,;:!?]|$)/g, "$1**$2**");
+  s = s.replace(/(^|[\s(])_(\S(?:[^_]*?\S)?)_(?=[\s).,;:!?]|$)/g, "$1*$2*");
+  s = s.replace(/(^|[\s(])-(\S(?:[^-]*?\S)?)-(?=[\s).,;:!?]|$)/g, "$1~~$2~~");
+  s = s.replace(/(^|[\s(])\+(\S(?:[^+]*?\S)?)\+(?=[\s).,;:!?]|$)/g, "$1$2");
+  s = s.replace(/\{\{|\}\}/g, "`");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => stash[Number(i)]);
+}
