@@ -220,7 +220,7 @@ Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an is
 
     pages: `A wiki page is a Composition (src/wiki/model.ts):
 - \`subject\` = the space Group, \`type\` ${CS_WIKI}|wiki-page (a template: |wiki-template), \`status\` final (amended once republished), \`title\`, \`author\` (everyone who wrote it), \`attester\` (mode official: who published this version), \`date\`.
-- \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, details; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title).
+- \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, details; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title). The proxy writes every narrative: each section's, and the Composition's \`text\` = the whole page as plain text, so Composition?_text=<words> finds a page by any word in it.
 - As one Markdown text: the summary, then "## <section title>" + its Markdown; under "## Roles" and "## Scenarios" each "### <name>" is a sub-section. "<!-- … -->" is a hint: kept, never shown.
 - The page tree: extension ${EXT_PAGE.parent} (valueReference Composition/<parent>) and ${EXT_PAGE.order} (valueDecimal). A page made from a template has ${EXT_PAGE.fromTemplate} (valueUri Composition/<template>/_history/<version>).
 - Read: GET ${f}/Composition/<id>; a space's pages: GET ${f}/Composition?subject=Group/<id>&status=final,amended; versions: GET ${f}/Composition/<id>/_history; who published each: GET ${f}/Provenance?target=Composition/<id>
@@ -250,6 +250,8 @@ ${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}
 
     query: `The site's search box takes Stoke's query language and compiles it to FHIR searches (src/query.ts). AND-only queries become one search; OR runs as parallel plain searches whose ids are merged with one Task?_id=…&_sort=… search; more than 8 branches fall back to one _filter search. The compiled URLs are shown under the query box and copied into search prompts.
 Fields: ${FIELDS.map((x) => `${x.name} (${x.hint}; ${x.ops.join(", ")})`).join("; ")}.
+\`text ~ "…"\` is full-text search: GET ${f}/Task?_text=… over the issue's narrative, which holds its summary and whole description. Case does not matter; every word must match the start of a word ("kick" finds "kickoff"); "a quoted phrase" matches in order; \`a | b\` matches either. \`summary ~\` matches characters anywhere in the summary (summary:contains).
+Full text beyond issues: wiki pages and forms carry all their text in their narrative too (Composition?_text=…&status=final,amended, Questionnaire?_text=…); comments are plain strings (Communication?_content=…); people by name (Practitioner?name:contains=…).
 Examples:
 ${queryExamples()}`,
 

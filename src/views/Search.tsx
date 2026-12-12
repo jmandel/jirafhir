@@ -10,6 +10,7 @@ import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../stor
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { searchTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
+import { HIT_KINDS, HitRow, useSiteSearch } from "./SiteSearch";
 
 function queryContext() {
   const s = getState();
@@ -115,7 +116,7 @@ export function SearchView() {
     <div className="page search-page">
       {naming && <NameFilter q={q} onSave={saveFilter} onClose={() => setNaming(false)} />}
       <div className="page-head">
-        <PageHeader title={<h1>Search issues</h1>}
+        <PageHeader title={<h1>Search</h1>}
           actions={writable && <button className="btn" onClick={() => setNaming(true)}>Save filter</button>}
           agent={compiled ? searchTarget({ query: q, compiled, total: total ?? undefined }) : undefined}
           fhir={compiled ? compiled.branches?.[0] ?? compiled.query : undefined} />
@@ -159,6 +160,7 @@ export function SearchView() {
           )}
           {preview.c && <CompiledQuery c={preview.c} />}
           {error && <div className="banner-error">{error}</div>}
+          {textOf(q) && <OtherMatches text={textOf(q)!} />}
           <div className="results-head">
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
             {!loading && results && ran && <span className="muted small" title={ran.fellBack ? "Too many matches to merge by id, so the single _filter search ran instead" : undefined}>
@@ -179,6 +181,33 @@ export function SearchView() {
           {next && <div className="center pad"><button className="btn" onClick={more}>Load more (follows the Bundle's next link)</button></div>}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The words of the query's `text ~ "…"` clause, if it has one. */
+function textOf(q: string): string | undefined {
+  const m = q.match(/\btext\s*~\s*(?:"((?:[^"\\]|\\.)*)"|([^\s()]+))/i);
+  const t = (m?.[1] ?? m?.[2])?.replace(/\\"/g, '"').trim();
+  return t && t.length > 1 ? t : undefined;
+}
+
+/** For a text search: the pages, comments, forms and people with those words (issues are the table below). */
+function OtherMatches({ text }: { text: string }) {
+  const kinds = useMemo(() => HIT_KINDS.filter((k) => k !== "Issues"), []);
+  const hits = useSiteSearch(text, 5, kinds);
+  if (!hits?.length) return null;
+  return (
+    <div className="site-hits">
+      {kinds.map((k) => {
+        const hs = hits.filter((h) => h.kind === k);
+        return hs.length > 0 && (
+          <React.Fragment key={k}>
+            <div className="palette-group">{k}</div>
+            {hs.map((h) => <Link key={h.id} to={h.href} className="hit-row"><HitRow hit={h} q={text} /></Link>)}
+          </React.Fragment>
+        );
+      })}
     </div>
   );
 }

@@ -627,14 +627,3 @@ export function FormsToFill({ me }: { me: string }) {
     </div>
   );
 }
-
-/** Forms whose title matches, for the search palette. All forms are few, so they are read once. */
-let allForms: Promise<Questionnaire[]> | undefined;
-export function useFormSearch(text: string) {
-  const [forms, setForms] = useState<Questionnaire[]>([]);
-  useEffect(() => { (allForms ??= listForms().catch(() => [])).then(setForms); }, []);
-  return useMemo(() => {
-    const t = text.trim().toLowerCase();
-    return t.length < 2 ? [] : forms.filter((f) => formTitle(f).toLowerCase().includes(t) || (f.name ?? "").toLowerCase().includes(t)).slice(0, 6);
-  }, [text, forms]);
-}

@@ -1,3 +1,14 @@
+# Search everything; compressed app bundle (Dec 2026)
+
+| Thread | Status |
+|---|---|
+| Whole-text narratives (`src/narrative.ts`): the proxy stamps every Task, Questionnaire and Composition it writes (pages: title + every section), the import too; `_text` finds words in descriptions, page bodies, form descriptions | done; tested on a copy of production with full text on (docs/fhir-design.md "Full-text search") |
+| `scripts/backfill-narratives.ts`: narrative into the current version in Postgres (no new versions, `lastUpdated` kept), read-back check, `$reindex` | done; rehearsed on the Dec 11 dump (72 resources, reindex 4 min; re-run finds nothing) |
+| Site search (`src/views/SiteSearch.tsx`): palette and Search page find issues, pages, comments, forms, people in parallel, grouped, with snippets; issue keys still jump; `text ~` = `_text`; suggestions and /llms-full.txt `query` updated | done |
+| App shell precompressed in production (`src/appBundle.ts`): brotli / gzip / identity, `Vary`, immutable hashed files, `no-cache` index | done: cold load 1.52 MB to 417 kB; at 4 Mbit/s top bar 3.3 s to 1.1 s |
+| Production: deploy; `bun scripts/backfill-narratives.ts http://localhost:8080/fhir --compose "-f deploy/docker-compose.yml" --dry-run`, then without; restart the app (read cache) | open |
+| Open: a page's shared draft is found by `Composition?_text` (the app filters to final/amended); no stemming (`mentioning` misses `mentions`); results are newest first, not by relevance | open |
+
 # Images in Markdown (Dec 2026, branch images)
 
 | Thread | Status |
