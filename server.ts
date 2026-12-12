@@ -23,10 +23,13 @@ import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimi
 import { startSweeper } from "./src/binary/sweep";
 import { appBundle } from "./src/appBundle";
 import { stampNarrative } from "./src/narrative";
+import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
+// Every call to HAPI is counted and timed against the request that made it (src/opsMetrics.ts, /ops/stats).
+globalThis.fetch = countingFetch(UPSTREAM, globalThis.fetch);
 const GH_ID = process.env.GITHUB_CLIENT_ID;
 const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
@@ -877,8 +880,31 @@ function fhirResponse(body: any, status: number, headers = new Headers()) {
 /** Request bodies in memory at once, all requests together (see bodyBudget). */
 const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
 
+/** POST <Type>/_search: a search too long for a URL. At most this much form body. */
+const MAX_SEARCH_BODY = 1_000_000;
+const SEARCH_POST = /^\/fhir\/([A-Z][A-Za-z]+)\/_search$/;
+/**
+ * POST <Type>/_search with a form body (FHIR's search by POST): answered exactly as GET <Type>?<url
+ * query and body parameters> would be, through the read cache, with the caller's identity checked
+ * the same way.
+ */
+async function searchByPost(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers.get("content-type") ?? "")) return fhirResponse(outcome("not-supported", "POST _search takes a form body (application/x-www-form-urlencoded)"), 415, new Headers({ "content-type": "application/fhir+json" }));
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
+  const text = await req.text();
+  if (text.length > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
+  const params = new URLSearchParams(url.search);
+  for (const [k, v] of new URLSearchParams(text)) params.append(k, v);
+  const headers = new Headers();
+  for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "cookie", "x-forwarded-for"]) { const v = req.headers.get(h); if (v) headers.set(h, v); }
+  const type = SEARCH_POST.exec(url.pathname)![1];
+  return proxyRequest(new Request(`${url.origin}/fhir/${type}?${params}`, { method: "GET", headers }));
+}
+
 async function proxy(req: Request): Promise<Response> {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+  if (req.method === "POST" && SEARCH_POST.test(new URL(req.url).pathname)) return searchByPost(req);
   // A write's body share is held until it has been answered (parsing and sending copy it).
   const lease = bodies.lease();
   try { return await proxyRequest(req, lease); } finally { lease.release(); }
@@ -982,22 +1008,51 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     headers.set("cache-control", "no-cache");
     const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
     const { value, how } = await cache.get(key, deps, async () => {
-      const res = await fromHapi(path, headers);
+      const res = await searchFromHapi(path, headers);
       // Raw bytes (see fromHapi) pass through once, never kept.
       if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
-      // Compressed once here, so cache hits cost no compression (FHIR JSON shrinks ~10-20x).
-      return { status: res.status, headers: [...res.headers], body: text, ...(text.length >= GZIP_MIN ? { gz: Bun.gzipSync(text) } : {}) };
+      // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
+      // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
+      return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
     }, /no-store/.test(req.headers.get("cache-control") ?? ""));
+    noteCache(how);
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
+    out.set("server-timing", serverTiming()!);
     out.set("vary", "accept-encoding");
     if (value.raw) return new Response(value.raw, { status: value.status, headers: value.headers });
     if (value.gz && acceptsGzip(req)) { out.set("content-encoding", "gzip"); return new Response(value.gz as Uint8Array<ArrayBuffer>, { status: value.status, headers: out }); }
-    return new Response(value.body, { status: value.status, headers: out });
+    return new Response(value.body ?? (value.gz ? Bun.gunzipSync(value.gz) : ""), { status: value.status, headers: out });
   }
   return fromHapi(path, headers, req.method, body);
 }
+
+/**
+ * A read on a cache miss. A search that names its page size (`_count`) is first asked unstored
+ * (`Cache-Control: no-store, max-results=<_count>`): HAPI answers it at once without writing the
+ * search and its result list to Postgres (hfj_search, hfj_search_result), which is much of a small
+ * search's cost. That answer has no next link, so it is used only when it holds the whole result
+ * (`total` below `_count`); otherwise the search is asked again as usual, with paging links.
+ */
+async function searchFromHapi(path: string, headers: Headers): Promise<Response> {
+  const [pathname, query = ""] = path.split("?");
+  const count = Number(new URLSearchParams(query).get("_count"));
+  if (!/^[A-Z][A-Za-z]+$/.test(pathname) || !(count > 0 && count <= 1000)) return fromHapi(path, headers);
+  const h = new Headers(headers);
+  h.set("cache-control", `no-store, max-results=${count}`);
+  const res = await fromHapi(path, h);
+  if (res.status !== 200) return fromHapi(path, headers);
+  const text = await res.text();
+  // The Bundle's own total: HAPI writes it before the entries (and after meta, link).
+  const head = text.slice(0, 2000), cut = head.indexOf('"entry"');
+  const total = /"total"\s*:\s*(\d+)/.exec(cut >= 0 ? head.slice(0, cut) : head)?.[1];
+  const countOnly = new URLSearchParams(query).get("_summary") === "count"; // no entries: the total is the whole answer
+  if (!countOnly && (total === undefined || Number(total) >= count)) { searchStats.retried++; return fromHapi(path, headers); }
+  searchStats.unstored++;
+  return new Response(text, { status: res.status, headers: res.headers });
+}
+const searchStats = { unstored: 0, retried: 0 };
 
 /** Responses at least this long are gzipped for clients that accept it. */
 const GZIP_MIN = 1024;
@@ -1018,7 +1073,11 @@ async function gzipped(req: Request, res: Response): Promise<Response> {
 
 /** A request answered by HAPI, sent on as fhirResponse makes it (raw bytes as a download only). */
 async function fromHapi(path: string, headers: Headers, method = "GET", body?: string): Promise<Response> {
-  const r = await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
+  // A search too long for a URL (HAPI's Tomcat refuses request lines over 8 kB) goes as POST <Type>/_search.
+  const long = method === "GET" && path.length > 6000 && /^[A-Z][A-Za-z]+\?/.test(path);
+  const r = long
+    ? await fetch(`${UPSTREAM}/${path.slice(0, path.indexOf("?"))}/_search`, { method: "POST", headers: (() => { const h = new Headers(headers); h.set("content-type", "application/x-www-form-urlencoded"); return h; })(), body: path.slice(path.indexOf("?") + 1) })
+    : await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
   // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
   if (method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
@@ -1169,15 +1228,34 @@ const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(
 const DEV = process.env.NODE_ENV !== "production";
 const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`);
 
+/** Which class a /fhir request counts under in /ops/stats. */
+function fhirClass(req: Request, path: string): ReqClass {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return "read";
+  if (/^[A-Z][A-Za-z]+\/_search(\?|$)/.test(path)) return "read"; // a search by POST
+  return /^(Subscription|\$process-message)/.test(path) ? "live" : "write";
+}
+const fhirPath = (req: Request) => { const u = new URL(req.url); return u.pathname.replace(/^\/fhir\/?/, "") + u.search; };
+/** A /fhir route, counted and timed (src/opsMetrics.ts). */
+const counted = (fn: (req: Request) => Promise<Response>) => (req: Request) => {
+  const path = fhirPath(req);
+  return track(fhirClass(req, path), routeKey(req.method, path), async () => {
+    const res = await fn(req);
+    if (!res.headers.has("server-timing")) { const st = serverTiming(); if (st) try { res.headers.set("server-timing", st); } catch { /* immutable headers */ } }
+    return res;
+  });
+};
+const countedStatic = (fn: (req: Request) => Response | Promise<Response>, key: string) => (req: Request) => track("static", key, () => fn(req));
+const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(([p, fn]) => [p, countedStatic(fn, `GET ${p.replace(/-[a-z0-9]+\./, "-*.")}`)])) : {};
+
 const server = Bun.serve({
   port: PORT,
   development: DEV,
   routes: {
-    ...shell?.routes,
-    "/fhir": async (req) => gzipped(req, await fhirBaseRoute(req)),
-    "/fhir/$stream": streamRoute,
-    "/fhir/*": async (req) => gzipped(req, await proxy(req)),
-    "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),
+    ...shellRoutes,
+    "/fhir": counted(async (req) => gzipped(req, await fhirBaseRoute(req))),
+    "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => streamRoute(req, srv)),
+    "/fhir/*": counted(async (req) => gzipped(req, await proxy(req))),
+    "/auth/me": async (req) => track("read", "GET /auth/me", async () => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true })),
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");
@@ -1195,9 +1273,9 @@ const server = Bun.serve({
     "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     // Cheap numbers for ops: the read cache and the live layer.
-    "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
+    "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), ...opsMetrics(new URL(req.url).searchParams.has("routes")), searches: searchStats, memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),
-    "/*": shell?.index ?? index,
+    "/*": shell ? countedStatic(shell.index, "GET / (index.html)") : index,
   },
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);

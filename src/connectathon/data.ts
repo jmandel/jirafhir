@@ -107,17 +107,22 @@ export interface EventBundle {
   page?: Page; draft?: Page;
   tracks: { space: Space; data: TrackData }[];
 }
+/** The elements the event page reads from each track's home page and sign-ups (computeTrack: key dates; participant count). */
+const EVENT_PAGE_ELEMENTS = "subject,category,status,title,section,extension,author,date";
+const EVENT_QR_ELEMENTS = "questionnaire,status,subject,author,authored";
 export function useEvent(space?: Space) {
   const spaces = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   const tracks = tracksOfEvent(spaces, space);
   return useLoader<EventBundle>(space ? `${space.id}:${tracks.length}:${users.size}` : undefined, async () => {
-    // Track pages and sign-ups: subject is an OR list, chunked to keep URLs short.
+    // Track pages and sign-ups: subject is an OR list, chunked to keep URLs short. Only what the list
+    // shows: a page's key dates (sections; not its narrative) and who signed up (not their answers),
+    // so the sign-ups of every track are about a third of their full size.
     const chunks = Array.from({ length: Math.ceil(tracks.length / 15) }, (_, i) => tracks.slice(i * 15, i * 15 + 15).map((t) => t.id));
     const [own, pages, qrs] = await Promise.all([
       searchAll(homeQuery([space!.id]), true),
-      Promise.all(chunks.map((ids) => searchAll(homeQuery(ids, true), true))).then((x) => x.flat()),
-      Promise.all(chunks.map((ids) => searchAll(`QuestionnaireResponse?subject=${ids.map((id) => `Group/${id}`).join(",")}&_count=1000`, true))).then((x) => x.flat()),
+      Promise.all(chunks.map((ids) => searchAll(`${homeQuery(ids, true)}&_elements=${EVENT_PAGE_ELEMENTS}`, true))).then((x) => x.flat()),
+      Promise.all(chunks.map((ids) => searchAll(`QuestionnaireResponse?subject=${ids.map((id) => `Group/${id}`).join(",")}&_count=1000&_elements=${EVENT_QR_ELEMENTS}`, true))).then((x) => x.flat()),
     ]);
     return {
       ...homeOf(own, space!.id),

@@ -7,8 +7,8 @@
 //    that copy, or answers with the session's state; a copy of another lineage starts over from it
 //    and merges its own unsent typing as text (3-way, src/wiki/merge.ts). After a server restart
 //    the first editor back re-seeds the session with its whole copy, so no typing is lost.
-//  - Transport: local Yjs updates are batched (BATCH_MS) and sent as `update` messages; cursors
-//    and names as `awareness`; everything comes back on the tab's stream (doc-update topic).
+//  - Transport: local Yjs updates are batched (BATCH_MS, 100 ms) and sent as `update` messages; cursors
+//    and names as `awareness` (AWARENESS_MS after a cursor move); everything comes back on the tab's stream (doc-update topic).
 //  - Saves (checkpoints): only the leader saves (the editor with the lowest session id;
 //    leaderOf), on a pause (IDLE_MS) and at least every MAX_MS while typing goes on, and when it
 //    leaves. The PUT carries If-Match on the base and the session's lineage; success is announced
@@ -34,7 +34,9 @@ import { discardDraft, fromText, getDraft, publishDraft, saveDraft, toText } fro
 import { EXT_PAGE, compositionToPage, draftComposition, draftIdOf, markdownToSections, type Page } from "./model";
 import { checkpointDue, leaderOf, threeWay, type Edit } from "./merge";
 
-const BATCH_MS = 40;
+/** Typing goes out at most every BATCH_MS per editor (one POST per batch), cursor moves at most every AWARENESS_MS: each POST is a request to the server. */
+const BATCH_MS = 100;
+const AWARENESS_MS = 250;
 const TICK_MS = 250;
 const JOIN_WAIT_MS = 4_000;
 /** Each editor re-sends its awareness this often; one not heard from for ALIVE_MS is gone. */
@@ -306,7 +308,7 @@ export class CoSession {
       this.sendAwarenessTimer = undefined;
       if (this.closed || !this.awareness.getLocalState()) return;
       this.post("awareness", { update: encodeAwarenessUpdate(this.awareness, [this.ydoc.clientID]) }).then((r) => { if (r.status === 409) { this.joined = false; this.join(); } }, () => {});
-    }, 60);
+    }, AWARENESS_MS);
   }
 
   private onFrame(f: any) {

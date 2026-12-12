@@ -141,6 +141,24 @@ expect("link an issue to a non-issue resource", r.status, 200, r.json);
 const inward = (await req(null, "GET", `Task?link-target=Group/smart-imaging-2027-01-track&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
 assert("Task?link-target= finds it", (inward.entry || []).some((e: any) => e.resource.id === t1.id), `${inward.total ?? inward.entry?.length} found`);
 
+// ---- search by POST (the query language's merge step: an id list too long for a URL) ----
+console.log("# Search by POST");
+{
+  const ids = ((await req(null, "GET", "Task?_count=1000&_elements=id")).json.entry || []).map((e: any) => e.resource.id);
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  const viaGet = (await req(null, "GET", `Task?_id=${ids.slice(0, 5).join(",")}&_sort=_id&_elements=id`)).json;
+  const viaPost = await req(null, "POST", "Task/_search", `_id=${ids.slice(0, 5).join(",")}&_sort=_id&_elements=id`, form);
+  expect("POST Task/_search with a form body: 200", viaPost.status, 200, viaPost.json);
+  assert("…the same entries as the GET", JSON.stringify(viaPost.json?.entry?.map((e: any) => e.resource.id)) === JSON.stringify(viaGet.entry?.map((e: any) => e.resource.id)), `${viaPost.json?.entry?.length} vs ${viaGet.entry?.length}`);
+  // Hundreds of fake ids (a ~15 kB request line): every real one still comes back.
+  const many = [...ids, ...Array.from({ length: 400 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`)];
+  const big = await req(null, "POST", "Task/_search", `_id=${many.join(",")}&_count=1000&_elements=id`, form);
+  expect("…with an id list too long for a URL", big.status, 200, big.json);
+  assert("…finds every real one", (big.json?.entry || []).length === ids.length, `${big.json?.entry?.length} of ${ids.length}`);
+  expect("…a FHIR JSON body is refused", (await req(null, "POST", "Task/_search", { resourceType: "Parameters" })).status, 415);
+  expect("…a bad token is refused there too", (await req(null, "POST", "Task/_search", "_id=x", { ...form, authorization: "Bearer jft_bogus" })).status, 401);
+}
+
 // ---- what is refused ----
 console.log("# Refused");
 expect("no account", (await req(null, "PUT", `Task/${t1.id}`, cur)).status, 401);
