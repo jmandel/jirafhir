@@ -33,7 +33,7 @@ export const PROP_TYPE_TEXT: Record<PropType, string> = {
 };
 
 export const KIND_TEXT: Record<EmbedKind, string> = {
-  issues: "issues (the issue query language, as in Search)",
+  issues: "issues (the issue query language, as in Search: tracker, space, status… and each tracker's own fields, such as workgroup; their names are also columns)",
   pages: "published wiki pages; any other field or column is a page property",
   actions: "action items: the checklist lines that name a person, on published pages",
   responses: "form responses; any other field or column is a question's text",
@@ -66,7 +66,7 @@ export const SYNTAX: SyntaxSection[] = [
           `What a count can compare with the row (field = row…, or !=): ${EMBED_KINDS.map((k) => `${k}: ${joinFields(k).map((f) => `${f.name} (${f.type})`).join(", ")}`).join("; ")}. The two sides must be the same type: \`space = row.space\`, \`author = row.Leads\`, \`form = row\` on a forms list, \`links = row\` (pages that link to or show the row's page). Comments are not a list kind, so they cannot be counted.`,
         ].join("\n"),
         example: "```pages\nfrom template \"Track page\"\nshow title, Leads, count(responses where space = row.space) as Sign-ups\n```",
-        fhir: "One search per count column for the whole list, never one per row: the row clause is given every row's values at once, only the elements the check needs are read, and the results are grouped by row. Sign-ups per track page: QuestionnaireResponse?subject=Group/<a>,Group/<b>,…&_elements=questionnaire,subject,author,status,authored (a sign-up's subject is its track's Group). Open issues per space: Task?group-identifier=A,B&…&_elements=groupIdentifier,owner,requester. Pages linking to each row: Composition?link-target=Composition/<a>,Composition/<b>.",
+        fhir: "One search per count column for the whole list, never one per row: the row clause is given every row's values at once, only the elements the check needs are read, and the results are grouped by row. Sign-ups per track page: QuestionnaireResponse?subject=Group/<a>,Group/<b>,…&_elements=questionnaire,subject,author,status,authored (a sign-up's subject is its track's Group). Open issues per space: Task?space=Group/<a>,Group/<b>&…&_elements=extension,owner,requester (an issue's space is its issue-space extension). Pages linking to each row: Composition?link-target=Composition/<a>,Composition/<b>.",
       },
       {
         id: "lists-scopes", title: "Page-relative scopes",

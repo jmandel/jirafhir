@@ -109,7 +109,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>
           <Link to={trackUrl(space.key, "participants")}>{signedUp ? `${plural(signedUp, "participant")} signed up` : "No one has signed up yet"}</Link>
-          {openDecisions > 0 && <><span className="cat-sep" aria-hidden>·</span><Link to={`/issues?q=${encodeURIComponent(`project = ${space.key} AND type = Decision AND status != Done ORDER BY rank`)}`}>{plural(openDecisions, "open decision")}</Link></>}
+          {openDecisions > 0 && <><span className="cat-sep" aria-hidden>·</span><Link to={`/issues?q=${encodeURIComponent(`space = ${space.key} AND type = Decision AND done = false ORDER BY rank`)}`}>{plural(openDecisions, "open decision")}</Link></>}
         </div>
 
         {!page && <p className="muted">This track has no track page yet.</p>}

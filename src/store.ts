@@ -17,6 +17,13 @@ import type { QueryContext } from "./query";
 interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean }
 /** Done issues a space keeps in memory (the newest first); older ones are found by search. */
 export const DONE_LOADED = 200;
+/**
+ * What boards, backlogs and lists read of each issue: everything but the description (note) and the
+ * narrative, which are most of a mirrored issue's bytes. HAPI marks such a copy SUBSETTED; the issue page
+ * reads the whole Task before it shows or edits the description (isPartial).
+ */
+const LIST_ELEMENTS = "identifier,extension,status,statusReason,businessStatus,code,priority,description,owner,requester,partOf,authoredOn,lastModified,executionPeriod,restriction,input,output";
+export const isPartial = (i: Issue) => Boolean(i.raw?.meta?.tag?.some((t: any) => t.code === "SUBSETTED"));
 interface Toast { id: number; text: string; kind: "info" | "error" | "success"; action?: { label: string; run: () => void } }
 
 interface State {
@@ -199,14 +206,15 @@ export function loadSpace(key: string, force = false): Promise<void> {
   const p = (async () => {
     setPD(id, { error: undefined });
     const [open, done, sprints] = await Promise.all([
-      searchAll(`Task?space=Group/${id}&status:not=completed,cancelled&_count=1000`),
-      fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}`),
+      searchAll(`Task?space=Group/${id}&status:not=completed,cancelled&_count=1000&_elements=${LIST_ELEMENTS}`),
+      fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`),
       searchAll(sprintsQuery(id)),
     ]);
     const doneTasks = (done.entry || []).map((e: any) => e.resource);
     const tasks = [...open, ...doneTasks];
     setPD(id, {
-      issues: new Map(tasks.map((t) => [t.id, taskToIssue(t)])),
+      // A whole copy already here (an issue page read it) beats the list's partial one of the same version.
+      issues: new Map(tasks.map((t) => { const had = pd(id).issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })),
       sprints: sprints.map(basicToSprint).sort(sprintOrder),
       loaded: true,
       since: maxUpdated(tasks),

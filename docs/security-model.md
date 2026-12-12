@@ -65,7 +65,7 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 |---|---|
 | `form:<url>` | Create and amend its own responses to that form |
 | `issue:<Task id>` | Update that Task, and post and edit its own comments on it |
-| `space:<Group id>` | What the account may write, limited to resources in the space: its Tasks, comments on them, sprints, forms and their responses, its wiki pages and their drafts (and publishing them), and the counter bump that creates an issue |
+| `space:<Group id>` | What the account may write, limited to resources in the space: its Tasks, comments on them, sprints, forms and their responses, its wiki pages and their drafts (and publishing them), and issue creates in the space (the proxy bumps the tracker's counter itself) |
 | `account` | Everything the account may write |
 
 ## 4. Write rules
@@ -74,6 +74,13 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 - Only the types in `RULES` can be written. Each write addresses one resource by id; conditional or bulk URLs aren't accepted. Each type's rule decides ownership.
 - **PATCH** (JSON Patch with `test`, FHIRPath Patch; single or as transaction entries) never reaches HAPI as a patch. The proxy reads the current version, applies the patch itself (`src/patch.ts`) and treats the result as a `PUT` of that version: the type's rule, token scope, stamping and Provenance all run on the computed result. So a patch can't do anything the equivalent PUT couldn't: re-attributing a comment, moving an issue out of a space-scoped token's space, or changing a space's settings are all refused. The result is written with `If-Match` on the version read; a race re-reads and re-applies (bounded). A failed `test` is 409 with the path in `OperationOutcome.issue.expression`. Patches to Provenance, Device, agent-token Basics, Practitioner and any type outside `RULES` are refused like any other write. Conditional and bulk PATCH (a query URL, or no id) are refused.
 - **Restore** (`PUT Type/id` with `X-Stoke-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
+
+**Issues and trackers** (rules in `server.ts`, checks in `scripts/test-proxy.ts` "App writes" and "Refused")
+- Issue keys are minted by the proxy only: a new Task carries no key (one that names a key is refused), and the proxy bumps its tracker's counter under `If-Match` in the same transaction. Nobody else writes a counter: a tracker PUT or PATCH that changes it, its key, its source or its read-only flag is refused.
+- An issue's tracker and key never change; its space may (any account, as for other issue fields), but only to an existing space, and a `space:` token can't move an issue out of its space (judged on the result).
+- A mirrored (read-only) tracker is written only by its import, which writes HAPI directly; through `/fhir`, every create, update, patch or delete of its issues, every comment on them, and every change to the tracker is refused (403). The mirror's import is an admin script with direct HAPI access (like the Confluence port), not a proxy role.
+- State, resolution, type and fields must be the issue's tracker's, and `Task.status` must match the state, so a client can't put an issue into a state its workflow doesn't have.
+- Spaces may change only their members and the list of trackers they use (each a tracker Basic).
 
 **Wiki pages** (`Composition`, rules in `server.ts`, checks in `scripts/test-proxy.ts` "Wiki pages")
 - Any account may create a page or template in an existing space and write a page's draft (`Composition/<page id>-draft`, `draft-of` → the page, same space, type and category). A published page is changed only by `POST Composition/<id>/$publish` (If-Match: the draft's version), which the proxy builds itself from the draft (the draft is kept); its Provenance credits the publisher and everyone in the draft's Provenance since the page's previous version; a client PUT or PATCH of a published page is refused, so the published version always came through a draft and a named publisher.

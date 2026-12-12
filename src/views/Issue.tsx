@@ -3,7 +3,7 @@ import { ISSUE_KIND } from "../kinds";
 import { PRIORITIES, backlogState, resolutionName, startState, stateOf, statusLabel, typeName, type Issue, type IssueLink, type Tracker } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, setPageSpace, spaceById, toast, trackerById, useStore,
+  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, isPartial, loadSpace, restoreVersion, saveIssue, setPageSpace, spaceById, toast, trackerById, useStore,
 } from "../store";
 import { spacesInOrder } from "./CreateMenu";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
@@ -37,7 +37,10 @@ function useIssue(issueKey: string) {
   }, [issueKey]);
   // Deleted while open (here or by someone else, via live updates).
   useEffect(() => { if (issue) seen.current = true; else if (seen.current) setMissing(true); }, [issue]);
-  return { issue, missing };
+  // A board's copy lacks the description: read the whole Task before showing it.
+  const partial = issue ? isPartial(issue) : false;
+  useEffect(() => { if (partial) fetchIssueByKey(issueKey).catch(() => {}); }, [partial, issueKey]);
+  return { issue: partial ? undefined : issue, missing };
 }
 
 export function IssueModal({ issueKey }: { issueKey: string }) {

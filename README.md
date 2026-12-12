@@ -1,6 +1,6 @@
 # <img src="src/logo.svg" width="32" height="32" alt=""> Stoke
 
-A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hold issues (on boards and backlogs, with sprints), forms, wiki pages and Connectathon events and tracks, with live presence and scoped tokens for agents. The only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA): issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces are `Group`s, forms are `Questionnaire`s with `QuestionnaireResponse`s, wiki pages are `Composition`s, and sprints and saved filters are `Basic` resources (see [docs/workspace-design.md](docs/workspace-design.md)).
+A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hold issues (on boards and backlogs, with sprints), forms, wiki pages and Connectathon events and tracks, with live presence and scoped tokens for agents. The only datastore is an unmodified FHIR R4 server (HAPI FHIR JPA): issues are `Task`s, comments are `Communication`s, people are `Practitioner`s, spaces are `Group`s, forms are `Questionnaire`s with `QuestionnaireResponse`s, wiki pages are `Composition`s, and trackers (key prefix, workflow, fields), sprints and saved filters are `Basic` resources (see [docs/workspace-design.md](docs/workspace-design.md)).
 
 **Live:** https://stoke.exe.xyz · **FHIR API:** https://stoke.exe.xyz/fhir · **How it works:** [docs/fhir-design.md](docs/fhir-design.md) (also at [/about](https://stoke.exe.xyz/about))
 
@@ -9,6 +9,7 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
 ## Features
 
 - Space-first navigation: each space (`/s/<KEY>`) has an overview, an Issues section (board, backlog, list), Forms, and reports. Old `/p/<KEY>/…` links redirect
+- Trackers, separate from spaces: a tracker (`/t/<KEY>`) is a key prefix with its numbering, workflow, issue types and custom fields, and cuts across spaces; a space is the organisational home and lists the trackers it uses. Issues belong to a tracker (their key) and are owned by a space (which can change). HL7 Jira projects are mirrored as read-only trackers (`scripts/mirror-jira.ts`), with "Discuss in Jira" on each issue
 - Forms: a builder (sections, show-if conditions, help text, versions once a form has answers), a fill page that works as a public link (anonymous answers on public forms), response tables and summaries with CSV export, and `$validate`. A bug-report form can create an issue from each response, linked both ways; "Ask someone to fill this" creates a form request that shows on the board and in their Inbox and closes when they submit
 - Board with drag and drop, backlog with sprints and epics, an issue list, and reports (burndown from `Task/_history`)
 - Page building blocks: live lists of issues, pages, action items, responses, forms or people (a query and a `show` line in a code fence; sortable, CSV, live), page properties (`- Key: value`, typed when a template declares them), `![[Page#Section]]` reuse, callouts, an automatic outline, and action items (`- [ ] @anne Do it by 2027-01-07`) in each person's Inbox. Help at `/help/pages`; agents: `/llms-full.txt?section=pages-syntax` and `Composition/<id>/$render` (docs/page-blocks.md)
@@ -16,7 +17,7 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
 - Issue view with Markdown descriptions and comments (an edited comment shows its earlier versions), `SIA-3` / `#123` / `@person` references, links, sub-tasks and history
 - Every object page has one header row: the title, then one action row: who else is here, the object's own actions (Create sub-task, Link issue, Ask someone to fill this, Amend), Edit (where editing is a separate page), History (event and track pages; elsewhere it is a tab on the page), Copy link, Delete, then **Agent ▾** (one click copies an onboarding prompt with a scoped token) and **FHIR ▾** (the request, View as JSON, Where each field lives, Validate, Version history, Copy curl). No ⋯ menu
 - The FHIR overlay is optional: **Show FHIR details** in the account menu (signed in or out; remembered as `stoke.showFhir`, on by default) hides FHIR ▾, the FHIR and How it works links, the compiled query under Search, resource ids and FHIR wording. Everything else works the same with it off. FHIR things carry a cube mark, agent things a robot mark
-- **Query language** (`project = SIA AND type = Decision AND status != Done ORDER BY key`), with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
+- **Query language** (`tracker = SIA AND type = Decision AND done = false ORDER BY key`; `space = FHIRI AND workgroup = "FHIR Infrastructure"`), with typeahead, compiled to FHIR search. OR runs as parallel plain searches merged in the browser, and every compiled URL is shown under the query
 - Issue navigator with sortable columns (`_sort`), a column chooser, and CSV or FHIR Bundle export
 - Live updates (polling `Task/_history?_since`, which also catches deletes), optimistic concurrency (`If-Match`), and transactions for bulk moves
 - Open read/write: pick or create an account (a `Practitioner`). There are no passwords. Optional GitHub OAuth sign-in
@@ -37,6 +38,7 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
 - `src/connectathon/`: Connectathon event and track spaces (event and track pages as wiki pages, sign-ups; docs/connectathon-design.md).
 - `src/wiki/`: wiki pages (Composition): model and Markdown ↔ sections, drafts and publishing, the CodeMirror editor, the page screens.
 - `src/query.ts`, `src/querySuggest.ts`: the query compiler and typeahead.
+- `src/port/`: porting into Stoke: `confluence.ts` (Confluence storage format → Markdown), `jira.ts` (Jira markup → Markdown), `jql.ts` (JQL → the query language, against the mirrored trackers).
 - `src/markdown.tsx`: rendering with issue references and mentions.
 - `scripts/`:
   - `conformance.ts`: publishes the CodeSystems, ValueSets, extension StructureDefinitions, the `issue` Task profile and the custom SearchParameters (`search-params.ts`). Run it before loading data; safe to re-run.
@@ -45,6 +47,9 @@ A workspace that lives in FHIR, used to run HL7 FHIR Connectathon 44. Spaces hol
   - `narrow-to-connectathon.ts`: one-off for an existing server: archives, then deletes the SIG, IGP and SUSHI spaces and everything only they used, and folds the SMART Imaging Access event into Connectathon 44 as a track (`--dry-run` first; writing needs `--archive <dir>`). Re-running changes nothing.
   - `migrate-pages.ts`: one-off for an existing server: turns the Connectathon track and event page responses (with any edits made in the app) into wiki pages, then deletes the responses, the Event page and Track page forms and their Provenance (`--dry-run` first). Re-running changes nothing.
   - `migrate-page-blocks.ts`: one-off for an existing server: Facts sections become Properties, the track template declares typed properties, track pages get Kickoff and Leads properties, the event page gets its Tracks list, and every page and draft is stamped as the proxy stamps a write; then `$reindex` of Composition (`--dry-run` first). Run `conformance.ts` before it. Re-running changes nothing.
+  - `migrate-trackers.ts`: one-off for an existing server: every key prefix in use becomes an explicit tracker (keys unchanged, counter moved from the space), every issue names its tracker and space, spaces list their trackers and lose the counter, `project =` in saved filters and lists becomes `tracker =` (`--dry-run` first; run `conformance.ts` before and after). Re-running changes nothing.
+  - `mirror-jira.ts`: mirrors HL7 Jira projects from fhir-community-search's SQLite export (`--db`) as read-only trackers, issues owned by their work group's space, comments by mirrored accounts; a refresh rewrites what Jira changed and labels issues that left it.
+  - `port-confluence.ts`: ports a Confluence export (docs/confluence-port.md); Jira keys of mirrored issues become live references and JQL tables issues lists.
   - `rename-namespace.ts`: one-off for an existing server: moves every resource from one canonical base to another (`--from https://jirafhir.exe.xyz/fhir --to https://stoke.exe.xyz/fhir`), SearchParameters first, then `$reindex` (`--dry-run` first).
 - `deploy/`: Docker Compose file for HAPI + Postgres, and the systemd unit for the Bun server.
 

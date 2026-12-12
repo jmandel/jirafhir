@@ -4,7 +4,7 @@
 // (`?tracker=KEY`; the space's first tracker by default). A mirrored tracker's board is read-only.
 import React, { useMemo, useRef, useState } from "react";
 import { boardColumns, backlogState, stateOf, type Issue, type Tracker } from "../model";
-import { setQuery, useLocation } from "../router";
+import { Link, setQuery, useLocation } from "../router";
 import { attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
@@ -12,6 +12,8 @@ import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKey
 import { FhirOnly } from "../settings";
 
 type GroupBy = "none" | "assignee" | "epic";
+/** Cards a column shows at most (per lane). */
+const CARDS = 100;
 
 /** The trackers a space's board can show: the ones it uses, then any other its issues are in. */
 export function useBoardTrackers(spaceKey: string): Tracker[] {
@@ -208,6 +210,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
             <div className="board-cols">
               {cols.map((c, ck) => {
                 const items = lane.issues.filter((i) => colOf(i) === ck).sort((a, b) => a.rank - b.rank);
+                // A column of a big mirrored space (thousands of open Jira issues) shows its first CARDS; the rest are a search away.
+                const shown = items.slice(0, CARDS);
                 const over = drag?.over?.col === ck && drag.over.lane === lane.id;
                 return (
                   <div key={c.name} data-col={ck} className={`col ${over ? "drop-over" : ""}`}
@@ -224,7 +228,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
                     {(() => {
                       let k = 0;
                       const out: React.ReactNode[] = [];
-                      for (const i of items) {
+                      for (const i of shown) {
                         const isDragged = i.id === drag?.id;
                         if (!isDragged) { if (over && drag!.over!.index === k) out.push(<div key="slot" className="drop-slot" />); k++; }
                         out.push(<Card key={i.id} issue={i} epic={i.parent ? epics.get(i.parent) : undefined} parent={i.parent && !epics.has(i.parent) ? data.issues.get(i.parent) : undefined} draggable={writable} dragging={isDragged}
@@ -234,6 +238,11 @@ export function Board({ spaceKey }: { spaceKey: string }) {
                       if (over && drag!.over!.index >= k) out.push(<div key="slot" className="drop-slot" />);
                       return out;
                     })()}
+                    {items.length > shown.length && (
+                      <Link className="col-more small" to={`/issues?q=${encodeURIComponent(`space = ${space.key} AND tracker = ${tr.key} AND status in (${c.states.map((s) => (/^[\w.-]+$/.test(s.name) ? s.name : `"${s.name}"`)).join(", ")}) ORDER BY updated DESC`)}`}>
+                        {items.length - shown.length} more in Search
+                      </Link>
+                    )}
                     {ck === 0 && lane.id === lanes[0].id && writable && <QuickCreate spaceKey={spaceKey} tracker={tr} sprint={active?.id} status={c.states[0].code} />}
                   </div>
                 );

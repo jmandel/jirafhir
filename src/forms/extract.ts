@@ -2,7 +2,7 @@
 //
 // The mapping lives on the Questionnaire in one complex extension (form-creates-issue):
 //
-//   space          valueIdentifier   key of the space the issue is created in (Task.groupIdentifier)
+//   space          valueIdentifier   key of the space the issue is created in (in that space's first tracker)
 //   field (0..*)   complex           one issue field:
 //     target         valueCode         summary | description | type | priority | labels
 //     linkId         valueString       the question whose answer fills it, or

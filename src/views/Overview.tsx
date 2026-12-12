@@ -26,11 +26,12 @@ function PlainOverview({ spaceKey }: { spaceKey: string }) {
   const [counts, setCounts] = useState<{ open: number; total: number } | null>(null);
   useEffect(() => {
     setCounts(null);
+    if (!space) return;
     Promise.all([
-      fhir("GET", `Task?group-identifier=${encodeURIComponent(spaceKey)}&_summary=count`),
-      fhir("GET", `Task?group-identifier=${encodeURIComponent(spaceKey)}&status:not=completed,cancelled&_summary=count`),
+      fhir("GET", `Task?space=Group/${space?.id}&_summary=count`),
+      fhir("GET", `Task?space=Group/${space?.id}&status:not=completed,cancelled&_summary=count`),
     ]).then(([all, open]) => setCounts({ open: open.total, total: all.total })).catch(() => {});
-  }, [spaceKey]);
+  }, [space?.id]);
   if (!space) return null;
   return (
     <div className="page overview-page">

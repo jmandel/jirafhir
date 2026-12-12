@@ -24,7 +24,7 @@ const routes = new Map<string, Route>();
 const hapi = { calls: 0, ms: 0, inflight: 0, maxInflight: 0 };
 const sse: Record<string, number> = {};
 
-/** "GET Task?group-identifier&_count", "POST $process-message", "GET Task/:id/_history?_since". */
+/** "GET Task?space&_count", "POST $process-message", "GET Task/:id/_history?_since". */
 export function routeKey(method: string, path: string): string {
   const [p, q = ""] = path.split("?");
   const shape = p.split("/").map((s, i) => (i > 0 && s && !s.startsWith("_") && !s.startsWith("$") ? ":id" : s)).join("/");

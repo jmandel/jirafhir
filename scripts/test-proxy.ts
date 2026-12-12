@@ -1155,7 +1155,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const sp = r.json;
   expect("anyone patches a sprint", (await fp(A, `Basic/${sp.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.sprintState}').value`, { value: ["Code", "active"] })])).status, 200);
   expect("patch a sprint into another kind", (await jp(A, `Basic/${sp.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "project" }])).status, 403);
-  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "project = SIA" }] });
+  r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "tracker = SIA" }] });
   const fl = r.json;
   expect("someone else patches your filter", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/code/text", value: "mine now" }])).status, 403);
   expect("…or its author", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/author", value: { reference: `Practitioner/${B}` } }])).status, 403);

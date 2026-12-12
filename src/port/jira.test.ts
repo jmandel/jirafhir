@@ -13,6 +13,11 @@ describe("Jira markup", () => {
     expect(jiraToMarkdown("Before\n{code:json}\n{ \"a\": *1* }\n{code}\nAfter")).toBe("Before\n\n```json\n{ \"a\": *1* }\n```\n\nAfter");
     expect(jiraToMarkdown("{noformat}x_y_z{noformat}")).toBe("```\nx_y_z\n```");
   });
+  test("a link whose text has code, and nothing of the converter's own left behind", () => {
+    const md = jiraToMarkdown("add \"GTIN\" to UniversalIDType ([{{v2-0203}}|https://terminology.hl7.org/CodeSystem-v2-0203.html])");
+    expect(md).toBe("add \"GTIN\" to UniversalIDType ([`v2-0203`](https://terminology.hl7.org/CodeSystem-v2-0203.html))");
+    expect(md.includes("\u0000")).toBe(false);
+  });
   test("quotes and empty input", () => {
     expect(jiraToMarkdown("{quote}said this\nand that{quote}")).toBe("> said this\n> and that");
     expect(jiraToMarkdown(null)).toBe("");

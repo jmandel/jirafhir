@@ -7,15 +7,16 @@ https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
 - **Storage:** an unmodified HAPI FHIR JPA server (R4, Postgres) is the only datastore. There is no application database.
 - **Bun server (~590 lines):** serves the React app and proxies `/fhir` to HAPI. It adds four things FHIR doesn't have:
   - **Write rules:** only Task, Communication, Basic, Group, Questionnaire, QuestionnaireResponse and Composition (wiki pages) can be written, plus creating a Practitioner account. Each write addresses one resource by id (`POST Type`, `PUT Type/id`, `PATCH Type/id`, `DELETE Type/id`), with no conditional or bulk URLs, and every entry of a transaction Bundle is held to the same rules. A PATCH (JSON Patch with `test`, or FHIRPath Patch) is applied by the proxy to the current version and judged on the result, exactly like the PUT it becomes (`src/patch.ts`). Without an account the only write allowed is submitting a response to a public form.
-    - Tasks are open to everyone. A form request (code `fill-form`) needs `owner` and an `input` naming an existing form.
-    - Only a comment's sender may edit or delete it. The exception is deleting the resource a comment is on, which takes its comments with it.
-    - Sprints are open to everyone, and saved filters only to their author.
-    - Spaces (Groups) can't be created or deleted. An update may bump the issue counter by one, or add and remove members (open to everyone for now); nothing else may change.
+    - Tasks (issues) are open to everyone, except those of a read-only (mirrored) tracker: only its import writes them, straight to HAPI. An issue names its tracker (never changes) and the space that owns it (may change: the issue moves). A create carries no key: the proxy takes the next number from the tracker's counter (below) and stamps `<prefix>-<n>`; a key never changes. State, resolution, type and custom fields must be the tracker's, and `Task.status` must be what the state (or a done state's resolution) is written as. A form request (code `fill-form`) needs `owner` and an `input` naming an existing form.
+    - Only a comment's sender may edit or delete it. The exception is deleting the resource a comment is on, which takes its comments with it. Nobody comments here on a mirrored issue.
+    - Sprints are open to everyone, and saved filters only to their author. Trackers: any account may create one (a new key prefix, counter 0) and change its name, description, workflow, types and fields; its key, counter, source and read-only flag never change through the proxy, a read-only tracker not at all, and a tracker with issues can't be deleted.
+    - Spaces (Groups) can't be created or deleted. An update may change the members (open to everyone for now) and the trackers the space uses; nothing else may change.
     - Forms (Questionnaire): only the owner may edit, version or delete one. `url` and `version` never change in place; a new version is a new resource with the same `url`, added only by the owner. A form with responses can't be deleted (retire it).
     - Wiki pages (Composition): any account creates pages and writes a page's shared draft; a published page changes only through `$publish` (the draft becomes the page's next version, in one transaction whose Provenance names the publisher and every contributor). Space, type and category never change; author, attester, date and the narrative are stamped.
     - Responses (QuestionnaireResponse): the form must exist and be active. Only the author may update one: in-progress → completed, completed → amended. The author or the form's owner may delete it. Without an account, only a submitted (completed) response to a public form is accepted.
   - **Identity stamping:** whoever you're acting as (`X-Stoke-Acting-As`) is written into `Task` modified-by, `Communication.sender`, a saved filter's `author`, a new form's `form-owner` and `publisher`, and a response's `author` ("Anonymous" for a public form answered without an account).
-  - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to Done and (2) for a form with the `form-creates-issue` mapping, the counter bump and the new issue (below).
+  - **Issue keys:** a new issue's key comes from its tracker's counter: the proxy adds a PUT of the tracker with the counter + 1 (under `If-Match`) to the same transaction as the Task, so a failed create uses up no number; a lost race (409) rebuilds the transaction from fresh reads and retries. Two creates in one transaction take consecutive numbers.
+  - **Form side effects:** when a response is submitted, the proxy adds to the same transaction (1) moving the form request it answers to its tracker's first done state and (2) for a form with the `form-creates-issue` mapping, the new issue in the space's first tracker, with its key (below).
   - **Provenance:** every write is sent to HAPI as one transaction that also creates a `Provenance` per created or updated resource (below). Clients can't write Provenance themselves.
   - **Link rewriting:** absolute URLs in responses are rewritten so paging links point back through the proxy.
   - **Read cache** (`src/readCache.ts`): answers to `GET /fhir/…` are kept in memory and shared by everyone, since reads are open and the proxy sends no identity to HAPI on a read (identity is still checked first, so a bad token is refused even for a cached answer).
@@ -45,7 +46,7 @@ https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
 
 The server serves the app at `/fhir` only for a browser page load (GET asking for HTML, not FHIR); everything else at `/fhir` (transactions, `?_getpages=` paging links) goes to the proxy as before.
 
-Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 sprints, 10 saved filters, 12 custom SearchParameters, and 36 conformance resources (CodeSystems, ValueSets and StructureDefinitions).
+Current data (production, Dec 12): 16 Tasks in 1 tracker (SIA), 28 spaces, 2 saved filters; stoke-port (private clone) adds the HL7 Jira mirror (FHIR, HTA, UP: 51,558 issues, 91,017 comments) and 1,753 ported Confluence pages.
 
 ## Resource mappings
 
@@ -54,7 +55,8 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 | Issue | `Task` | One resource per issue (table below) |
 | Comment | `Communication` | `partOf` → Task (or any other resource), `sender` → Practitioner, `sent`, `payload[0].contentString` (Markdown), `recipient` → each @-mentioned Practitioner |
 | User / account | `Practitioner` | `name.text`, optional GitHub login (extension + identifier) and avatar in `photo`. Anyone can pick or create one; no passwords |
-| Space | `Group` (`type` practitioner, `actual` true) | `identifier` = space key, `name`, `member.entity` → each Practitioner who reported, was assigned or commented there; extensions for description, lead, colour, source, issue counter |
+| Space | `Group` (`type` practitioner, `actual` true) | The organisational home: `identifier` = space key, `name`, `member.entity` → each Practitioner who reported, was assigned or commented there; extensions for description, lead, colour, source, and `space-tracker` → each tracker it uses, in order (the first is Create's default). A space key is not an issue-key prefix. |
+| Tracker | `Basic` (code `tracker`, profile `tracker`) | What Jira calls a project: `identifier` = the key prefix (unique; `tracker-key` system), `code.text` = its name; extensions `tracker-counter` (the last number handed out), `tracker-state` (each workflow state: code, name, category new/indeterminate/done, the `Task.status` it is written as, its board column, if any), `tracker-resolution` (code, name, `Task.status` of a done issue so resolved), `tracker-type`, `tracker-field` (custom fields: key, name, type text/markdown/choice/date/number/link, multiple, options), and for a mirror `tracker-source` and `tracker-read-only`. Cuts across spaces: HL7's FHIR tracker serves every work group |
 | Sprint | `Basic` (code `sprint`) | `subject` → the space's Group; extensions for state (future/active/closed), period, goal |
 | Saved filter | `Basic` (code `filter`) | `code.text` = name, `author` → Practitioner, extension holds the query text |
 | Activity / history | `Task/_history` | Versions diffed in the browser ("X changed Status: To Do → In Progress") |
@@ -75,39 +77,52 @@ Current data: 266 Tasks, 412 Communications, 100 Practitioners, 3 spaces, 8 spri
 
 | Field | Element |
 |---|---|
-| Key (SIA-3) | `identifier` (issue-key system) |
-| Space | `groupIdentifier` (the space key) |
+| Key (SIA-3, FHIR-50000) | `identifier` (issue-key system): `<tracker prefix>-<n>`, assigned by the proxy, never changes |
+| Tracker | extension `issue-tracker` → `Basic/<tracker id>` (never changes); `Task?tracker=` |
+| Space | extension `issue-space` → `Group/<id>`: the space that owns it; changes when the issue moves to another work group; `Task?space=` |
 | Summary | `description` |
 | Description | `note[0].text` (Markdown) |
-| Status column | `businessStatus` (Backlog, To Do, In Progress, In Review, Done), mirrored into `status` (draft, ready, in-progress, completed) |
-| Resolution | A Done issue is `status` = completed (Done) or cancelled (Won't do, Duplicate, Cannot reproduce), with the reason in `statusReason` |
-| Type | `code` (epic, story, task, bug, improvement, sub-task, decision, form request) |
+| Status | `businessStatus`: one of the tracker's state codes (system `workflow-state`; Stoke's own: backlog, todo, inprogress, review, done). `status` is what that state is written as (Stoke's: draft, ready, in-progress, in-progress, completed) |
+| Resolution | `statusReason` (system `resolution`): one of the tracker's resolutions; a done issue's `status` is the resolution's (Stoke's: done → completed; won't do, duplicate, cannot reproduce → cancelled). A mirrored issue may carry one before it is done (Jira's "Resolved - change required" + Persuasive) |
+| Type | `code`: one of the tracker's types (Stoke's: epic, story, task, bug, improvement, sub-task, decision, form request; HL7 Jira's: Change Request, Technical Correction, Question, Comment) |
+| Custom fields | extension `issue-field` per value: `key`, `value` (typed), `index` (Coding `<base>/field/<key>` \| the value lower case with hyphens, what `Task?field=` searches; none for long text) |
 | Priority | `priority`: stat, asap, urgent, routine shown as Highest, High, Medium, Low |
 | Assignee / reporter | `owner` / `requester` → Practitioner |
 | Epic or parent | `partOf` → Task |
 | Created / updated / resolved / due | `authoredOn` / `lastModified` / `executionPeriod.end` / `restriction.period.end` |
 | Sprint, labels, story points, rank, links (blocks, relates, duplicates), last editor | extensions |
 
+**Trackers and spaces.** Atlassian has two containers, and so does Stoke since Dec 2026:
+- A **space** (Group) is an organisational home: pages, forms, members, sprints, lists. It never mints keys.
+- A **tracker** (Basic, code `tracker`) is a key prefix with its numbering, a workflow, issue types and fields. It cuts across spaces, as HL7's FHIR Jira project serves every work group with "Work Group" as a field. A mirrored tracker (HL7 Jira, `scripts/mirror-jira.ts`) is read-only here; its issues say "Discuss in Jira".
+- An issue names both: its tracker, which never changes (the key is the tracker's), and the space that owns it, which may change.
+- Why a Basic: no R4 resource describes a tracker. `ActivityDefinition` (kind Task) is the nearest cousin, a definition a Task can instantiate, but none of its elements hold a workflow, a counter or field definitions, and a definition is versioned and published, not bumped on every create. Like sprints and filters, the meaning lives in extensions (published as the `tracker` profile).
+- Why the space is an extension, not `Task.groupIdentifier`: `groupIdentifier` is a requisition id shared by Tasks "created in the same context" and is an Identifier (a key), not a reference. The owner is a reference to the Group, so a space can change its key (the ported Confluence spaces did) without touching its issues, and `Task?space=Group/<id>` is an indexed reference search.
+- Custom field values follow the page-property pattern: a typed value plus an index token per value, one search parameter for all fields.
+- The board is per space and tracker: its columns are the tracker's (each state may name a column; several states can share one; a state without one, such as Backlog, is off the board), its cards the space's issues in that tracker. A space that uses or holds issues of several trackers shows a tracker switch (`?tracker=KEY`). The space's Issues tab lists all its issues across trackers. A tracker's own page (`/t/<KEY>`) lists its spaces with their boards for it, its workflow, types, fields and newest issues; changing a tracker is a `PUT Basic/<id>` under the proxy's rules.
+- Sprints stay with spaces (a team plans its own work); the backlog lists the space's issues in its writable trackers.
+
 **Forms.**
 - A space's forms are the Questionnaires whose `useContext` points at its Group. R4 has no search parameter for `useContext.valueReference`, so the browser filters `Questionnaire?_sort=-_lastUpdated` and keeps the latest version of each `url`. Responses to every version are `QuestionnaireResponse?questionnaire=<url>`; one version is `…=<url>|<version>`.
 - Editing a form that has responses makes a new version: one transaction retires the old resource (with `If-Match`) and PUTs the new one (same `url`, `version` + 1), so each response keeps pointing at exactly the questions it answered.
 - R4 limits `QuestionnaireResponse.basedOn` to CarePlan and ServiceRequest (HAPI enforces it), so a response names the form request it answers with the `form-request` extension.
-- **Form → issue:** a form with `form-creates-issue` maps answers to the issue summary, description, type, priority and labels (`src/forms/extract.ts`). When a response to it is submitted, the proxy writes, in one transaction: the space Group with the counter bumped (`If-Match`), the new Task (`If-None-Exist` on its key) with an `issue-link` "relates to" → the response, and the response with `response-issue` → the Task (both as `urn:uuid` references that HAPI resolves). A counter conflict makes the proxy rebuild and retry. It works for anonymous submissions; the Provenance agent is then `display` "Anonymous". Deleting the issue drops the response's `response-issue` in the same transaction.
+- **Form → issue:** a form with `form-creates-issue` maps answers to the issue summary, description, type, priority and labels (`src/forms/extract.ts`). When a response to it is submitted, the proxy writes, in one transaction: the space's first tracker with its counter bumped (`If-Match`), the new Task in that tracker and space (`If-None-Exist` on its key; the type answer matched against the tracker's types by code or name) with an `issue-link` "relates to" → the response, and the response with `response-issue` → the Task (both as `urn:uuid` references that HAPI resolves). A counter conflict makes the proxy rebuild and retry. A space that uses no tracker can't have such a form (422). It works for anonymous submissions; the Provenance agent is then `display` "Anonymous". Deleting the issue drops the response's `response-issue` in the same transaction.
 - **Form request:** "Ask someone to fill this" creates a `fill-form` issue in the form's space (and its active sprint), so it is on the board and in the person's Inbox (`Task?owner=…&code=…|fill-form&status:not=completed,cancelled`). Submitting a response with its `form-request` moves the Task to Done, with the response in `Task.output`, in the same transaction as the response.
 
 A link is stored once, as an `issue-link` extension on the issue it was made from. Its target is a Reference to any resource: usually another issue, but it may be a space, a form or a response. The other side finds it with `Task?link-target={Type}/{id}` and shows the inverse ("blocks" ↔ "is blocked by", "duplicates" ↔ "is duplicated by"). Removing it from either side edits the Task that stores it, and deleting an issue removes the links to it in the same transaction.
 
 **Conformance resources** (`scripts/conformance.ts`). Every canonical URL in the data resolves on this server: `https://stoke.exe.xyz/fhir/StructureDefinition/sprint` is `StructureDefinition/sprint`.
-- CodeSystems and ValueSets: `kind` (sprint, filter), `issue-type` (including `fill-form`, a form request), `issue-field` (what a form answer can fill), `workflow-column` (with the Task.status each column mirrors), `link-type`, `sprint-state`, and `label`. Labels are free text, so `label` is a `fragment` listing the labels in use when it was published.
-- A StructureDefinition for each extension, with its context (Task, Basic, Group, Practitioner, Questionnaire or QuestionnaireResponse), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource). `form-creates-issue` is complex too: `space`, then `field` (`target`, `linkId`, `template`, `value`, `map` with `from`/`to`), `label` and `appendAnswers`.
-- An `issue` profile on Task: the key slice on `identifier`, a required `groupIdentifier`, required bindings for `businessStatus` and `code`, and the Task extensions as slices.
+- CodeSystems and ValueSets: `kind` (sprint, filter, tracker), `issue-field` (what a form answer can fill), `link-type`, `sprint-state`, and the fragments: `workflow-state` (each state's Task.status and category), `resolution`, `issue-type` and `label`. States, resolutions and types belong to each tracker, and labels are free text, so those four list what the server's trackers and issues use when it was published (re-run `conformance.ts` after adding a tracker).
+- A StructureDefinition for each extension, with its context (Task, Basic, Group, Practitioner, Questionnaire or QuestionnaireResponse), cardinality and value type. `issue-link` is a complex extension with `type` (code, required binding) and `target` (Reference to any resource). `form-creates-issue` is complex too: `space`, then `field` (`target`, `linkId`, `template`, `value`, `map` with `from`/`to`), `label` and `appendAnswers`. So are the tracker's parts (`tracker-state`, `tracker-resolution`, `tracker-type`, `tracker-field`) and an issue's `issue-field`.
+- An `issue` profile on Task: the key slice on `identifier`, the `issue-tracker` and `issue-space` extensions required, `groupIdentifier` not used (max 0), extensible bindings for `businessStatus`, `statusReason` and `code` (each tracker brings its own codes), and the Task extensions as slices. A `tracker` profile on Basic: the key slice, `code` fixed to `kind|tracker`, counter, states and types required.
 - The FHIR page has **Validate** buttons for an issue that run `Task/$validate`, against the profile or against base R4, and list the OperationOutcome.
 
 **Custom SearchParameters** (`scripts/search-params.ts`, created over REST before loading data):
 - `Task.sprint`, `Task.label`, `Task.summary`, `Task.text` (`description` plus `note`, `:contains` on the first ~1,000 characters; the query language now uses `_text` instead) and `Task.resolution` (`statusReason`)
 - `Task.link-target` (inward links, from any resource type), `Task.due` (`restriction.period.end`), `Task.rank`
-- `Task.priority-order` and `Task.status-order`: numbers computed with FHIRPath `iif()`, because token sorts are alphabetical (`asap` < `routine` < `stat` < `urgent`)
-- `Basic.sprint-state`. Spaces need none: `Group?identifier=…/sid/project-key|SIA` is a standard search.
+- `Task.priority-order` and `Task.status-order`: numbers computed with FHIRPath `iif()`, because token sorts are alphabetical (`asap` < `routine` < `stat` < `urgent`). Status sorts by `Task.status` (draft, to do, in progress, done), since each tracker orders its own states
+- `Task.tracker` (reference → Basic), `Task.space` (reference → Group), `Task.field` (token on `issue-field.index`: `field=<base>/field/workgroup|fhir-infrastructure`) and `Group.tracker` (the spaces that use a tracker)
+- `Basic.sprint-state`. Spaces and trackers need nothing more: `Group?identifier=…/sid/project-key|SIA` and `Basic?identifier=…/sid/tracker-key|FHIR` are standard searches.
 
 ## FHIR features doing the work
 
@@ -124,6 +139,8 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - Only a query with more than eight branches falls back to a single `_filter` search.
   - The compiled URL is shown under the query box.
   - `text ~ "…"` is full-text search, `_text` on the issue's narrative (summary and whole description; see "Full-text search" below). `_filter` has no form for it, so inside OR it runs as its own branch. `summary ~` is `summary:contains`.
+  - Trackers and spaces are separate fields: `tracker = FHIR` (the key prefix's tracker, `Task?tracker=Basic/<id>`) and `space = FHIRI` (the owning space, `Task?space=Group/<id>`); the names resolve against the trackers and spaces the browser has loaded. The old `project` is gone (it meant both); a query that says it gets an error naming the two.
+  - `status`, `resolution` and `type` take the names of any tracker's states, resolutions and types (one name can be a code in several trackers); `done = true|false` is the category, whatever the workflow (`Task.status` completed or cancelled). Each tracker's custom fields are fields too, by key or by name: `workgroup = "FHIR Infrastructure"`, `"Work Group" = …` → `Task?field=<base>/field/workgroup|fhir-infrastructure`. They take `=`, `!=`, `IN`, `NOT IN` (`:missing` can't tell one field's values from another's, so no `IS EMPTY`).
 - **Concurrency (field intents, `src/issuePatch.ts`):**
   - An issue edit is a minimal PATCH, not a PUT of the whole Task. Single-value fields (status, assignee, priority, type, summary, description, parent, due, sprint, points, rank) are a JSON Patch that first `test`s the elements of that field as the user saw them; a failed test is 409 naming the path. Different fields live in different elements, so two people editing different fields never conflict.
   - On a 409 the app re-reads: if the field still has the value the user saw (only an extension's position moved), it rebuilds the patch and retries; otherwise it refreshes the issue and says "Lloyd changed Status to Done while you were editing; your change wasn't applied", with "Apply mine anyway".
@@ -131,11 +148,11 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - A field that was empty when the user looked is set with `add` and no test (JSON Patch cannot test for absence), so two people filling the same empty field at once is last-writer-wins.
   - The proxy writes the patched result with `If-Match` on the version it read and re-reads and re-applies on a race (up to six tries), so the client never needs If-Match for a PATCH.
   - Other whole-resource edits (sprints, comments, forms) are still a `PUT` with `If-Match: W/"version"`.
-  - Issue keys come from a counter on the space's Group, bumped under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key. `If-None-Exist` on the key guards against duplicates.
+  - Issue keys come from the tracker's counter, which the proxy bumps under `If-Match` in the same transaction that creates the Task, so a failed create uses up no key; clients never write a counter or a key.
   - HAPI answers a stale `If-Match` with 409 Conflict, not the 412 the spec describes, so the app treats both as "someone else saved first".
 - **Transactions:**
   - Bulk edit and completing a sprint send one Bundle of PATCH entries (a FHIRPath Patch per issue that overwrites the chosen fields and adds or removes labels by value). A bulk edit sets the chosen value whatever each issue had, so these carry no `test`.
-  - Creating an issue bumps the space's counter and creates the Task in one Bundle.
+  - Creating an issue is a Task POST; the proxy adds the tracker's counter bump to its transaction.
   - Deleting an issue removes the Task, its Communications and their Provenance together; links other issues have to it are removed by value with PATCH entries in the same Bundle.
 - **History and Provenance:** server versioning provides the activity feed. The proxy adds a Provenance to the same transaction as each write. Its `target` is written as `Task/x`, and HAPI's `auto-version-references-at-path` meta extension turns it into the version being written. History works the same for any resource type: the History tab links each version to its Provenance, and `Provenance?target=Task/x` lists them.
   - A PATCH's Provenance carries the patch document (`provenance-patch` extension: format and the JSON).
@@ -153,8 +170,8 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 **What renders**
 - GitHub-flavoured Markdown: headings, emphasis, strikethrough, lists, task lists, tables, code blocks, quotes, autolinks, images by URL, and sanitized inline HTML such as `<details>` and `<kbd>`.
 - Tracker references:
-  - Issue keys (`SIA-3`) become live links that open the issue, struck through when Done.
-  - In GitHub-imported spaces, `#123` resolves to that space's issue, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its space is loaded in the browser.
+  - Issue keys (`SIA-3`, `FHIR-50000`: any tracker's prefix, never a space key) become chips that open the issue: the key, the summary and the status in its tracker's words (key struck through when done). Issues no loaded space holds (a mirrored Jira issue in a ported page) are fetched by key, 100 to a request.
+  - In GitHub-imported spaces, `#123` resolves to the issue with that number in the space's first tracker, or to GitHub if it wasn't imported. Full GitHub issue URLs are rewritten to the imported issue when its space is loaded in the browser.
   - `@login` becomes a mention.
 - Editors have Write/Preview tabs, a toolbar, and `#` / `@` autocomplete.
 
@@ -185,6 +202,7 @@ Load-tested in Dec 2026 on a clone of production (2 vCPU, 4 GB) with ~300 accoun
 2. Deploy the app and restart it. On its first start it deletes the browser-tab Subscriptions earlier versions stored in HAPI (one log line says how many); open tabs reconnect and make new ones in memory. Nothing else to migrate.
 3. Optional, for a venue behind one NAT: `ANON_SUBSCRIPTIONS_PER_ADDRESS` (docs/security-model.md, 5b).
 4. After the load round (Dec 12): step 1 again (HAPI picks up `read-sync` full-text indexing; a restart, no reindex), then step 2. Optional: `bun scripts/backfill-narratives.ts http://localhost:8080/fhir --compose "-f deploy/docker-compose.yml"` gives existing drafts their one-line narrative (and reindexes). Drafts' accumulated versions are expunged the next time each page is published (in batches; ~7 ms a version on the 2 vCPU clone).
+5. Trackers (Dec 2026): deploy the app, then `bun scripts/conformance.ts http://localhost:8080/fhir` (the tracker, space and field SearchParameters and extensions), `bun scripts/migrate-trackers.ts http://localhost:8080/fhir --dry-run`, then without, then `conformance.ts` again (the workflow-state, resolution and issue-type fragments list the trackers' codes), and restart the app (read cache). Rehearsed on the Dec 12 production dump: 1 tracker (SIA, counter 16), 28 spaces, 16 issues and 2 saved filters rewritten in 1 s; a second run writes nothing. HAPI could not delete the old `ValueSet/workflow-column` there (HAPI-0389: duplicate terminology rows from the namespace rename); the migration warns and leaves it, which is harmless.
 
 **Full-text search** (`_content`, `_text`; Hibernate Search with a local Lucene index on the `hapi-lucene` volume)
 - Cost measured on the 2 vCPU clone: the index is small (1.8 MB for ~6,200 resources), HAPI's heap went from ~310 to ~350 MB, a `_content` search takes 10-40 ms, writes were no slower as the client sees them (a comment: ~70-80 ms either way), but HAPI's average request time under a Connectathon-day load rose from 14 to ~23 ms and its CPU from ~34% to ~49% of one core (indexing every page-draft save while co-editing). Reindexing all existing Tasks, comments, pages, forms and responses (~6,200) took 35 s.
@@ -207,7 +225,7 @@ Load-tested in Dec 2026 on a clone of production (2 vCPU, 4 GB) with ~300 accoun
 - Extensions plus custom SearchParameters filled the gaps (sprint, label, summary text) without changing the server.
 
 **Friction**
-- **`Basic` as a catch-all:** sprints and filters have no real FHIR home, so they're `Basic` resources whose meaning lives entirely in extensions. Projects started that way too; they are now `Group`s (spaces), which gives them real membership and lets an R4 `Questionnaire.useContext` point at one.
+- **`Basic` as a catch-all:** sprints and filters have no real FHIR home, so they're `Basic` resources whose meaning lives entirely in extensions. Projects started that way too; they are now `Group`s (spaces), which gives them real membership and lets an R4 `Questionnaire.useContext` point at one. Trackers (Dec 2026) are Basics again: a workflow and a counter have no FHIR home either.
 - **Missing search parameters in R4:** there are none for `Task.description` or `Communication.about`. Summary search needed a custom parameter, and comments use `partOf` rather than the semantically better `about`.
 - **Only four priority codes:** `Task.priority` can't represent five levels.
 - **HAPI merges `meta.tag` on update,** so a removed label would stick. Labels moved to an extension.

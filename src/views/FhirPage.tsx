@@ -15,7 +15,8 @@ const EXAMPLES = [
   ["Spaces and their members", "Group?identifier=https://stoke.exe.xyz/fhir/sid/project-key|&_include=Group:member"],
   ["Active sprints", "Basic?sprint-state=active"],
   ["Issue by key", "Task?identifier=https://stoke.exe.xyz/fhir/sid/issue-key|SIA-13"],
-  ["Open decisions in SIA", "Task?group-identifier=SIA&code=https://stoke.exe.xyz/fhir/CodeSystem/issue-type|decision&status:not=completed"],
+  ["Trackers (key prefix, workflow, fields)", "Basic?code=https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker"],
+  ["Open decisions in the SIA tracker (chained on its key)", "Task?tracker:Basic.identifier=https://stoke.exe.xyz/fhir/sid/tracker-key|SIA&code=https://stoke.exe.xyz/fhir/CodeSystem/issue-type|decision&status:not=completed,cancelled"],
   ["Issues in active sprints (chained)", "Task?sprint:Basic.sprint-state=active&_summary=count"],
   ["Tasks a person commented on (_has)", "Task?_has:Communication:part-of:sender=Practitioner/u-lloydbot&_elements=identifier,description"],
   ["Comments with their senders (_include)", "Communication?part-of=Task/sia-1&_include=Communication:sender"],
@@ -31,11 +32,12 @@ const EXAMPLES = [
 ];
 
 const MAPPING = [
-  ["Space", "Group (type = practitioner)", "identifier = key, name, member = Practitioner; extensions for description, lead, colour, issue counter"],
-  ["Issue", "Task", "identifier = issue key, groupIdentifier = space key, description = summary, note = description"],
-  ["Status / column", "Task.status + Task.businessStatus", "column code in businessStatus; status mirrors it (draft, ready, in-progress, completed)"],
+  ["Space", "Group (type = practitioner)", "identifier = key, name, member = Practitioner; extensions for description, lead, colour and the trackers it uses"],
+  ["Tracker", "Basic (code tracker)", "identifier = key prefix; extensions for the counter, workflow states, resolutions, types, fields; a mirror's source and read-only flag"],
+  ["Issue", "Task", "identifier = issue key; issue-tracker → its tracker, issue-space → the space that owns it; description = summary, note = description; issue-field = custom field values"],
+  ["Status", "Task.status + Task.businessStatus", "the tracker's state code in businessStatus; status is what that state (or a done state's resolution) is written as"],
   ["Priority", "Task.priority", "stat / asap / urgent / routine shown as Highest / High / Medium / Low"],
-  ["Type", "Task.code", "epic, story, task, bug, improvement, sub-task, decision, form request"],
+  ["Type", "Task.code", "one of the tracker's types (Stoke's: epic, story, task, bug, improvement, sub-task, decision, form request)"],
   ["Assignee / reporter", "Task.owner / Task.requester", "→ Practitioner"],
   ["Epic / parent", "Task.partOf", "searchable with part-of"],
   ["Sprint", "Basic (code = sprint, subject = Group) + Task extension", "custom SearchParameters: sprint, sprint-state"],

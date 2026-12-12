@@ -423,7 +423,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     ],
     rules: [
       ...PATCH_RULES,
-      `The space's own record (Group/${g.id}) is read-only apart from its issue counter and members.`,
+      `The space's own record (Group/${g.id}) is read-only apart from its members and the trackers it uses.`,
       ...(x.page ? PAGE_RULES : []),
       ...(cat ? ["Filling one of these forms follows the form rules: validate with $validate, show me the answers, submit only after I confirm."] : []),
       "Summaries should cite issue keys so I can open them.",

@@ -15,7 +15,7 @@ export interface JiraMarkupContext {
 
 export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupContext = {}): string {
   if (!src) return "";
-  const text = src.replace(/\r\n?/g, "\n");
+  const text = src.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
   const out: string[] = [];
   const blocks = text.split(/(\{code(?::[^}]*)?\}[\s\S]*?\{code\}|\{noformat\}[\s\S]*?\{noformat\})/g);
   for (const b of blocks) {
@@ -68,5 +68,7 @@ function inline(s: string, ctx: JiraMarkupContext): string {
   s = s.replace(/(^|[\s(])-(\S(?:[^-]*?\S)?)-(?=[\s).,;:!?]|$)/g, "$1~~$2~~");
   s = s.replace(/(^|[\s(])\+(\S(?:[^+]*?\S)?)\+(?=[\s).,;:!?]|$)/g, "$1$2");
   s = s.replace(/\{\{|\}\}/g, "`");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => stash[Number(i)]);
+  // A stashed piece can hold another (a link whose text has {{code}}): restore until none is left.
+  for (let i = 0; i < 5 && s.includes("\u0000"); i++) s = s.replace(/\u0000(\d+)\u0000/g, (_, k: string) => stash[Number(k)]);
+  return s.replace(/\u0000/g, "");
 }

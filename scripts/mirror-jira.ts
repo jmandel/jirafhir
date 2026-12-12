@@ -60,7 +60,8 @@ const WORK_GROUPS: Record<string, string> = {
   cdamg: "CDA Management Group", fgb: "FHIR Governance Board",
 };
 /** Work group code -> the ported Confluence space (by space key) that owns its issues. */
-const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", tsmg: "TSC" };
+// (Only work groups whose Confluence space is ported; the rest go to FALLBACK until their space is.)
+const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", sd: "SD", cdamg: "CDA" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
 /** The HL7 custom fields kept as tracker fields: doc property, label, type, multiple. */
 const FIELDS: [string, string, FieldDef["type"], boolean][] = [
@@ -110,7 +111,8 @@ async function writeBatch(resources: any[], why: string) {
   await fhir("POST", "", {
     resourceType: "Bundle", type: "transaction",
     entry: [
-      ...resources.map((r) => ({ resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}` } })),
+      // Postgres refuses NUL characters, which Jira text sometimes holds.
+      ...resources.map((r) => ({ resource: JSON.parse(JSON.stringify(r).replace(/\\u0000/g, "")), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } })),
       { resource: {
         resourceType: "Provenance", target: resources.map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
         meta: { extension: [{ url: "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path", valueString: "target" }] },
@@ -251,9 +253,14 @@ function issueFor(d: any, tr: Tracker, known: Set<string>, deferred: Set<string>
   return t;
 }
 function commentsFor(d: any): any[] {
+  // Two comments by one person in the same second (a double post) get -2, -3… in Jira's order.
+  const used = new Map<string, number>();
   return (d.comments || []).map((c: any) => {
     const who = person(c.author);
-    const id = `jira-c-${createHash("sha1").update(`${d.key}|${c.created_at}|${c.author?.username ?? ""}`).digest("hex").slice(0, 20)}`;
+    const base = `jira-c-${createHash("sha1").update(`${d.key}|${c.created_at}|${c.author?.username ?? ""}`).digest("hex").slice(0, 20)}`;
+    const n = (used.get(base) ?? 0) + 1;
+    used.set(base, n);
+    const id = n === 1 ? base : `${base}-${n}`;
     return {
       resourceType: "Communication", id, status: "completed", partOf: [{ reference: `Task/${taskId(d.key)}` }],
       ...(who ? { sender: { reference: `Practitioner/${who}` } } : {}), sent: fhirTime(c.created_at),

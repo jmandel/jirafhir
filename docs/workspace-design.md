@@ -19,9 +19,19 @@ Stoke becomes a workspace. Issues, forms and (later) calendar events are differe
 ## Spaces are FHIR `Group`
 
 - `Group` (`type = practitioner`, `actual = true`) with `identifier` = space key, `name`, and `member.entity` → Practitioner for membership.
-- The same extensions as before for description, lead, colour, source and the issue counter.
-- Why: `Group` has real membership, and R4 `Questionnaire.useContext.valueReference` may point at a `Group`, so forms belong to a space natively. Tasks keep `groupIdentifier` = space key; sprints keep `subject` → the space (now `Group/…`).
-- The proxy's rule for the issue counter is on the Group.
+- Extensions for description, lead, colour and source, and `space-tracker` → the trackers it uses (ordered; the first is where Create puts a new issue by default).
+- Why: `Group` has real membership, and R4 `Questionnaire.useContext.valueReference` may point at a `Group`, so forms belong to a space natively. Issues point at their space with the `issue-space` extension; sprints keep `subject` → the space.
+- A space never mints keys: issue keys belong to trackers (below). Its key is only its name in URLs (`/s/FHIRI`).
+
+## Trackers (Dec 2026)
+
+Decided by Josh as a clean break: no defaults that make the new model act like the old one, one migration (`scripts/migrate-trackers.ts`), the old coupling's code deleted.
+- A **tracker** is a Basic (code `tracker`): key prefix and counter, workflow states (each with its category, Task.status and board column), resolutions, issue types, custom fields; a mirror adds its source and read-only flag. Stoke's own trackers carry Stoke's workflow, written into each tracker when it is made (`STOKE_WORKFLOW`, used by the scripts that create trackers; the app always reads the tracker).
+- An **issue** belongs to one tracker (its key's) and is owned by one space; moving it to another space keeps its key.
+- **Create** picks the space, then the tracker: the space's first writable one by default, any writable tracker on request (mirrors take no new issues). Its type list is the tracker's.
+- **Issue page:** Tracker (linked to `/t/<KEY>`) with the key, Space (a picker that moves the issue), the tracker's fields; a mirrored issue is read-only, with "Discuss in Jira".
+- **Boards** are per space and tracker; the **Issues tab** lists a space's issues across trackers (open first; the 200 most recently changed done ones behind a toggle; very large mirrored spaces show 300 rows and a link to the rest in Search). **Backlog** and sprints cover the space's writable trackers.
+- **Tracker page** (`/t/<KEY>`): its key prefix and counter, source, the spaces using it with their boards, workflow, resolutions, types, fields and newest issues. Admin is minimal: a tracker changes through FHIR, under the proxy's rules.
 
 ## Kind registry
 
@@ -31,10 +41,10 @@ One entry per kind describes everything the generic components need:
 |---|---|---|---|
 | resource | Task (issue profile) | Questionnaire | QuestionnaireResponse |
 | key / title | identifier issue-key / description | name or id / title | id / questionnaire title + author |
-| status | businessStatus columns | draft, active, retired | in-progress, completed, amended |
+| status | businessStatus: its tracker's states | draft, active, retired | in-progress, completed, amended |
 | people | owner, requester | publisher (Practitioner), contributors | author |
 | dates | authoredOn, lastModified, due | date | authored |
-| space | groupIdentifier | useContext → Group | via its Questionnaire, or the form request it answers |
+| space | issue-space → Group (its tracker: issue-tracker → Basic) | useContext → Group | via its Questionnaire, or the form request it answers |
 | query fields | the query language as today | kind, status, title text, space | form, author, status, authored |
 
 Generic pieces driven by the registry:
