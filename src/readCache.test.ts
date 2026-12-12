@@ -55,13 +55,20 @@ describe("read cache: what an answer depends on", () => {
     expect(hit("Task?group-identifier=SIA", { type: "Communication", id: "1", after: {} })).toBe(false);
   });
 
-  test("filters it can't judge match (conservative)", () => {
+  test("filters it can't judge are left out: alone they match everything, beside known ones the known ones decide", () => {
     const w: CacheWrite = { type: "Task", id: "1", after: task("IPS") };
-    expect(hit("Task?group-identifier=SIA&_text=token", w)).toBe(true);
     expect(hit("Task?group-identifier:not=SIA", w)).toBe(true);
     expect(hit("Task?summary:contains=x", w)).toBe(true);
-    expect(hit("Task?group-identifier=SIA&_lastUpdated=gt2026", w)).toBe(true);
+    expect(hit("Task?_text=token", w)).toBe(true);
     expect(hit("Task?owner=u1", w)).toBe(true); // not a Type/id reference
+    // An issue in IPS can't be in a search for SIA issues, whatever else it asks.
+    expect(hit("Task?group-identifier=SIA&_text=token", w)).toBe(false);
+    expect(hit("Task?group-identifier=SIA&_lastUpdated=gt2026", w)).toBe(false);
+    expect(hit("Task?group-identifier=IPS&_text=token", w)).toBe(true);
+    // Site search of pages: a draft's save (preliminary) does not touch it; a published page's does.
+    const draft = { resourceType: "Composition", status: "preliminary", subject: { reference: "Group/a" } };
+    expect(hit("Composition?_text=kickoff&status=final,amended&_count=5&_sort=-_lastUpdated", { type: "Composition", id: "p-draft", before: draft, after: draft })).toBe(false);
+    expect(hit("Composition?_text=kickoff&status=final,amended&_count=5&_sort=-_lastUpdated", { type: "Composition", id: "p", after: { ...draft, status: "final" } })).toBe(true);
   });
 
   test("every filter must hold: a draft save does not touch the published-pages list", () => {

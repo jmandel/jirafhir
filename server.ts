@@ -1038,7 +1038,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
 async function searchFromHapi(path: string, headers: Headers): Promise<Response> {
   const [pathname, query = ""] = path.split("?");
   const count = Number(new URLSearchParams(query).get("_count"));
-  if (!/^[A-Z][A-Za-z]+$/.test(pathname) || !(count > 0 && count <= 1000)) return fromHapi(path, headers);
+  // A short page (`_count` under 100: the newest few, a top-5 site search) usually has more behind it,
+  // so the unstored answer would be thrown away; those go to HAPI as usual at once.
+  const countOnly = new URLSearchParams(query).get("_summary") === "count"; // no entries: the total is the whole answer
+  if (!/^[A-Z][A-Za-z]+$/.test(pathname) || !(count > 0 && count <= 1000) || (count < UNSTORED_MIN_COUNT && !countOnly)) return fromHapi(path, headers);
   const h = new Headers(headers);
   h.set("cache-control", `no-store, max-results=${count}`);
   const res = await fromHapi(path, h);
@@ -1047,12 +1050,12 @@ async function searchFromHapi(path: string, headers: Headers): Promise<Response>
   // The Bundle's own total: HAPI writes it before the entries (and after meta, link).
   const head = text.slice(0, 2000), cut = head.indexOf('"entry"');
   const total = /"total"\s*:\s*(\d+)/.exec(cut >= 0 ? head.slice(0, cut) : head)?.[1];
-  const countOnly = new URLSearchParams(query).get("_summary") === "count"; // no entries: the total is the whole answer
   if (!countOnly && (total === undefined || Number(total) >= count)) { searchStats.retried++; return fromHapi(path, headers); }
   searchStats.unstored++;
   return new Response(text, { status: res.status, headers: res.headers });
 }
 const searchStats = { unstored: 0, retried: 0 };
+const UNSTORED_MIN_COUNT = 100;
 
 /** Responses at least this long are gzipped for clients that accept it. */
 const GZIP_MIN = 1024;

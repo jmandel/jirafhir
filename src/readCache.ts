@@ -14,8 +14,9 @@
 //        `Composition?subject=Group/a,Group/b&category=…|home&status=final,amended`): writes of that
 //        type whose resource matched every filter before or after the write (a resource that matches
 //        neither before nor after can't have entered, left or changed the result). A filter it does
-//        not understand (a modifier, `_text`, a parameter not listed in PARAMS) is taken to match, so
-//        the judgement errs towards invalidating;
+//        not understand (a modifier, `_text`, a parameter not listed in PARAMS) is left out of the
+//        judgement, which only widens what may match: `Composition?_text=x&status=final,amended` is
+//        still untouched by a draft's save (status preliminary);
 //      - anything else of a type (`Task/_history`, `Task?_sort=…`): any write of the type;
 //      - answers that may draw on other types (_include, _revinclude, _has, chained parameters,
 //        operations, system-level searches and _history, paging links): any write.
@@ -126,25 +127,27 @@ const uriMatch = (value: string, held: any[]) => held.some((h) => typeof h === "
 
 /**
  * A matcher for the filters of `Type?query`: true when a resource may be in the result. Every filter
- * must hold (repeated parameters too); a comma list is any of its values. Undefined: some filter
- * can't be judged, or nothing narrows the search (any write of the type may change it).
+ * must hold (repeated parameters too); a comma list is any of its values. Filters it can't judge are
+ * left out. Undefined: no filter it can judge (any write of the type may change the answer).
  */
 function matcherOf(type: string, query: string): ((r: any, id: string | undefined) => boolean) | undefined {
   const known = PARAMS[type] ?? {};
   const tests: ((r: any, id: string | undefined) => boolean)[] = [];
   for (const [name, raw] of new URLSearchParams(query)) {
     if (RESULT_PARAMS.has(name)) continue;
-    if (raw.includes("\\") || raw === "") return; // escaped commas or an empty value: not judged here
+    if (raw.includes("\\") || raw === "") continue; // escaped commas or an empty value: not judged (as if absent)
     const values = raw.split(",");
     if (name === "_id") {
-      if (!values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v))) return;
+      if (!values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v))) continue;
       tests.push((_r, id) => id !== undefined && values.includes(id));
       continue;
     }
     const p = known[name];
-    if (!p) return; // a modifier (name:contains), _text, _lastUpdated, a parameter not listed: unknown
+    // A modifier (name:contains), _text, _lastUpdated, a parameter not listed: not judged. Leaving a
+    // filter out only widens what may match, so the rest still decide (a resource failing them can't be in the result).
+    if (!p) continue;
     const [kind, extract] = p;
-    if (kind === "ref" && !values.every((v) => REF.test(v))) return;
+    if (kind === "ref" && !values.every((v) => REF.test(v))) continue;
     tests.push((r) => { const held = extract(r); return values.some((v) => (kind === "token" ? tokenMatch(v, held) : kind === "ref" ? refMatch(v, held) : uriMatch(v, held))); });
   }
   if (!tests.length) return;

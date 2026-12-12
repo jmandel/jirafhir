@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { IDLE_MS, MAX_MS, applyEdits, checkpointDue, leaderOf, merge3, threeWay } from "./merge";
+import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, leaderOf, merge3, threeWay } from "./merge";
 import { applyToText, seedDoc } from "./coedit";
 
 describe("threeWay", () => {
@@ -64,6 +64,13 @@ describe("leader and checkpoints", () => {
     expect(checkpointDue({ dirty: true, saving: false, lastChange: t0 + MAX_MS - 300, dirtySince: t0 }, t0 + MAX_MS - 1)).toBe(false);
     expect(checkpointDue({ dirty: true, saving: false, lastChange: t0 + MAX_MS - 300, dirtySince: t0 }, t0 + MAX_MS)).toBe(true);
     expect(checkpointDue({ dirty: true, saving: true, lastChange: t0, dirtySince: t0 }, t0 + MAX_MS)).toBe(false);
+  });
+  test("not again within MIN_GAP_MS of the last save, pause or not", () => {
+    const t0 = 1_000_000;
+    const s = { dirty: true, saving: false, lastChange: t0, dirtySince: t0, lastSave: t0 - 1_000 };
+    expect(checkpointDue(s, t0 + IDLE_MS)).toBe(false); // a pause, but saved 2.5 s ago
+    expect(checkpointDue(s, t0 - 1_000 + MIN_GAP_MS)).toBe(true);
+    expect(checkpointDue({ ...s, lastSave: 0 }, t0 + IDLE_MS)).toBe(true); // never saved
   });
 });
 
