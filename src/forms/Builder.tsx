@@ -15,6 +15,7 @@ import {
   answerKeyFor, canIndent, checkForm, conditionText, duplicateItem, indentItem, insertItem, moveItem, moveTo, outdentItem, removeItem,
   renameLinkId, uniqueLinkId, updateItem,
 } from "./tree";
+import { useShowFhir } from "../settings";
 
 export interface Space { id: string; key: string; name: string }
 export interface FormBuilderProps {
@@ -45,6 +46,7 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
   // React keys that survive linkId renames, so a card being typed into is not remounted.
   const keys = useRef(new Map<string, string>());
   const [serverCheck, setServerCheck] = useState<{ severity: string; text: string }[] | null>(null);
+  const fhirOn = useShowFhir();
   useEffect(() => { setSaved(questionnaire); setDraft(questionnaire); }, [questionnaire.id, questionnaire.meta?.versionId]);
   useEffect(() => {
     let live = true;
@@ -123,7 +125,7 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
             {saved.status === "draft" && <button className="btn" disabled={busy} onClick={() => status("active", "Published. The form now takes responses.")}>Publish</button>}
             {saved.status === "active" && <button className="btn" disabled={busy} onClick={() => status("retired", "Retired. The form no longer takes responses.")}>Retire</button>}
             {saved.status === "draft" && ver === 1 && responses === 0 && <button className="btn" disabled={busy} onClick={remove}>Delete draft</button>}
-            <button className="btn" disabled={busy} onClick={checkOnServer} title="Questionnaire/$validate on the FHIR server">Validate</button>
+            <button className="btn" disabled={busy} onClick={checkOnServer} title={fhirOn ? "Questionnaire/$validate on the FHIR server" : "Check the form on the server"}>Validate</button>
           </div>
         )}
         {canEdit && saved.status === "retired" && !newer && <div className="fb-actions"><button className="btn" disabled={busy} onClick={() => status("active", "Reopened. The form takes responses again.")}>Reopen</button></div>}
@@ -137,7 +139,7 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
       )}
       {serverCheck && (
         <div className={`fb-check ${serverCheck.some((i) => i.severity === "error" || i.severity === "fatal") ? "bad" : "good"}`} role="status">
-          <b>FHIR server check (Questionnaire/$validate):</b>{" "}
+          <b>{fhirOn ? "FHIR server check (Questionnaire/$validate):" : "Server check:"}</b>{" "}
           {serverCheck.filter((i) => i.severity !== "information").length === 0 ? "no problems." : <ul>{serverCheck.filter((i) => i.severity !== "information").map((i, n) => <li key={n}><b>{i.severity}</b> {i.text}</li>)}</ul>}
         </div>
       )}

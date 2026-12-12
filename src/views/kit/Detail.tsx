@@ -1,5 +1,6 @@
 // The detail layout every kind shares: crumbs (and Close in a dialog), the shared title row
-// (presence, Edit, Agent ▾, ⋯), the kind's main area and its Details panel.
+// (the object's actions, presence, Edit, Copy link, Delete, Agent ▾, FHIR ▾), the kind's main
+// area and its Details panel. History is the Activity section's tab on the page itself.
 import React from "react";
 import type { Kind } from "../../kinds";
 import { Icon } from "../../ui";
@@ -7,10 +8,12 @@ import type { AgentTarget } from "../../agent/AgentMenu";
 import { useHere } from "../../live/presenceClient";
 import { PageHeader } from "./PageHeader";
 
-export function DetailLayout<T>({ kind, item, crumbs, title, main, side, onClose, onEdit, onDelete, agent, space, section, children }: {
+export function DetailLayout<T>({ kind, item, crumbs, title, actions, main, side, onClose, onEdit, onDelete, agent, space, section, children }: {
   kind: Kind<T>; item: T; crumbs: React.ReactNode;
   /** The title (an h1, or an inline editor for it); the header actions sit beside it. */
   title: React.ReactNode;
+  /** The object's own actions (Ask someone to fill this, Amend), first in the header's action row. */
+  actions?: React.ReactNode;
   main: React.ReactNode;
   /** The Details panel; without one the main column is a single readable column. */
   side?: React.ReactNode;
@@ -34,7 +37,7 @@ export function DetailLayout<T>({ kind, item, crumbs, title, main, side, onClose
       </div>
       <div className={`issue-cols ${side ? "" : "single"}`}>
         <div className="issue-main">
-          <PageHeader title={title} subject={ref} space={space} section={section} onEdit={onEdit} agent={agent} fhir={ref} link={kind.href(item)} history onDelete={onDelete} />
+          <PageHeader title={title} subject={ref} space={space} section={section} actions={actions} onEdit={onEdit} agent={agent} fhir={ref} link={kind.href(item)} onDelete={onDelete} />
           {main}
         </div>
         {side && <aside className="issue-side">{side}</aside>}

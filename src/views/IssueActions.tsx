@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { COLUMNS, PRIORITIES, type ColumnId, type Issue } from "../model";
 import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, useStore } from "../store";
 import { Avatar, Icon, Picker, Popover, PriorityIcon, StatusLozenge, useUserOptions } from "../ui";
+import { FhirOnly, showFhir } from "../settings";
 // Generic list helpers live in the kit; re-exported for the issue views that already use them.
 export { SelectBox, moveFocus, useListEntryKeys, useSelection } from "./kit/ListView";
 
@@ -107,7 +108,7 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
     try {
       const saved = await bulkUpdate(issues, change);
       if (saved) {
-        toast(`Saved ${saved.length} issue${saved.length === 1 ? "" : "s"} in one FHIR transaction (${what})`, "success");
+        toast(`Saved ${saved.length} issue${saved.length === 1 ? "" : "s"}${showFhir() ? " in one FHIR transaction" : ""} (${what})`, "success");
         onSaved?.(saved);
       }
     } finally { setBusy(null); }
@@ -128,7 +129,7 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
       {labelsInSel.length > 0 && <Picker options={labelsInSel.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`remove label ${l}`, (i) => ({ labels: i.labels.filter((x) => x !== l) }))} className="btn btn-sm">− Label</Picker>}
       {issues.some((i) => i.assignee !== me) && me && <button className="btn btn-sm" onClick={() => run("assignee → you", () => ({ assignee: getState().me }))}><Avatar id={me} size={18} title={false} /> Assign to me</button>}
       <div className="grow" />
-      {busy ? <span className="muted small" role="status">Saving {n} in one transaction…</span> : <span className="muted small hide-sm">One transaction Bundle, a PATCH per issue</span>}
+      {busy ? <span className="muted small" role="status">Saving {n}…</span> : <FhirOnly><span className="muted small hide-sm">One transaction Bundle, a PATCH per issue</span></FhirOnly>}
       <button className="btn btn-sm" onClick={onClear}>Clear</button>
     </div>
   );

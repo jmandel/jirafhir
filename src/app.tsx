@@ -10,6 +10,7 @@ import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus } from "./live/
 import { setPresenceIdentity, useHere } from "./live/presenceClient";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { MenuButton, type MenuItem } from "./views/kit/Menu";
+import { setShowFhir, showFhir, useShowFhir } from "./settings";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
@@ -50,7 +51,7 @@ function App() {
     return () => window.removeEventListener("stoke:create", on);
   }, []);
 
-  useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach FHIR server: ${e.message}`, "error")); }, []);
+  useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach ${showFhir() ? "the FHIR server" : "the server"}: ${e.message}`, "error")); }, []);
 
   // Space pages: /s/<KEY> (overview), /s/<KEY>/issues/<board|backlog|list> and /s/<KEY>/reports.
   const issuesView = match("/s/:key/issues/:view", path);
@@ -126,7 +127,7 @@ function App() {
   else if (match("/responses/:id", path)) page = <ResponsePage id={match("/responses/:id", path)!.id} />;
   else if (match("/pages/:id/edit", path)) page = <PageEditor id={match("/pages/:id/edit", path)!.id} />;
   else if (match("/pages/:id", path)) page = <PageView id={match("/pages/:id", path)!.id} />;
-  else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No <code>Group</code> has that space key.</p><Link to="/">See all spaces</Link></div>;
+  else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No space has that key.</p><Link to="/">See all spaces</Link></div>;
   else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
@@ -330,12 +331,13 @@ function NavDrawer({ spaceKey, path, onClose }: { spaceKey?: string; path: strin
   );
 }
 
-/** Under every page: where agents (and curious people) start. */
+/** Under every page: where agents (and curious people) start. The FHIR links go with FHIR details. */
 function SiteFooter() {
+  const fhir = useShowFhir();
   return (
     <footer className="site-footer small muted">
-      <Link to="/fhir">FHIR</Link> <span aria-hidden>·</span> <Link to="/about">How it works</Link>
-      <span aria-hidden>·</span> <span><a href="/llms.txt">llms.txt</a> for agents</span> <span aria-hidden>·</span> Press <kbd>?</kbd> for keyboard shortcuts
+      {fhir && <><Link to="/fhir" className="fhir-link"><Icon name="fhir" size={12} /> FHIR</Link> <span aria-hidden>·</span> <Link to="/about">How it works</Link> <span aria-hidden>·</span></>}
+      <span className="row-inline"><Icon name="agent" size={12} /> <a href="/llms.txt">llms.txt</a> for agents</span> <span aria-hidden>·</span> Press <kbd>?</kbd> for keyboard shortcuts
     </footer>
   );
 }
@@ -366,6 +368,18 @@ function ThemeChoice() {
   );
 }
 
+/** "Show FHIR details": the FHIR overlay on or off (src/settings.ts), next to the theme. */
+function FhirChoice() {
+  const on = useShowFhir();
+  return (
+    <label className="theme-choice setting-check">
+      <span><Icon name="fhir" size={14} /> Show FHIR details</span>
+      <input type="checkbox" role="switch" checked={on} onChange={(e) => setShowFhir(e.target.checked)} />
+    </label>
+  );
+}
+const Settings = () => <><ThemeChoice /><FhirChoice /></>;
+
 function AccountMenu(_: { onHelp: () => void }) {
   const me = useStore((s) => s.me);
   const auth = useStore((s) => s.auth);
@@ -373,20 +387,20 @@ function AccountMenu(_: { onHelp: () => void }) {
   const live = useStore((s) => s.live);
   const name = user?.name ?? me;
   if (!me) return (
-    <MenuButton label="Choose account" items={[{ label: "Choose an account…", hint: "No password: pick who you are", run: () => requireAccount() }]} foot={<ThemeChoice />} width={260} className="btn btn-primary-subtle">
+    <MenuButton label="Choose account" items={[{ label: "Choose an account…", hint: "No password: pick who you are", run: () => requireAccount() }]} foot={<Settings />} width={260} className="btn btn-primary-subtle">
       <Icon name="user" /> <span>Choose account</span>
     </MenuButton>
   );
   const items: MenuItem[] = [
     { label: "My open issues", run: () => navigate(`/issues?q=${encodeURIComponent("assignee = currentUser() AND status != Done ORDER BY priority")}`) },
-    { label: "My agent tokens", run: () => navigate("/settings/agent-tokens") },
+    { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") },
     { label: `Live updates: ${live ? "on" : "off"}`, run: () => setLive(!live) },
     ...(auth.user ? [{ label: "Sign out", run: () => { location.href = "/auth/logout"; } }]
       : [{ label: "Switch account…", run: () => { setMe(""); requireAccount(); } }, { label: "Sign out", hint: "Browse without an account", run: () => { setMe(""); toast("Signed out: browsing without an account"); } }]),
   ];
   const head = <div className="acct-head"><Avatar id={me} size={36} /><div className="min0"><b className="ellipsis">{name}</b><div className="muted small">Everything you do here is recorded as {name}.</div></div></div>;
   return (
-    <MenuButton label={`Account: ${name}`} items={items} head={head} foot={<ThemeChoice />} width={280} className="me-picker me-named">
+    <MenuButton label={`Account: ${name}`} items={items} head={head} foot={<Settings />} width={280} className="me-picker me-named">
       <Avatar id={me} size={28} title={false} /> <span className="me-name ellipsis">{name}</span>
     </MenuButton>
   );
@@ -432,7 +446,7 @@ function AccountChooser() {
               {list.map((u, ix) => (
                 <div key={u.id} role="option" aria-selected={ix === hi} className={`acct-row ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => pick(u.id)}>
                   <Avatar id={u.id} size={32} title={false} />
-                  <div className="min0 grow"><div className="ellipsis">{u.name}</div><div className="muted small">{u.login ? `@${u.login}` : `Practitioner/${u.id}`}</div></div>
+                  <div className="min0 grow"><div className="ellipsis">{u.name}</div>{(u.login || showFhir()) && <div className="muted small">{u.login ? `@${u.login}` : `Practitioner/${u.id}`}</div>}</div>
                 </div>
               ))}
               {!list.length && <div className="muted pad">Nobody matches “{q}”.</div>}
@@ -601,7 +615,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
     const nav: Item[] = [
       { id: "create", group: "Actions", label: <><Icon name="plus" /> New issue</>, run: onCreate },
       { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?q=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
-      { id: "fhir", group: "Actions", label: <><Icon name="fhir" /> FHIR</>, run: () => navigate("/fhir") },
+      ...(showFhir() ? [{ id: "fhir", group: "Actions", label: <><Icon name="fhir" /> FHIR</>, run: () => navigate("/fhir") }] : []),
       ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
         { id: `b-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Board</>, run: () => navigate(spaceUrl(p.key, "board")) },
         { id: `l-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Backlog</>, run: () => navigate(spaceUrl(p.key, "backlog")) },

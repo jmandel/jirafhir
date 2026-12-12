@@ -309,7 +309,6 @@ textarea.input { resize: vertical; line-height: 20px; }
 .inline-text { cursor: text; border-radius: var(--radius); }
 .inline-text:hover { background: var(--bg-hover); }
 .inline-input { width: calc(100% + 16px); font: inherit; border: 2px solid var(--blue); border-radius: var(--radius); outline: none; resize: vertical; }
-.issue-actions { margin-bottom: 8px; }
 .description { border-radius: var(--radius); padding: 6px 8px; margin: -6px -8px; min-height: 40px; }
 .description.editable { cursor: text; }
 .description.editable:hover { background: var(--bg-sunken); }
@@ -1174,23 +1173,37 @@ thead .fr-sticky { background: var(--bg-sunken); }
 
 .cat-details + .cat-footnote { margin-top: 16px !important; }
 
-/* the shared header row: title, then presence, Edit, Agent ▾ and ⋯ (src/views/kit/PageHeader.tsx) */
-.title-row { display: flex; align-items: flex-start; gap: 8px 12px; min-width: 0; }
-.title-row-title { flex: 1; min-width: 0; }
+/* the shared header row (src/views/kit/PageHeader.tsx): the title, then one action row that ends
+   with Agent ▾ and FHIR ▾; the row wraps under the title when the title would get too narrow */
+.title-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; min-width: 0; }
+.title-row-title { flex: 1 1 auto; min-width: 0; }
 .title-row-title h1 { margin: 0; overflow-wrap: anywhere; }
 .title-row .issue-title, .title-row .wiki-title, .title-row .rv-title { margin-top: 0; }
-.title-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 34px; }
-.agent-btn { gap: 4px; }
-.agent-btn.open, .more-btn.open { background: var(--bg-hover); }
+.title-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; min-height: 34px; }
+/* Agent ▾ and FHIR ▾: the mark, the word, the chevron; told apart by mark and word, not colour */
+.mark-btn { gap: 4px; }
+.mark-btns { display: inline-flex; gap: 6px; }
+.mark-btns:empty { display: none; }
+.mark-btn.open { background: var(--bg-hover); }
 .header-menu { display: flex; flex-direction: column; padding: 4px 0; }
 .header-menu .menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; color: var(--text); text-decoration: none; }
 .header-menu .menu-item .small { overflow-wrap: anywhere; }
 .header-menu .menu-item.danger { color: var(--red); }
+.fhir-menu-head { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.fhir-menu-head code { overflow-wrap: anywhere; color: var(--text); }
+/* FHIR touchpoints elsewhere carry the same mark */
+.fhir-link { display: inline-flex; align-items: center; gap: 3px; }
+.fhir-title { display: flex; align-items: center; gap: 8px; }
+.row-inline { display: inline-flex; align-items: center; gap: 4px; }
+.via-agent .icon { vertical-align: -2px; }
+.setting-check { cursor: pointer; }
+.setting-check > span { display: inline-flex; align-items: center; gap: 6px; }
+.setting-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--text); }
+.comment-versions { border-left: 2px solid var(--border); padding: 2px 0 2px 12px; margin: 6px 0; display: grid; gap: 8px; }
+.comment-versions > .spinner { margin: 4px 0; }
+.token-writes { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
 .stream-notice { font-size: 13px; color: var(--text-subtle); white-space: nowrap; }
 @media (max-width: 640px) {
-  .title-row { flex-wrap: wrap; }
-  .title-row-title { flex: 1 1 auto; }
-  .title-actions { margin-left: auto; }
   .stream-notice { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 }
 /* Event and track pages: the header row is as wide as the page text under it. */

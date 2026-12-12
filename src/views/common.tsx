@@ -54,8 +54,9 @@ export function spacePathText(spaces: Space[], key?: string) {
 }
 
 /**
- * Every space page's header: the event (for a track), the space's name with presence, Edit, Agent
- * and ⋯, any extra lines, then the space's tabs. `sub` sits under the tabs (the Issues views).
+ * Every space page's header: the event (for a track), the space's name with the shared action row
+ * (src/views/kit/PageHeader.tsx), any extra lines, then the space's tabs. `sub` sits under the tabs
+ * (the Issues views).
  */
 export function SpaceHead({ space, current, actions, onEdit, agent, fhir, link, history, children, sub }: {
   space: Space; current: SpaceTab; actions?: React.ReactNode; onEdit?: () => void; agent?: AgentTarget; fhir?: string; link?: string;

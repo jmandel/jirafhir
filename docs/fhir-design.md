@@ -35,7 +35,7 @@ https://stoke.exe.xyz · FHIR API at https://stoke.exe.xyz/fhir
 ## The FHIR page
 
 `/fhir` (in the account menu) is the one place the app shows raw FHIR:
-- **Query:** type any read (or pick an example); the response opens in a JSON explorer whose references are links, with status, timing, headers, paging links, Raw and Copy curl. `?q=<path>` holds the request, so every reference and "View as FHIR" (the ⋯ menu on any page) is a plain link: `/fhir?q=Task/sig-23`.
+- **Query:** type any read (or pick an example); the response opens in a JSON explorer whose references are links, with status, timing, headers, paging links, Raw and Copy curl. `?q=<path>` holds the request, so every reference and the **FHIR ▾** menu on any page (View as JSON, Where each field lives, Validate, Version history) is a plain link: `/fhir?q=Task/sig-23`, with `&show=validate` or `&show=fields`. The FHIR overlay can be hidden with **Show FHIR details** in the account menu; the app works the same without it.
 - A resource of a known kind (issue, space, form, response, page) also gets related reads (`_history`, Provenance, comments, the kind's own searches), **Validate** (against its profile or base R4) and the field-to-element table.
 - **Traffic:** every FHIR request this tab has made (the last 200), newest first, with the request and response payloads.
 
