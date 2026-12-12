@@ -9,6 +9,7 @@ import { Link, navigate } from "../router";
 import { canWrite, requireAccount, toast, useStore } from "../store";
 import { Icon, Modal } from "../ui";
 import { MenuButton } from "../views/kit/Menu";
+import { useShowFhir } from "../settings";
 import { copyText, createToken, type MintedToken } from "./client";
 import { sectionUrl } from "./llms-sections";
 import { DEFAULT_LIFETIME_DAYS, TOKEN_PLACEHOLDER, scopeSummary } from "./model";
@@ -25,10 +26,11 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, {
 /** "Agent (<page title>)", within the server's 60 characters. */
 export const agentLabel = (title: string) => `Agent (${title.length > 51 ? `${title.slice(0, 50)}…` : title})`;
 
-/** "Demo User via agent (Claude)": shown wherever a write made with a token is listed. */
+/** "Demo User via agent (Claude)", with the agent mark: shown wherever a write made with a token is listed. */
 export function ViaAgent({ via }: { via?: { label: string; device?: string } }) {
+  const fhir = useShowFhir();
   if (!via) return null;
-  return <span className="via-agent" title={via.device ? `Written with an agent token (Device/${via.device})` : "Written with an agent token"}> via agent ({via.label})</span>;
+  return <span className="via-agent" title={fhir && via.device ? `Written with an agent token (Device/${via.device})` : "Written with an agent token"}> <Icon name="agent" size={12} /> via agent ({via.label})</span>;
 }
 
 function useOwner() {
@@ -45,7 +47,7 @@ function context(owner: string, scope: string, label: string, days: number, toke
 }
 
 const mint = (scope: string, label: string, days: number): Promise<MintedToken> => createToken({ label, scope, expiresInDays: days });
-const manage = { label: "Manage tokens", run: () => navigate("/settings/agent-tokens") };
+const manage = { label: "Agent tokens", run: () => navigate("/settings/agent-tokens") };
 
 export function AgentMenu({ target }: { target: AgentTarget }) {
   const [preview, setPreview] = useState(false);
@@ -89,13 +91,13 @@ export function AgentMenu({ target }: { target: AgentTarget }) {
     : narrowest ? `With a new token for ${narrowest.name}, valid 1 year` : "Without a token: this page has no narrower scope";
   return (
     <>
-      <MenuButton label="Agent" className="btn btn-sm agent-btn" width={300} items={[
+      <MenuButton label="Agent" className="btn btn-sm mark-btn agent-btn" width={300} items={[
         { label: "Copy agent onboarding prompt", hint, run: copyOnboarding },
         { label: "Customize…", hint: "Scope, lifetime, label and text", run: () => setPreview(true) },
         { label: "Copy token only", run: copyToken },
         { label: "Copy curl", run: copyCurl },
         { label: "Open llms.txt", href: "/llms.txt" },
-      ]}>Agent <Icon name="chevron" size={12} /></MenuButton>
+      ]}><Icon name="agent" size={14} /> Agent <Icon name="chevron" size={12} /></MenuButton>
       {preview && <AgentPreview target={target} onClose={() => setPreview(false)} />}
     </>
   );

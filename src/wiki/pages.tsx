@@ -22,6 +22,7 @@ import { useCoSession, type CoSession } from "./coedit";
 import { useEditing, useHere } from "../live/presenceClient";
 import { PresenceAvatars } from "../views/kit/Presence";
 import { sectionsToMarkdown, stripHints, type Page, type PageType } from "./model";
+import { FhirOnly } from "../settings";
 
 export const spacePagesUrl = (key: string) => `/s/${key}/pages`;
 
@@ -174,7 +175,7 @@ export function PageView({ id }: { id: string }) {
   };
   useEffect(load, [id]);
   useLive({ object: `Composition/${id}` }, load, load);
-  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>Composition/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!page) return <div className="center-fill"><Spinner /></div>;
   const template = page.type === "wiki-template";
   const children = siblings ? pageTree(siblings.filter((p) => p.type === "wiki-page")).children(page.id) : [];
@@ -268,7 +269,7 @@ export function PageEditor({ id }: { id: string }) {
     ro.observe(el.parentElement ?? el); // the page column: the split itself narrows to one pane
     return () => ro.disconnect();
   }, [Boolean(page && s && state?.ready)]);
-  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">There is no <code>Composition/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>Composition/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!me) return <div className="empty-state"><h2>Choose an account to edit</h2><p className="muted">Edits are saved as a shared draft with your name on it.</p><button className="btn btn-primary" onClick={() => requireAccount()}>Choose account</button></div>;
   if (!page || !s || !state?.ready) return <div className="center-fill"><Spinner /></div>;
   const back = query.get("return") ?? pageHref(page);

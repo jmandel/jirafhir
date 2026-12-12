@@ -57,7 +57,9 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }) {
     backlog: "M2 3.5h12M2 8h12M2 12.5h8",
     list: "M5 3.5h9M5 8h9M5 12.5h9M2 3.5h.01M2 8h.01M2 12.5h.01",
     chart: "M2.5 13.5h11M4 11V8M7 11V4.5M10 11V6.5M13 11V9",
+    // The two marks: FHIR (a cube: the resource underneath) and agent (a robot's head).
     fhir: "M8 1.5 14 5v6l-6 3.5L2 11V5zM8 8v6.5M8 8l6-3M8 8 2 5",
+    agent: "M4.5 5.5h7A1.5 1.5 0 0 1 13 7v4.5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 11.5V7a1.5 1.5 0 0 1 1.5-1.5zM8 5.5V2.5M6 9.25h.01M10 9.25h.01",
     search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.5 10.5 14 14",
     plus: "M8 3v10M3 8h10",
     close: "M4 4l8 8M12 4l-8 8",

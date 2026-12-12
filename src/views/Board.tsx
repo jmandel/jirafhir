@@ -5,6 +5,7 @@ import { attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, u
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
+import { FhirOnly } from "../settings";
 
 type GroupBy = "none" | "assignee" | "epic";
 
@@ -296,7 +297,7 @@ export function CompleteSprint({ spaceKey, sprintId, onClose }: { spaceKey: stri
             </select>
           </label>
         )}
-        <p className="muted small">Open issues are moved in one FHIR transaction Bundle, each entry guarded with If-Match.</p>
+        <FhirOnly><p className="muted small">Open issues are moved in one FHIR transaction Bundle, each entry guarded with If-Match.</p></FhirOnly>
       </div>
       <div className="modal-foot"><div className="grow" />
         <button className="btn" onClick={onClose}>Cancel</button>

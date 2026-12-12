@@ -26,7 +26,8 @@ import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
 import { formTarget, responseTarget } from "../agent/AgentMenu";
-import { PageHeader } from "../views/kit/PageHeader";
+import { PageHeader, fhirPageUrl } from "../views/kit/PageHeader";
+import { FhirOnly, useShowFhir } from "../settings";
 import { useEditing, useHere } from "../live/presenceClient";
 import { EditingMarker } from "../views/kit/Presence";
 
@@ -177,6 +178,7 @@ type Tab = "build" | "fill" | "responses" | "page";
 
 export function FormPage({ id }: { id: string }) {
   const { query } = useLocation();
+  const fhirOn = useShowFhir();
   const [q, setQ] = useState<Questionnaire | null>(null);
   const [missing, setMissing] = useState(false);
   const [qrs, setQrs] = useState<QuestionnaireResponse[] | null>(null);
@@ -204,7 +206,7 @@ export function FormPage({ id }: { id: string }) {
   }, [q?.url, tick]);
   useEffect(() => { if (spaceKey) loadSpace(spaceKey); }, [spaceKey]);
   usePageSpace(spaceKey);
-  if (missing) return <div className="empty-state"><h2>Form not found</h2><p className="muted">There is no <code>Questionnaire/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (missing) return <div className="empty-state"><h2>Form not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>Questionnaire/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!q) return <div className="center-fill"><Spinner /></div>;
 
   const owner = ownerOf(q);
@@ -226,7 +228,11 @@ export function FormPage({ id }: { id: string }) {
   const badge = (qr: QuestionnaireResponse) => {
     const ref = issueOf(qr);
     const i = ref ? issues.get(ref) : undefined;
-    return ref ? <Link to={i ? `/browse/${i.key}` : `/fhir?q=${ref}`} className="fr-issue" title="The issue this response created">→ {i?.key ?? ref}</Link> : null;
+    if (!ref) return null;
+    // An issue that is not in the space's loaded data (deleted, or moved): its reference, on the FHIR page.
+    return i ? <Link to={`/browse/${i.key}`} className="fr-issue" title="The issue this response created">→ {i.key}</Link>
+      : fhirOn ? <Link to={fhirPageUrl(ref)} className="fr-issue fhir-link" title="The issue this response created, as FHIR"><Icon name="fhir" size={12} /> {ref}</Link>
+      : <span className="fr-issue muted" title="The issue this response created is no longer in this space">→ issue</span>;
   };
   const canDelete = isOwner && qrs !== null && qrs.length === 0;
   const remove = async () => {
@@ -258,10 +264,8 @@ export function FormPage({ id }: { id: string }) {
     <LinkedItems target={`Questionnaire/${q.id}`} writable={writable} />
     <Activity kind={FORM_KIND} target={`Questionnaire/${q.id}`} version={q.meta?.versionId} space={spaceKey} writable={writable} />
   </>;
+  const actions = q.status === "active" && <button className="btn btn-sm" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>;
   const side = <>
-    <div className="row wrap gap-sm side-status">
-      {q.status === "active" && <button className="btn" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>}
-    </div>
     <div className="details">
       <div className="details-head">Details</div>
       {q.status === "draft" && isOwner && <Field label="Status"><span className="field-static">{formLozenge(q.status)} <span className="muted small">Publish it in Build</span></span></Field>}
@@ -292,7 +296,7 @@ export function FormPage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} title={title} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
+      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} title={title} actions={actions} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
         onEdit={isOwner && tab !== "build" ? () => setQuery("tab", "build") : undefined}
         agent={formTarget({ form: q, space: spaceKey ? { key: spaceKey, name: spaces.find((s) => s.key === spaceKey)?.name ?? spaceKey } : undefined })} />
       {asking && <RequestDialog q={q} onClose={() => setAsking(false)} onDone={() => setTick((t) => t + 1)} />}
@@ -441,6 +445,7 @@ export function ResponsePage({ id }: { id: string }) {
   const [form, setForm] = useState<Questionnaire | undefined>();
   const [missing, setMissing] = useState(false);
   const [links, setLinks] = useState<Map<string, Issue>>(new Map());
+  const fhirOn = useShowFhir();
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const spaces = useStore((s) => s.spaces);
@@ -453,7 +458,7 @@ export function ResponsePage({ id }: { id: string }) {
       setLinks(await issueKeys([issueOf(r), requestOf(r)].filter(Boolean) as string[]));
     }).catch(() => setMissing(true));
   }, [id]);
-  if (missing) return <div className="empty-state"><h2>Response not found</h2><p className="muted">There is no <code>QuestionnaireResponse/{id}</code>.</p><Link to="/">Go home</Link></div>;
+  if (missing) return <div className="empty-state"><h2>Response not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>QuestionnaireResponse/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!qr) return <div className="center-fill"><Spinner /></div>;
   const space = form ? spaces.find((s) => s.id === spaceOf(form)) : undefined;
   const author = authorOf(qr);
@@ -481,18 +486,18 @@ export function ResponsePage({ id }: { id: string }) {
   const side = <>
     <div className="row wrap gap-sm side-status">
       {responseLozenge(qr.status)}
-      {mine && form && (qr.status === "in-progress" || form.status === "active") && <Link to={fillUrl(form, { response: qr.id })} className="btn btn-sm">{qr.status === "in-progress" ? "Continue draft" : "Amend"}</Link>}
     </div>
     <div className="details">
       <div className="details-head">Details</div>
-      <Field label="Form">{form ? <Link to={`/forms/${form.id}`} className="field-static">{formTitle(form)} · v{form.version}</Link> : <span className="field-static mono small">{qr.questionnaire}</span>}</Field>
-      {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge column={request.column} /></> : requestOf(qr)}</span></Field>}
-      {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge column={issue.column} resolution={issue.resolution} /></> : issueOf(qr)}</span></Field>}
+      <Field label="Form">{form ? <Link to={`/forms/${form.id}`} className="field-static">{formTitle(form)} · v{form.version}</Link> : fhirOn ? <span className="field-static mono small">{qr.questionnaire}</span> : <span className="field-static muted">Not found</span>}</Field>
+      {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge column={request.column} /></> : fhirOn ? requestOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
+      {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge column={issue.column} resolution={issue.resolution} /></> : fhirOn ? issueOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
     </div>
   </>;
   return (
     <div className="page issue-page form-page">
       <DetailLayout kind={FORM_RESPONSE_KIND} item={qr} crumbs={crumbs} title={<h1 className="rv-title">{form ? formTitle(form) : "Response"}</h1>} main={main} side={side} onDelete={canDelete ? remove : undefined} agent={responseTarget({ response: qr, form })}
+        actions={mine && form && (qr.status === "in-progress" || form.status === "active") && <Link to={fillUrl(form, { response: qr.id })} className="btn btn-sm">{qr.status === "in-progress" ? "Continue draft" : "Amend"}</Link>}
         space={space?.key} section={(id) => (form ? `“${findItem(form, id)?.item.text ?? id}”` : id)} />
     </div>
   );

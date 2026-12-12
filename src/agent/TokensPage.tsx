@@ -1,12 +1,16 @@
 // /settings/agent-tokens: your agent tokens (docs/agent-pivots.md, "Tokens"). Lists each token's
-// label, scope, dates, last use and how many writes it made (its Device's Provenance count);
-// revoke one or all; create one here as well as from an object's agent menu.
+// label, scope, dates, last use and how many writes it made (its Device's Provenance count; the
+// count opens the list of what it wrote); revoke one or all; create one here as well as from an
+// object's agent menu.
 import React, { useEffect, useState } from "react";
 import { Link } from "../router";
 import { canWrite, fetchIssueByKey, requireAccount, toast, useStore } from "../store";
 import { Icon, Modal, Spinner, timeAgo } from "../ui";
 import { copyText, createToken, listTokens, revokeAllTokens, revokeToken, type MintedToken, type TokenView } from "./client";
 import { DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, scopeSummary } from "./model";
+import { fhir } from "../fhir";
+import { kindFor, knownKind } from "../kinds";
+import { useShowFhir } from "../settings";
 
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—");
 
@@ -17,6 +21,7 @@ export function TokensPage() {
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirmAll, setConfirmAll] = useState(false);
+  const [writesOf, setWritesOf] = useState<string | null>(null);
   const load = () => listTokens().then((t) => { setTokens(t); setError(null); }).catch((e) => setError(e.message));
   useEffect(() => { setTokens(null); if (signedIn) load(); }, [me, signedIn]);
 
@@ -34,7 +39,7 @@ export function TokensPage() {
   return (
     <div className="page w-list tokens-page">
       <div className="page-head">
-        <h1>Agent tokens</h1>
+        <h1 className="row gap-sm"><Icon name="agent" size={22} /> Agent tokens</h1>
         <p className="muted">A token lets an LLM agent write as you, within its scope. Its writes show as “you via agent (label)”. Make one from the Agent menu on any page, or here. What agents read first: <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>.</p>
       </div>
       {!signedIn ? (
@@ -56,8 +61,9 @@ export function TokensPage() {
                     <div><dt>Created</dt><dd>{day(t.created)}</dd></div>
                     <div><dt>{t.state === "revoked" ? "Revoked" : "Expires"}</dt><dd>{t.state === "revoked" ? day(t.revoked) : day(t.expires)}</dd></div>
                     <div><dt>Last used</dt><dd>{t.lastUsed ? timeAgo(t.lastUsed) : "never"}</dd></div>
-                    <div><dt>Writes</dt><dd><Link to={`/fhir?q=${encodeURIComponent(`Provenance?agent=Device/${t.device}&_sort=-recorded`)}`} title="Provenance records naming this token's Device">{t.writes ?? 0}</Link></dd></div>
+                    <div><dt>Writes</dt><dd>{t.writes ? <button className="link-btn" aria-expanded={writesOf === t.id} onClick={() => setWritesOf(writesOf === t.id ? null : t.id)}>{t.writes}</button> : 0}</dd></div>
                   </dl>
+                  {writesOf === t.id && <TokenWrites device={t.device} />}
                 </div>
                 {t.state === "active" && <button className="btn btn-sm" onClick={() => revoke(t)} aria-label={`Revoke ${t.label}`}>Revoke</button>}
               </li>
@@ -74,6 +80,47 @@ export function TokensPage() {
         </Modal>
       )}
     </div>
+  );
+}
+
+const WRITES_SHOWN = 20;
+const verb: Record<string, string> = { CREATE: "Created", UPDATE: "Changed", DELETE: "Deleted" };
+
+/** A token's latest writes (its Device's Provenance), each linked to the object it wrote (a comment: the object it is on). */
+function TokenWrites({ device }: { device?: string }) {
+  const fhirOn = useShowFhir();
+  const [rows, setRows] = useState<{ id: string; at: string; what: string; title: string; href?: string }[] | null>(null);
+  useEffect(() => {
+    if (!device) { setRows([]); return; }
+    const cache = new Map<string, Promise<any>>();
+    const read = (ref: string) => { if (!cache.has(ref)) cache.set(ref, fhir("GET", ref).catch(() => null)); return cache.get(ref)!; };
+    // "Issue IGP-12: Title" and its page; objects without a page of their own open on the FHIR page (FHIR details only).
+    const describe = (r: any): { title: string; href?: string } => {
+      const known = knownKind(r), kind = kindFor(r), x = kind.parse(r);
+      const name = `${known ? kind.name : kind.resourceType} ${kind.key(x)}${kind.title(x) !== kind.key(x) ? `: ${kind.title(x)}` : ""}`;
+      return { title: name, href: known || fhirOn ? kind.href(x) : undefined };
+    };
+    (async () => {
+      const b = await fhir("GET", `Provenance?agent=Device/${device}&_sort=-recorded&_count=${WRITES_SHOWN}`);
+      const provs: any[] = (b.entry || []).map((e: any) => e.resource);
+      setRows(await Promise.all(provs.map(async (p) => {
+        // Each target is a version ("Task/x/_history/3"); the current resource gives the title and page.
+        const ref = String(p.target?.[0]?.reference ?? "").split("/_history")[0];
+        const what = verb[p.activity?.coding?.[0]?.code] ?? "Wrote";
+        const r = ref ? await read(ref) : null;
+        if (!r) return { id: p.id, at: p.recorded, what, title: fhirOn && ref ? ref : "something that no longer exists" };
+        const on = r.resourceType === "Communication" && r.partOf?.[0]?.reference ? await read(r.partOf[0].reference) : null;
+        if (on) return { id: p.id, at: p.recorded, what: `${what} a comment on`, ...describe(on) };
+        return { id: p.id, at: p.recorded, what, ...describe(r) };
+      })));
+    })().catch(() => setRows([]));
+  }, [device, fhirOn]);
+  if (!rows) return <Spinner />;
+  return (
+    <ul className="token-writes small">
+      {rows.map((w) => <li key={w.id}><span className="muted">{timeAgo(w.at)}</span> {w.what} {w.href ? <Link to={w.href}>{w.title}</Link> : w.title}</li>)}
+      {!rows.length && <li className="muted">No writes found.</li>}
+    </ul>
   );
 }
 

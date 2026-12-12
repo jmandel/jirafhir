@@ -1,6 +1,7 @@
 // /fhir: the FHIR page. Query: any read, with the JSON explorer, paging, headers and curl; a
-// resource of a known kind also gets its field-to-element table and Validate. Traffic: every
-// FHIR request this tab has made, with its payloads. (docs/fhir-design.md, "The FHIR page")
+// resource of a known kind also gets its field-to-element table and Validate (`&show=validate`
+// runs it, `&show=fields` scrolls to the table: the FHIR ▾ menu's links). Traffic: every FHIR
+// request this tab has made, with its payloads. (docs/fhir-design.md, "The FHIR page")
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { fhir, fhirLog, fhirRequest, type FhirResponse } from "../fhir";
 import { knownKind, type Kind } from "../kinds";
@@ -57,7 +58,7 @@ export function FhirPage() {
   return (
     <div className="page console-page">
       <div className="page-head">
-        <PageHeader title={<h1>FHIR</h1>} agent={tab === "query" ? consoleTarget({ path: clean(query.get("q") ?? EXAMPLES[1][1]) }) : undefined} />
+        <PageHeader title={<h1 className="fhir-title"><Icon name="fhir" size={22} /> FHIR</h1>} agent={tab === "query" ? consoleTarget({ path: clean(query.get("q") ?? EXAMPLES[1][1]) }) : undefined} />
         <p className="muted">The app has no database of its own: everything is a FHIR resource on this server. Query makes any read; Traffic lists every request this tab has made.</p>
         <nav className="view-tabs" aria-label="FHIR page">
           <Link to={`/fhir${query.get("q") ? `?q=${encodeURIComponent(query.get("q")!)}` : ""}`} className={`view-tab ${tab === "query" ? "on" : ""}`}>Query</Link>
@@ -128,7 +129,7 @@ function Query() {
                   {links.map((l) => <button key={l.relation} className="btn btn-sm" onClick={() => open(l.url)} title={l.url}>{l.relation}</button>)}
                 </div>
               )}
-              {kind && <KnownResource kind={kind} item={item} r={body} open={open} />}
+              {kind && <KnownResource kind={kind} item={item} r={body} open={open} show={query.get("show")} />}
               {body?.resourceType === "OperationOutcome" && <OutcomeView outcome={body} />}
               {typeof body === "string" ? <pre className="json tall">{body}</pre> : <JsonView value={body} onOpen={open} className="tall" />}
             </div>
@@ -152,10 +153,17 @@ function extLink(path: string, open: (p: string) => void) {
 }
 
 /** A resource of a known kind: related reads, Validate, and where each of its fields lives. */
-function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: any; open: (p: string) => void }) {
+function KnownResource<T>({ kind, item, r, open, show }: { kind: Kind<T>; item: T; r: any; open: (p: string) => void; show?: string | null }) {
   const ref = `${r.resourceType}/${r.id}`;
   const [validation, setValidation] = useState<{ profile: boolean; outcome?: any; busy?: boolean } | null>(null);
-  useEffect(() => setValidation(null), [ref, r.meta?.versionId]);
+  const fields = useRef<HTMLElement>(null);
+  const checks = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setValidation(null);
+    // Opened from FHIR ▾ → Validate or Where each field lives.
+    if (show === "validate") { validate(Boolean(kind.profile)); requestAnimationFrame(() => checks.current?.scrollIntoView({ block: "start" })); }
+    if (show === "fields") requestAnimationFrame(() => fields.current?.scrollIntoView({ block: "start" }));
+  }, [ref, r.meta?.versionId, show]);
   const validate = async (profile: boolean) => {
     setValidation({ profile, busy: true });
     // $validate answers with an OperationOutcome (with an error status if HAPI finds errors).
@@ -177,7 +185,7 @@ function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: 
         <span className="muted small">Related</span>
         {related.map((x) => <button key={x.label} className="btn btn-sm" onClick={() => open(x.query)} title={x.query}>{x.label}</button>)}
       </div>
-      <div className="row wrap gap-sm">
+      <div className="row wrap gap-sm" ref={checks}>
         <span className="muted small">Validate</span>
         {kind.profile && <button className="btn btn-sm" onClick={() => validate(true)} disabled={validation?.busy}>Against the {kind.name.toLowerCase()} profile</button>}
         <button className="btn btn-sm" onClick={() => validate(false)} disabled={validation?.busy}>As a base R4 {r.resourceType}</button>
@@ -191,7 +199,7 @@ function KnownResource<T>({ kind, item, r, open }: { kind: Kind<T>; item: T; r: 
         </div>
       )}
       {rows.length > 0 && (
-        <section className="fhir-map-details">
+        <section className="fhir-map-details" ref={fields}>
           <h3 className="section-h">Where each {kind.name.toLowerCase()} field lives</h3>
           <div className="table-scroll"><table className="issue-table mapping fhir-map">
             <thead><tr><th>Field</th><th>FHIR element</th><th>Value</th></tr></thead>

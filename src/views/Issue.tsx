@@ -19,6 +19,7 @@ import { LinkedItems } from "./kit/Links";
 import { spaceHome, spaceUrl } from "./common";
 import { RequestPanel } from "../forms/pages";
 import { ViaAgent, issueTargetFor } from "../agent/AgentMenu";
+import { useShowFhir } from "../settings";
 import { viaOf } from "../agent/model";
 import { requestedForm } from "../forms/requests";
 import { othersEditing, useEditing } from "../live/presenceClient";
@@ -65,6 +66,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const writable = useStore(canWrite);
   const userOptions = useUserOptions();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const fhirOn = useShowFhir();
   const phone = useIsPhone();
   const [detailsOpen, setDetailsOpen] = useState(false); // phones collapse Details; wider screens always show it
   const all = data ? [...data.issues.values()] : [];
@@ -91,12 +93,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   const main = <>
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
-          {writable && (
-            <div className="row gap-sm issue-actions">
-              {i.type !== "subtask" && <AddChild issue={i} />}
-              <LinkIssue issue={i} />
-            </div>
-          )}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
           <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={i.space} section="description" /></h3>
@@ -136,7 +132,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               : <div className="details-head">Details</div>}
             {i.column === "done" && (
               <Field label="Resolution" {...fb("status")}>
-                <Picker options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.name, hint: `Task.status ${r.taskStatus}` }))} value={i.resolution ?? "done"} onPick={(v: Resolution) => save({ resolution: v })} search={false} className="field-btn" width={260}>
+                <Picker options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.name, hint: fhirOn ? `Task.status ${r.taskStatus}` : undefined }))} value={i.resolution ?? "done"} onPick={(v: Resolution) => save({ resolution: v })} search={false} className="field-btn" width={260}>
                   {resolutionName(i.resolution ?? "done")}
                 </Picker>
               </Field>
@@ -193,19 +189,22 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
             <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
             {i.resolved && i.column === "done" && <div>Resolved {fmtDate(i.resolved)}</div>}
-            <div className="mono">Task/{i.id} · version {i.versionId}</div>
+            {fhirOn ? <div className="mono">Task/{i.id} · version {i.versionId}</div> : <div>Version {i.versionId}</div>}
             {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : "Source"}</a>}
           </div>
   </>;
 
   return (
     <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
+      actions={writable && <>{i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
       space={i.space} section={(s) => (s === "description" ? "the description" : s)}
       agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
           <div className="modal-head"><h2>Delete {i.key}?</h2></div>
-          <div className="modal-body">This sends one transaction deleting <code>Task/{i.id}</code> and its comments, and removing links other issues have to it. The FHIR server keeps prior versions in history.</div>
+          <div className="modal-body">{fhirOn
+            ? <>This sends one transaction deleting <code>Task/{i.id}</code> and its comments, and removing links other issues have to it. The FHIR server keeps prior versions in history.</>
+            : <>This deletes {i.key} and its comments, and removes links other issues have to it.</>}</div>
           <div className="modal-foot"><div className="grow" />
             <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
             <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(spaceUrl(i.space, "backlog")); }}>Delete</button>
