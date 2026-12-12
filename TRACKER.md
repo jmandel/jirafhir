@@ -1,3 +1,20 @@
+# Load round 2: performance to the acceptance bar (Dec 2026)
+
+Measured from a data-centre load generator (stoke-loadgen) against a 2 vCPU / 4 GB clone of production, with JFR on HAPI, pg_stat_statements, server-side request accounting (`/ops/stats`) and CPU steal recorded. Scripts and results outside the repo (`~/hobby/.agent-scratch/load/`, `.scratch-load2/` in the worktree).
+
+| Thread | Status |
+|---|---|
+| Request accounting: `/ops/stats` counts per class (static, read, live, write) with server time, HAPI calls and time, SSE frames by event, per-route timings (`?routes`); `Server-Timing` on /fhir (`src/opsMetrics.ts`) | done |
+| Read cache judges a search's filters (a write matters only if its resource matched before or after; unknown filters left out); gzip-only answers; 5 min TTL; the proxy's own reads (current version, rule lookups, live facts, stamping, `$render`) through it; HAPI's answer primed after a single write | done; hit rate 69% -> 87% on a day |
+| Unstored searches (`no-store, max-results`) for `_count` >= 100 that fit; `POST <Type>/_search`; the query language's OR merge posted (no `_filter` fallback: 7 such searches took 98 s each) | done |
+| Draft saves: one-line draft narrative (no whole-page text), checks from the cache, Hibernate Search `read-sync` | done; a save 138 -> 81 ms in the proxy, HAPI calls 3.9 -> 1.0, Postgres 13.6 -> 8.5 ms |
+| Co-editing: typing every 100 ms, cursor 250 ms; saves at most every 5 s, only on change, at once on leave/publish | done (Josh: 5 s gap is fine for implicit saves) |
+| Draft history expunged on publish, in batches of 500 (one call of 8,572 versions ran HAPI out of heap) | done; test-proxy checks |
+| Live bus replay buffer bounded by bytes (32 MB): Bun RSS grew to 1.4 GB with full drafts in it | done; RSS ~150 MB over a day |
+| Count columns: one page of 1000 lean resources (was 5 sequential pages); one page-title request per space for all prose blocks (was 7) | done |
+| A write or publish that can't reach HAPI: 503 with Retry-After (was 500) | done |
+| Open: two clones on the same host steal each other's CPU (runs with both loaded are not valid); the event page in a real browser is three sequential stages (page, lists, count) | open |
+
 # Page building blocks (Dec 2026)
 
 Design: docs/macros-proposal.md (Phases 1 and 2, decided Dec 2026), as adjusted after Josh's review of a mockup (general primitives; page properties instead of "facts"; action items are page lines, not issues). Built: docs/page-blocks.md.

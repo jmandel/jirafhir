@@ -237,6 +237,14 @@ describe("live lists: the resolver", () => {
     expect(out.embeds[0].result.rows.length).toBe(2);
     expect(out.transclusions.map((t) => t.markdown ?? t.missing)).toEqual(["Be nice.", "No page “Nowhere”"]);
   });
+  test("a title with a comma is escaped for FHIR (\\,) and the backslash percent-encoded (servers refuse a raw one in a URL)", async () => {
+    const asked: string[] = [];
+    const io: IO = { async get(p) { asked.push(p); return { entry: [] }; } };
+    await renderBlocks("![[Care Planning, and Coordination#Scope]]", { id: "ev", subject: { reference: "Group/g-ev" } }, ctx, io);
+    const q = asked.find((p) => p.startsWith("Composition?title:exact="))!;
+    expect(q).toContain("Care%20Planning%5C,%20and%20Coordination");
+    expect(q).not.toContain("\\");
+  });
 });
 
 // ---------- count columns ----------

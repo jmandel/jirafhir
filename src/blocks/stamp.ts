@@ -108,9 +108,9 @@ export function pageStamper(read: Read) {
     const formNames = [...new Set(refs.filter((r) => r.kind === "form").map((r) => r.text))];
     const search = async (path: string) => ((await read(path))?.entry || []).map((e: any) => e.resource);
     const [pages, tpls, forms] = await Promise.all([
-      titles.length ? search(`Composition?title:exact=${titles.map((t) => enc(t).replace(/%2C/g, "\\,")).join(",")}&status=final,amended&_elements=id,title,subject,type,extension&_count=200`) : [],
-      tplNames.length ? search(`Composition?type=${enc(`${CS_WIKI}|wiki-template`)}&title:exact=${tplNames.map((t) => enc(t).replace(/%2C/g, "\\,")).join(",")}&_elements=id,title,subject,extension&_count=200`) : [],
-      formNames.length ? search(`Questionnaire?title:exact=${formNames.map((t) => enc(t).replace(/%2C/g, "\\,")).join(",")}&_elements=id,url,title,useContext&_count=200`) : [],
+      titles.length ? search(`Composition?title:exact=${titles.map((t) => enc(t).replace(/%2C/g, "%5C,")).join(",")}&status=final,amended&_elements=id,title,subject,type,extension&_count=200`) : [],
+      tplNames.length ? search(`Composition?type=${enc(`${CS_WIKI}|wiki-template`)}&title:exact=${tplNames.map((t) => enc(t).replace(/%2C/g, "%5C,")).join(",")}&_elements=id,title,subject,extension&_count=200`) : [],
+      formNames.length ? search(`Questionnaire?title:exact=${formNames.map((t) => enc(t).replace(/%2C/g, "%5C,")).join(",")}&_elements=id,url,title,useContext&_count=200`) : [],
     ]);
     const notDraft = (x: any) => !(x.extension || []).some((e: any) => e.url === EXT_PAGE.draftOf);
     const pick = (xs: any[], title: string, inSpace: (x: any) => boolean) => {
