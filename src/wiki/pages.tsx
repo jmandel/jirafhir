@@ -21,7 +21,11 @@ import { getDraft } from "./draft";
 import { useCoSession, type CoSession } from "./coedit";
 import { useEditing, useHere } from "../live/presenceClient";
 import { PresenceAvatars } from "../views/kit/Presence";
-import { sectionsToMarkdown, stripHints, type Page, type PageType } from "./model";
+import { sectionOf, sectionsToMarkdown, type Page, type PageType } from "./model";
+import { Outline, PageBody, PropertyRows, pagePropsOf } from "../blocks/PageBody";
+import { useEditorVocab } from "../blocks/useEditorVocab";
+import { propSchema } from "../blocks/properties";
+import { fhir } from "../fhir";
 import { FhirOnly } from "../settings";
 
 export const spacePagesUrl = (key: string) => `/s/${key}/pages`;
@@ -143,7 +147,7 @@ export function NewPageDialog({ space: initialSpace, type = "wiki-page", templat
               </select>
             </>}
           </div>
-          <p className="muted small">A template is copied into the new {noun}; later changes to the template don't change it.</p>
+          <p className="muted small">A template is copied into the new {noun}; later changes to the template don't change it. <Link to="/help/pages" onClick={onClose}>Writing pages</Link>: lists, properties, reuse, action items.</p>
         </div>
         <div className="modal-foot">
           <div className="grow" />
@@ -178,6 +182,9 @@ export function PageView({ id }: { id: string }) {
   if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>Composition/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!page) return <div className="center-fill"><Spinner /></div>;
   const template = page.type === "wiki-template";
+  // Properties show as header rows (a template's are its declarations: shown as written, in the body).
+  const props = template ? [] : pagePropsOf(page.raw, sectionOf(page, "properties")?.markdown);
+  const body = sectionsToMarkdown(template ? page.sections : page.sections.filter((x) => x.code !== "properties"));
   const children = siblings ? pageTree(siblings.filter((p) => p.type === "wiki-page")).children(page.id) : [];
   const ancestors: Page[] = [];
   for (let at = page.parent; at && ancestors.length < 6;) { const p = siblings?.find((x) => x.id === at); if (!p) break; ancestors.unshift(p); at = p.parent; }
@@ -204,7 +211,11 @@ export function PageView({ id }: { id: string }) {
         <p className="wiki-meta wiki-draft-note">Unpublished changes · <Link to={editHref(page)}>Open the editor</Link></p>
       )}
       {template && <p><button className="btn btn-sm" onClick={async () => { if (await requireAccount()) setNewFrom(true); }}>New page from this template</button></p>}
-      <Markdown text={stripHints(sectionsToMarkdown(page.sections))} space={space?.key} className="wiki-prose" />
+      {props.length > 0 && <dl className="cat-facts wiki-props"><PropertyRows values={props} space={space?.key} /></dl>}
+      <div className="wiki-with-outline">
+        <PageBody markdown={body} page={page} space={space?.key} />
+        <Outline markdown={body} />
+      </div>
       {children.length > 0 && (
         <nav className="wiki-children" aria-label="Pages under this one">
           <h2 className="cat-h2">Pages under this one</h2>
@@ -240,6 +251,29 @@ function useShared(s?: CoSession, generation?: number) {
   return v;
 }
 
+/**
+ * After a publish: a new title offers to rewrite the [[…]] references to it on the pages that link
+ * here; a template whose Properties section renamed one key offers to rename it on every page made
+ * from it. Each is one $rename (one transaction).
+ */
+async function offerRenames(before: Page, after: Page) {
+  const count = async (q: string) => (await fhir("GET", `${q}&_summary=count`, undefined, {}, true).catch(() => ({ total: 0 }))).total ?? 0;
+  const run = (what: string, body: any) => attempt(`Could not ${what}`, () => fhir("POST", `Composition/${after.id}/$rename`, body)).then((r: any) => r && toast(`Updated ${r.parameter?.[0]?.valueInteger ?? 0} pages`, "success"));
+  if (before.title.trim() !== after.title.trim()) {
+    const n = await count(`Composition?link-target=Composition/${after.id}&status=final,amended,preliminary`);
+    if (n) toast(`${n} page${n === 1 ? "" : "s"} refer to “${before.title}”`, "info", { label: `Rewrite to “${after.title}”`, run: () => run("rewrite the references", { resourceType: "Parameters", parameter: [{ name: "title", valueString: before.title }] }) });
+  }
+  if (after.type === "wiki-template") {
+    const keys = (p: Page) => propSchema(sectionOf(p, "properties")?.markdown);
+    const a = keys(before), b = keys(after);
+    const gone = a.filter((x) => !b.some((y) => y.key === x.key)), added = b.filter((y) => !a.some((x) => x.key === y.key));
+    if (gone.length === 1 && added.length === 1) {
+      const n = await count(`Composition?from-template:below=${encodeURIComponent(`Composition/${after.id}/_history/`)}&status=final,amended`);
+      if (n) toast(`The property “${gone[0].label}” is now “${added[0].label}”`, "info", { label: `Rename in ${n} page${n === 1 ? "" : "s"}`, run: () => run("rename the property", { resourceType: "Parameters", parameter: [{ name: "property", valueString: gone[0].label }, { name: "to", valueString: added[0].label }] }) });
+    }
+  }
+}
+
 export function PageEditor({ id }: { id: string }) {
   const { query } = useLocation();
   const me = useStore((s) => s.me);
@@ -258,6 +292,7 @@ export function PageEditor({ id }: { id: string }) {
   const who = useMemo(() => (me ? { id: me, name: myName } : undefined), [me, myName]);
   const { session: s, state } = useCoSession(page ? id : undefined, who);
   const shared = useShared(state?.ready ? s : undefined, state?.generation);
+  const vocab = useEditorVocab(page?.fromTemplate);
   const space = spaces.find((x) => x.id === page?.space);
   usePageSpace(space?.key);
   useHere(page ? `Composition/${id}` : undefined, space?.key);
@@ -278,7 +313,7 @@ export function PageEditor({ id }: { id: string }) {
     setBusy(true);
     const p = await attempt("Could not publish", () => s.publish());
     setBusy(false);
-    if (p) { setPage(p); refreshPages(); } // a snapshot: everyone, this editor included, keeps editing
+    if (p) { offerRenames(page, p); setPage(p); refreshPages(); } // a snapshot: everyone, this editor included, keeps editing
   };
   const discard = async () => {
     if (!confirm("Discard the unpublished changes? The draft goes back to the published page for everyone editing it.")) return;
@@ -318,11 +353,11 @@ export function PageEditor({ id }: { id: string }) {
         <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
       </div>
       <div ref={splitRef} className={`wiki-split show-${shown}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} /></div>
-        <div className="wiki-pane wiki-pane-preview" aria-label="Preview"><Markdown text={stripHints(shared.markdown) || "_Nothing yet._"} space={space?.key} className="wiki-prose" /></div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} /></div>
+        <div className="wiki-pane wiki-pane-preview" aria-label="Preview">{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
       </div>
       <p className="muted small wiki-help">
-        <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
+        <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
       </p>
     </div>
   );

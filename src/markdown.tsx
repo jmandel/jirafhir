@@ -3,6 +3,11 @@
 //   #123            -> in GitHub-imported spaces, the same-numbered issue (or GitHub if not imported)
 //   @login          -> a known person
 //   github.com/<repo>/issues/123 links -> the imported issue when we have it
+// and, for wiki pages (docs/page-blocks.md):
+//   [[Page]] / [[Page#Section]] -> a link to the page (by the id the proxy stored for it, else by
+//                                  title among the pages the caller knows), or "Missing: Page"
+//   > [!NOTE] … / > [!WARNING] … -> a callout, in two looks (NOTE, TIP, IMPORTANT plain; WARNING, CAUTION warning)
+//   ## headings                 -> an id ("h-" + the heading as a slug), for the outline
 import React, { useEffect, useMemo, useRef } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -18,7 +23,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-interface RefContext { keys: Set<string>; users: Map<string, string>; space?: string; ghIssues?: string }
+interface RefContext { keys: Set<string>; users: Map<string, string>; space?: string; ghIssues?: string; pageRef?: (ref: string) => string | undefined }
+
+/** The id a `##` heading gets, for the outline and #Section links. */
+export const headingId = (text: string) => `h-${text.toLowerCase().replace(/<[^>]+>/g, "").replace(/&[a-z]+;/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60)}`;
+const ALERTS: Record<string, [string, string]> = { NOTE: ["note", "Note"], TIP: ["note", "Tip"], IMPORTANT: ["note", "Important"], WARNING: ["warning", "Warning"], CAUTION: ["warning", "Caution"] };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -31,6 +40,19 @@ function makeMarked(ctx: RefContext) {
       image({ href, title, text }: { href: string | null; title?: string | null; text: string }) {
         if (isPlaceholderImage(href, text)) return `<span class="md-uploading">${esc(text)}</span>`;
         return `<img src="${esc(href ?? "")}" alt="${esc(text ?? "")}"${title ? ` title="${esc(title)}"` : ""} loading="lazy">`;
+      },
+      heading(this: any, { tokens, depth, text }: { tokens: any[]; depth: number; text: string }) {
+        const inner = this.parser.parseInline(tokens);
+        return depth === 2 ? `<h2 id="${headingId(text)}">${inner}</h2>\n` : `<h${depth}>${inner}</h${depth}>\n`;
+      },
+      // GitHub alerts: a quote whose first line is [!NOTE] (or TIP, IMPORTANT, WARNING, CAUTION).
+      blockquote(this: any, { tokens }: { tokens: any[] }) {
+        const body: string = this.parser.parse(tokens);
+        const m = /^<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:<br>\s*)?/i.exec(body);
+        if (!m) return `<blockquote>\n${body}</blockquote>\n`;
+        const [look, label] = ALERTS[m[1].toUpperCase()];
+        const rest = ("<p>" + body.slice(m[0].length)).replace(/^<p>\s*<\/p>\s*/, "");
+        return `<div class="md-alert md-alert-${look}"><p class="md-alert-title">${look === "warning" ? "⚠ " : ""}${label}</p>${rest}</div>\n`;
       },
     },
     extensions: [
@@ -57,6 +79,21 @@ function makeMarked(ctx: RefContext) {
         },
       },
       {
+        name: "pageRef",
+        level: "inline",
+        start(src: string) { const i = src.search(/(?<!!)\[\[/); return i < 0 ? undefined : i; },
+        tokenizer(src: string) {
+          const mm = /^\[\[([^\]\n]+)\]\]/.exec(src);
+          return mm ? { type: "pageRef", raw: mm[0], ref: mm[1].trim() } : undefined;
+        },
+        renderer(t: any) {
+          const [page, section] = t.ref.split("#");
+          const id = ctx.pageRef?.(t.ref);
+          const label = esc(section ? `${page.trim()} › ${section.trim()}` : page.trim());
+          return id ? `<a class="page-ref" href="/pages/${esc(id)}${section ? `#${headingId(section)}` : ""}">${label}</a>` : `<span class="page-ref-missing" title="No page with this title">Missing: ${label}</span>`;
+        },
+      },
+      {
         name: "mention",
         level: "inline",
         start(src: string) {
@@ -79,7 +116,7 @@ function makeMarked(ctx: RefContext) {
 }
 
 /** Everything the renderer needs to resolve references, rebuilt only when users or spaces change. */
-function useRefContext(space?: string): RefContext {
+function useRefContext(space?: string, pageRef?: (ref: string) => string | undefined): RefContext {
   const spaces = useStore((s) => s.spaces);
   const users = useStore((s) => s.users);
   return useMemo(() => {
@@ -90,12 +127,16 @@ function useRefContext(space?: string): RefContext {
     }
     const p = spaces.find((x) => x.key === space);
     const gh = p?.source?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues/)?.[0];
-    return { keys: new Set(spaces.map((x) => x.key)), users: byHandle, space, ghIssues: gh };
-  }, [spaces, users, space]);
+    return { keys: new Set(spaces.map((x) => x.key)), users: byHandle, space, ghIssues: gh, pageRef };
+  }, [spaces, users, space, pageRef]);
 }
 
-export function Markdown({ text, className = "", space }: { text: string; className?: string; space?: string }) {
-  const ctx = useRefContext(space);
+/**
+ * `pageRef` resolves [[Page#Section]] to a page id (wiki pages); `onRendered` runs after each render
+ * with the root element (the page renderer ties checkboxes to action items there).
+ */
+export function Markdown({ text, className = "", space, pageRef, onRendered }: { text: string; className?: string; space?: string; pageRef?: (ref: string) => string | undefined; onRendered?: (root: HTMLElement) => void }) {
+  const ctx = useRefContext(space, pageRef);
   const data = useStore((s) => s.data);
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target", "loading"] }), [text, ctx]);
@@ -122,7 +163,8 @@ export function Markdown({ text, className = "", space }: { text: string; classN
         a.classList.toggle("is-done", issue?.column === "done");
       }
     }
-  }, [html, data]);
+    if (onRendered) onRendered(root);
+  }, [html, data, onRendered]);
 
   return (
     <div ref={ref} className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }}

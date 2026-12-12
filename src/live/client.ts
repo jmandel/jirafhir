@@ -8,6 +8,8 @@
 //   - object-activity with focus=<the objects watched>
 //   - presence with space=<the spaces whose presence is shown> (or subject=<…> when no space is)
 //   - doc-update with doc=<the docs being co-edited> (src/wiki/coedit.ts)
+//   - site-activity with kind=<the kinds the page's live lists show> (src/blocks: every list on
+//     the page shares this one Subscription; watchKind)
 // and changes their filters with PUT on navigation. It reads GET /fhir/$stream?subscription=…
 // with fetch() (the acting-as header goes along), resumes with Last-Event-ID, and deletes the
 // Subscriptions when the tab goes away (pagehide, best effort; the sweeper removes the rest).
@@ -23,8 +25,8 @@ import { readNotification } from "./notification";
 
 export type LiveStatus = "off" | "connecting" | "live" | "polling";
 export interface Notice {
-  /** "space" or "object": which of the tab's Subscriptions it came through; "gap": refetch everything. */
-  slot: "space" | "object" | "gap";
+  /** "space", "object" or "kind": which of the tab's Subscriptions it came through; "gap": refetch everything. */
+  slot: "space" | "object" | "kind" | "gap";
   /** Changed resources, versioned ("Task/x/_history/3"), and what they are about (partOf, subject, form). */
   refs: string[];
   /** Just the changed resources (versioned), without what they are about. */
@@ -48,10 +50,11 @@ const presenceListeners = new Set<(frame: any) => void>();
 const docWatch = new Map<string, number>();
 const docListeners = new Set<(frame: any) => void>();
 const docReady = new Set<() => void>();
-type SlotName = "space" | "object" | "presence" | "doc";
-const SLOTS: SlotName[] = ["space", "object", "presence", "doc"];
+const kinds = new Map<string, number>();
+type SlotName = "space" | "object" | "presence" | "doc" | "kind";
+const SLOTS: SlotName[] = ["space", "object", "presence", "doc", "kind"];
 interface Slot { id?: string; resource?: any; want?: string; busy?: Promise<void> }
-const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {}, doc: {} };
+const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {}, doc: {}, kind: {} };
 let lastEventId: string | undefined;
 let conn: AbortController | undefined;
 let connIds = "";
@@ -93,6 +96,8 @@ function bump(m: Map<string, number>, k: string, d: number) {
 }
 export function watchSpace(key: string) { bump(spaces, key, 1); return () => bump(spaces, key, -1); }
 export function watchObject(ref: string) { bump(objects, ref, 1); return () => bump(objects, ref, -1); }
+/** Changes to every resource of a kind (issue, page, response, form, account), site-wide: the live lists on a page. */
+export function watchKind(kind: string) { bump(kinds, kind, 1); return () => bump(kinds, kind, -1); }
 export function onNotice(fn: (n: Notice) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 /** Presence shown on the page: "space:SIA" (everyone in the space) or "subject:Task/x". */
 export function watchPresence(key: string) { bump(presenceWatch, key, 1); return () => bump(presenceWatch, key, -1); }
@@ -112,7 +117,7 @@ function schedule() {
   syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
 }
 
-const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence", doc: "doc-update" };
+const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence", doc: "doc-update", kind: "site-activity" };
 function subscriptionBody(slot: SlotName, filter: string, id?: string) {
   return {
     resourceType: "Subscription", ...(id ? { id } : {}), status: "requested",
@@ -138,6 +143,7 @@ async function sync() {
     object: objects.size ? `focus=${[...objects.keys()].slice(0, 20).join(",")}` : undefined,
     presence: presenceFilter(),
     doc: docWatch.size ? `doc=${[...docWatch.keys()].slice(0, 20).join(",")}` : undefined,
+    kind: kinds.size ? `kind=${[...kinds.keys()].sort().join(",")}` : undefined,
   };
   await Promise.all(SLOTS.map((k) => syncSlot(k, want[k])));
   const ids = SLOTS.map((k) => slots[k].id).filter(Boolean).join(",");
@@ -249,7 +255,7 @@ function handle(event: string, data: string) {
       return;
     }
     if (n.type !== "event-notification") return;
-    const slot = n.subscription === slots.object.id ? "object" : "space";
+    const slot = n.subscription === slots.object.id ? "object" : n.subscription === slots.kind.id ? "kind" : "space";
     const params = d.entry?.[0]?.resource?.parameter || [];
     const refs: string[] = [];
     const focus: string[] = [];
@@ -297,7 +303,7 @@ if (typeof window !== "undefined") {
 }
 
 /** Test hook: the tab's Subscription ids. */
-export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, doc: slots.doc.id, lastEventId });
+export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, doc: slots.doc.id, kind: slots.kind.id, lastEventId });
 
 /**
  * A page's live data: watch `space` and/or `object`, call `onChange` for notices about them (not

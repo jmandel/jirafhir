@@ -20,6 +20,7 @@ import { Home, Inbox } from "./views/Home";
 import { SPACE_VIEWS, spaceHome, spaceUrl, type SpaceView } from "./views/common";
 import { FhirPage } from "./views/FhirPage";
 import { About } from "./views/About";
+import { HelpPages } from "./blocks/HelpPage";
 import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 import { TokensPage } from "./agent/TokensPage";
@@ -121,6 +122,7 @@ function App() {
   else if (path === "/issues") page = <SearchView />;
   else if (path === "/fhir") page = <FhirPage />;
   else if (path === "/about") page = <About />;
+  else if (path === "/help/pages") page = <HelpPages />;
   else if (path === "/settings/agent-tokens") page = <TokensPage />;
   else if (fillPage) page = <FormFillPage id={fillPage.id} />;
   else if (match("/forms/:id", path)) page = <FormPage id={match("/forms/:id", path)!.id} />;

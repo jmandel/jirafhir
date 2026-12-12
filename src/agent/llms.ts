@@ -15,6 +15,7 @@ import { CS_SPACE_KIND } from "../connectathon/model";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
+import { llmsPagesSyntax } from "../blocks/syntax";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
 import { CS_PRESENCE, PRESENCE_STATES, PRESENCE_TTL, TTL_MAX, TTL_MIN } from "../live/presence";
 import { CS_DOC, DOC_BURST, DOC_REFILL_MS } from "../live/doc";
@@ -218,10 +219,11 @@ Filling a form as an agent:
 6. Amend later: PUT ${f}/QuestionnaireResponse/<id> with \`status\` amended and If-Match. Only the author may.
 Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an issue from each submitted response; the response then has ${EXT_FORM.responseIssue} → the Task.`,
 
+    "pages-syntax": llmsPagesSyntax(f),
     pages: `A wiki page is a Composition (src/wiki/model.ts):
 - \`subject\` = the space Group, \`type\` ${CS_WIKI}|wiki-page (a template: |wiki-template), \`status\` final (amended once republished), \`title\`, \`author\` (everyone who wrote it), \`attester\` (mode official: who published this version), \`date\`.
-- \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, details; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title). The proxy writes every narrative: each section's, and the Composition's \`text\` = the whole page as plain text, so Composition?_text=<words> finds a page by any word in it.
-- As one Markdown text: the summary, then "## <section title>" + its Markdown; under "## Roles" and "## Scenarios" each "### <name>" is a sub-section. "<!-- … -->" is a hint: kept, never shown.
+- \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, properties; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title). The proxy writes every narrative: each section's, and the Composition's \`text\` = the whole page as plain text, so Composition?_text=<words> finds a page by any word in it.
+- As one Markdown text: the summary, then "## <section title>" + its Markdown; under "## Roles" and "## Scenarios" each "### <name>" is a sub-section. "<!-- … -->" is a hint: kept, never shown. Live lists, page properties, ![[…]] reuse, callouts and action items: ${o}/llms-full.txt?section=pages-syntax.
 - The page tree: extension ${EXT_PAGE.parent} (valueReference Composition/<parent>) and ${EXT_PAGE.order} (valueDecimal). A page made from a template has ${EXT_PAGE.fromTemplate} (valueUri Composition/<template>/_history/<version>).
 - Read: GET ${f}/Composition/<id>; a space's pages: GET ${f}/Composition?subject=Group/<id>&status=final,amended; versions: GET ${f}/Composition/<id>/_history; who published each: GET ${f}/Provenance?target=Composition/<id>
 Editing is draft, then publish:
