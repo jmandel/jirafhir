@@ -787,6 +787,8 @@ function replaceClauses(n: Node | null, swap: Map<Clause, Node | null>): Node | 
 
 interface Counted { counts: number[]; search?: string; truncated: boolean }
 
+/** Rows per search when a count column is split (see countOne). */
+const COUNT_CHUNK = 8;
 async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: string) => Ref[])[], ctx: ResolveCtx, io: IO): Promise<Counted> {
   const { kind, root, joins } = planCount(outer, spec);
   // Each row's values for each `row` clause, and all rows' values together.
@@ -807,8 +809,15 @@ async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: strin
   const def = LIST_KINDS[kind];
   // Responses are read without their answers unless the query asks about one (or a form's title).
   const lean = kind === "responses" && clausesOf(root).every((c) => def.fields.some((f) => f.name === c.field) && !(c.field === "form" && c.op === "~"));
-  const preset = new Map<Clause, string[]>(joins.map((j, i) => [j.clause, union[i]]));
-  const { sources, resolved, search, more } = await fetchSources(kind, root, ctx, io, { preset, max: MAX_COUNTED, lean });
+  // One `row` clause with many rows: the rows' values in chunks, one search each, in parallel. A write
+  // (a sign-up for one track) then changes one chunk's answer, so the server re-reads a few hundred
+  // items, not every row's (the event page's Sign-ups: 782 responses in one search).
+  const chunks = joins.length === 1 && union[0].length > COUNT_CHUNK
+    ? Array.from({ length: Math.ceil(union[0].length / COUNT_CHUNK) }, (_, c) => union[0].slice(c * COUNT_CHUNK, (c + 1) * COUNT_CHUNK))
+    : undefined;
+  const parts = await Promise.all((chunks ?? [undefined]).map((chunk) =>
+    fetchSources(kind, root, ctx, io, { preset: new Map<Clause, string[]>(joins.map((j, i) => [j.clause, chunk ?? union[i]])), max: MAX_COUNTED, lean })));
+  const sources = parts.flatMap((p) => p.sources), resolved = parts[0].resolved, search = parts[0].search, more = parts.some((p) => p.more);
   let counts: number[];
   if (joins.every((j) => j.top && j.clause.op === "=")) {
     // The usual case: check the rest of the query once, then index the items by each `row` field's values.
