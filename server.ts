@@ -947,21 +947,29 @@ async function readAll(path: string): Promise<any[]> {
  */
 async function pruneDraftHistory(draft: any) {
   const t0 = performance.now();
+  let total = 0;
   try {
-    const r = await fetch(`${UPSTREAM}/Composition/${draft.id}/$expunge`, {
-      method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
-      body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungePreviousVersions", valueBoolean: true }, { name: "limit", valueInteger: 100_000 }] }),
-    });
-    const out: any = await r.json().catch(() => undefined);
+    // In batches: HAPI loads the versions it expunges into its heap (8,572 in one call ran its 1 GB heap out).
+    for (let round = 0; round < 1000; round++) {
+      const r = await fetch(`${UPSTREAM}/Composition/${draft.id}/$expunge`, {
+        method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
+        body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungePreviousVersions", valueBoolean: true }, { name: "limit", valueInteger: EXPUNGE_BATCH }] }),
+      });
+      const out: any = await r.json().catch(() => undefined);
+      if (!r.ok) { console.error(`publish: expunging the history of Composition/${draft.id} failed after ${total}: HTTP ${r.status} ${JSON.stringify(out?.issue?.[0]?.diagnostics ?? "").slice(0, 200)}`); break; }
+      const n = Number(out?.parameter?.find((x: any) => x.name === "count")?.valueInteger ?? 0);
+      total += n;
+      if (n < EXPUNGE_BATCH) break;
+    }
     // Its _history (and anything else about this draft) changes; the current version does not.
     cache.wroteResources([{ type: "Composition", id: draft.id, before: draft, after: draft }]);
-    const n = out?.parameter?.find((x: any) => x.name === "count")?.valueInteger;
-    if (!r.ok) console.error(`publish: expunging the history of Composition/${draft.id} failed: HTTP ${r.status} ${JSON.stringify(out?.issue?.[0]?.diagnostics ?? "").slice(0, 200)}`);
-    else console.log(`publish: expunged ${n ?? "?"} earlier versions of Composition/${draft.id} in ${Math.round(performance.now() - t0)} ms`);
+    console.log(`publish: expunged ${total} earlier versions of Composition/${draft.id} in ${Math.round(performance.now() - t0)} ms`);
   } catch (e) {
-    console.error(`publish: expunging the history of Composition/${draft.id} failed: ${(e as Error)?.message}`);
+    console.error(`publish: expunging the history of Composition/${draft.id} failed after ${total}: ${(e as Error)?.message}`);
   }
 }
+/** Versions per $expunge call. */
+const EXPUNGE_BATCH = 500;
 
 /** Page blocks: what the proxy derives from a page's Markdown on every write (src/blocks/stamp.ts). */
 // Its lookups (the template, linked pages and forms, accounts) come through the read cache: it runs on every
