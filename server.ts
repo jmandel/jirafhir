@@ -861,7 +861,9 @@ function cacheWrites(tx: any, res: any, checked: Write[]) {
     const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
     let after = method === "DELETE" ? undefined : e.resource;
     let unresolved = false;
-    if (after && /urn:uuid:/.test(JSON.stringify(after))) {
+    // Only a transaction that creates something has urn:uuid references to resolve (a co-edit save, a
+    // PUT of a whole page, has none: no need to serialise it again here).
+    if (after && created.size && /urn:uuid:/.test(JSON.stringify(after))) {
       after = JSON.parse(JSON.stringify(after).replace(/urn:uuid:[0-9a-f-]{36}/g, (u) => { const r = created.get(u); if (!r) unresolved = true; return r ?? u; }));
     }
     const prev = before.get(`${type}/${id}`);
@@ -1231,7 +1233,9 @@ async function tokenRoute(req: Request): Promise<Response> {
 
 /** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
 const live = liveEvents({
-  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET, read,
+  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET,
+  // The live layer's lookups (a subject's space for presence and events, forms, tokens) come through the read cache.
+  read: (path: string) => readCached(path),
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
   mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given

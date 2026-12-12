@@ -16,7 +16,8 @@ export function factsBuilder(read: Read) {
   const cached = (path: string) => {
     const c = cache.get(path);
     if (c && Date.now() - c.at < CACHE_MS) return c.v;
-    const v = read(path).catch(() => undefined);
+    // A lookup that failed or found nothing is not kept: a slow moment must not make a space "not exist" for 30 s.
+    const v = read(path).catch(() => undefined).then((x) => { if (x === undefined && cache.get(path)?.v === v) cache.delete(path); return x; });
     cache.set(path, { at: Date.now(), v });
     if (cache.size > 2000) for (const k of [...cache.keys()].slice(0, 500)) cache.delete(k);
     return v;
