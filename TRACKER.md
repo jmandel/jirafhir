@@ -1,3 +1,21 @@
+# Page building blocks (Dec 2026)
+
+Design: docs/macros-proposal.md (Phases 1 and 2, decided Dec 2026), as adjusted after Josh's review of a mockup (general primitives; page properties instead of "facts"; action items are page lines, not issues). Built: docs/page-blocks.md.
+
+| Thread | Status |
+|---|---|
+| Live lists: fences named by list kind (`issues`, `pages`, `actions`, `responses`, `forms`, `people`), the query language with page scopes (`under this page`, `in this space`, `from template "…"`), `show` columns, sort, filter, CSV; one engine over `LIST_KINDS` (`src/blocks/resolve.ts`); one tab Subscription for all lists (`watchKind`) | done |
+| Page properties (`## Properties`, any keys, any page; a template may declare types in hints); stamped `page-property` + `property` SearchParameter; header rows | done |
+| Reuse: `![[Page#Section]]`, `[[Page]]`; ids recorded as `issue-link` (`link-target`); "Missing: …"; `$rename {title}` offered after a publish that renames | done |
+| Action items: checklist lines naming a person, derived `action-item` extensions (stable ids), `action-owner-done` token, `$tick` from the reader view, Inbox "Action items", `actions` lists | done |
+| Prose: GitHub alerts (two looks), outline at ≥ 1240 px, page mentions in the Inbox | done |
+| Editor: checks (unknown kinds, fields, columns, forms, templates, pages, sections, undeclared properties with "did you mean", values that do not fit) and completion; hints link to /help/pages | done |
+| Docs from one registry (`src/blocks/syntax.ts`): `/help/pages` (examples rendered live on sample data; FHIR notes with "Show FHIR details") and `/llms-full.txt?section=pages-syntax`; a test checks every kind and type appears in both | done |
+| `Composition/<id>/$render`, `$tick`, `$rename` (property on a template; references to a renamed page) | done; test-proxy "Page blocks" |
+| Connectathon: track template declares Type, Work group, Kickoff (date-time with the kickoff window), Leads (people); the event's track list is a `pages` list in the event page; dedicated track list, `kickoffOf` and the event's sign-up loading deleted; import writes properties and stamps | done |
+| Production: deploy; `bun scripts/conformance.ts http://localhost:8080/fhir` (new SearchParameters and extensions); `bun scripts/migrate-page-blocks.ts http://localhost:8080/fhir --dry-run`, then without (about 5 min with the Composition $reindex); restart the app (read cache). Optional: re-run the import over the tunnel (`--dry-run` first; expect only pages not edited in the app to change) | open |
+| Open: a space-wide "broken references" list (the editor marks them as you type); an embed's columns for "sign-ups per track" are gone from the event page (not a page property); `$tick` does not touch a draft line that was edited since; HAPI composites could not correlate owner and state, so action items carry an index token; Phase 3 (governance processes) not started | open |
+
 # Agent and FHIR notation; FHIR as an optional overlay (Dec 2026)
 
 | Thread | Status |

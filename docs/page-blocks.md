@@ -1,0 +1,82 @@
+# Page building blocks
+
+Status: built Dec 2026 (Phases 1 and 2 of [macros-proposal.md](macros-proposal.md), adjusted after Josh's review: general primitives, page properties instead of "facts", lightweight action items). Users read the same rules at `/help/pages`; agents at `/llms-full.txt?section=pages-syntax`. Both are generated from `src/blocks/syntax.ts`.
+
+## The model
+
+- **The Markdown is the only source.** Everything is plain text in a page's sections. It round-trips through the editor and co-editing unchanged, and reads as ordinary Markdown anywhere else.
+- **Resolution happens when a page is shown**, by one resolver (`src/blocks/resolve.ts`, `src/blocks/render.ts`) that the browser and the proxy's `$render` both run.
+- **Derived, never typed:** on every page or draft write the proxy rebuilds four things from the Markdown and stamps them on the Composition (`src/blocks/stamp.ts`, called from the Composition rule in `server.ts`). A client that sends them gets them replaced.
+
+| Extension | From | Search |
+|---|---|---|
+| `page-property` (key, label, type, text, value, index, problem) | `- Key: value` lines of `## Properties` | `property=<base>/property/<key>\|<value>` |
+| `action-item` (id, text, owner, due, done, index) | checklist lines naming a person | `action-owner-done=<base>/Practitioner/<id>\|false`, `action-owner`, `action-done` |
+| `issue-link` (type transcludes, links to or names; target; text) | `![[…]]`, `[[…]]`, templates and forms a list names | `link-target=Composition/<id>` |
+| `page-mention` | `@login` in prose | `mentioned=Practitioner/<id>` |
+
+`<base>` is the canonical base `https://stoke.exe.xyz/fhir`: the index tokens use absolute systems (`<base>/property/<key>`, the owner's `<base>/Practitioner/<id>`) because `$validate` rejects a relative `Coding.system`.
+
+Plus `parent-page` and `from-template` (`from-template:below=Composition/<id>/_history/`) for scopes. All are in `scripts/search-params.ts`.
+
+## Live lists
+
+````markdown
+```pages
+from template "Track page"
+show title, Leads, Kickoff
+```
+````
+
+- A fence whose info string is a list kind: `issues`, `pages`, `actions`, `responses`, `forms`, `people`. The body is the query language (`src/query.ts`): one clause per line or joined with AND/OR/NOT; lines are ANDed; an `ORDER BY` line; a `show` line of columns.
+- Page-relative scopes are clauses: `under this page`, `in this space` (also `space = this space`), `from template "Name"`. `me` is the viewer.
+- **One mechanism.** A kind is data in `LIST_KINDS` (`src/blocks/resolve.ts`): fields (how a value resolves: space, person, page, template, form; which search parameter it narrows with), columns, and what other names mean (a page property for `pages`, a question's text for `responses`). The engine parses, resolves names, narrows the search with the top-level AND clauses that have a parameter, then checks the whole query on each row, so OR, NOT and comparisons work on every kind. Issues keep the issue compiler (server-sorted).
+- Rendering (`src/blocks/PageBody.tsx`): the header shows the count, CSV, a filter box when there are more than 12 rows, and the compiled FHIR search only with "Show FHIR details" on. Columns sort on click. Below 560 px a list shows as rows (the first column, then the rest joined with ·), not a table.
+- **Names stay stable.** Templates and forms are named by title; the proxy stores the id it resolved (issue-link type `names`), and the resolver uses the stored id first.
+- **Bounds (cost):** at most 12 lists and 20 transclusions per page, at most 200 rows per list (`truncated` says when cut), `people` reads at most 2,000 accounts, a `responses` list must name a form, an author or a space. Lists run as the viewer through the normal read path (the proxy's read cache), so they expose nothing a reader could not search for.
+- **Live:** every list on a tab shares one stored Subscription (`site-activity` with `kind=` the kinds shown; `watchKind` in `src/live/client.ts`); changes refetch after 500 ms; draft changes are ignored.
+- **Cost measured** (Dec 11 UX dump, 8095, dev mode): the demo page with six lists and a transclusion resolves in one round after the page arrives (17 FHIR requests in parallel, no waterfall when the page is stamped). `$render` of it: 167 ms cold, 10 ms warm (read cache). The event page: 47 ms cold, 5 ms warm. In the browser, every list was shown 0.5–0.7 s after navigation, of which about 0.37 s is the unbundled dev app shell. A `pages` list asks only for `_elements=id,title,subject,category,extension,attester` (27 full track pages were 1.3 MB and too big for the read cache).
+
+## Page properties
+
+- Any page can have `## Properties` with `- Key: value` lines, any keys, no template needed. They show as labelled rows at the top of the page and are columns and fields in `pages` lists.
+- A template may declare keys and types in the hint after each key: `- Kickoff: <!-- date-time; within 2026-12-08 – 2026-12-18 -->`. Types: text, choice, status, date, date-time, people, link, number (`PROP_TYPES`). Pages made from it are typed against the template's current declarations; a page may give a key's type in its own hint. A value that does not fit is kept as text and flagged (`problem`); a date outside the window and a time without a zone are soft warnings.
+- Date-times are stored with their offset (`ET` resolved through the IANA zone for that date) and shown with the time as written ("Dec 9, 2026, 11:00 ET"), not converted to the reader's zone. No date chips (dropped after review).
+- `POST Composition/<template>/$rename {property, to}` renames a declared key on the template and on every page and draft made from it, in one transaction.
+
+## Reuse
+
+- `![[Page]]` / `![[Page#Section]]` on its own line: the source's published text, inline, with a "From …" link and a left rule, never collapsed. `[[Page]]` links. Missing pages or sections show as "Missing: …" (in the editor as an error underline, in the page as text).
+- The id the proxy stored wins over the title, so a renamed page still resolves. `POST Composition/<page>/$rename {title: <old title>}` rewrites references to the current title on every page that refers to it (found by `link-target`).
+- Re-render on publish: transclusions refetch on page change events like lists.
+- Not built: a space-wide "broken references" list (the editor shows them as you type; see open questions).
+
+## Action items
+
+- `- [ ] @anne Draft the charter by 2027-01-07`: the first @person with an account is the owner, `by <date>` the due date. Lines without a person stay plain checkboxes. Not issues: no key, no workflow, no board.
+- Derived `action-item` extensions, rebuilt on every write. The `id` is stable across edits: each write matches items to those stored on the version it replaces (same text, else the same owner and at least 60 % of the words), and a new draft starts from its page's ids.
+- **Ticking.** In the editor, edit the box. From the reader view, the box is a button: `POST Composition/<id>/$tick {item, done}` rewrites that one line in the published page (a new version by the ticker, under the Composition rule; the Provenance `reason` says what was ticked) and, if the draft holds the same line unchanged, in the draft too, in one transaction. Co-editors receive the draft change like any outside edit and merge it (3-way). If the line was edited in the draft since, the draft is left alone (the editors' text wins at the next publish).
+- **Tracking:** the Inbox "Action items" tab (open items for you, grouped by page, oldest due first, tickable); an `actions` list on any page (`owner = me AND done = false`, `in this space AND done = false`).
+- **Why a token index and not a FHIR composite:** HAPI refuses reference components in composites, and a string-owner + done composite did not keep the parts of one repeating extension together (owner A open + owner B done matched "A done"). Each item carries `index` = Coding(system `Practitioner/<owner>`, code `true|false`), and `action-owner-done` is a token on it.
+
+## Prose
+
+- GitHub alerts: `> [!NOTE]` (also TIP, IMPORTANT) plain; `> [!WARNING]` (also CAUTION) marked ⚠ and tinted. The label and mark carry the meaning, not the hue.
+- Outline: pages with three or more `##` sections get "On this page" in the right margin at ≥ 1240 px; nothing on narrower screens.
+- Mentions: `page-mention` on published pages reach the Inbox's Mentions tab next to comment mentions.
+
+## The editor
+
+`src/blocks/editor.ts` adds a CodeMirror linter and completion, over a vocabulary loaded once per editor (`useEditorVocab`: pages with section titles, templates with their declarations, forms with question texts; spaces and people from the store):
+- underlines unknown list kinds (did you mean), fields, columns, spaces, forms, templates, pages and sections, property keys a template does not declare (did you mean Kickoff?), values that do not fit their type. Errors are wavy, warnings dotted, so they are told apart by shape.
+- completes list kinds after a fence, fields, operators, values and scopes in a list (the query bar's `suggest`, generalised with `SuggestOptions`), columns on the `show` line, declared keys and their values in Properties, page titles after `[[` and sections after `#`. Every hint links to the help section.
+
+## Connectathon
+
+- The track template declares Type, Work group, Kickoff (date-time within the event's kickoff-call window) and Leads (people). Track pages carry them as properties; the kickoff no longer lives in the Links line (the join link stays there as "Join the kickoff call").
+- The event page's track list is an ordinary `pages` list in its Markdown (`## Tracks`, `TRACK_LIST` in `src/connectathon/pages.ts`). The dedicated track-list code, its search box and the per-event sign-up loading are gone (EventView, `useEvent`, `kickoffOf`). Sign-up counts are no longer on the event page (they are not a page property); each track page still shows them.
+- `scripts/import-connectathon.ts` writes the properties and stamps pages as the proxy would; `scripts/migrate-page-blocks.ts` moves an existing server.
+
+## Agents
+
+`GET|POST Composition/<id>/$render[?draft=true]` returns a Parameters: one `embed` per list (kind, query, each FHIR search, total, truncated, columns, rows with cells and problems) and one `transclusion` per `![[…]]` (ref, target, markdown or missing). `$tick` and `$rename` as above. Writes go through the normal draft and publish rules.
