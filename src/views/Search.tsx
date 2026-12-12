@@ -160,6 +160,7 @@ export function SearchView() {
           )}
           {preview.c && <CompiledQuery c={preview.c} />}
           {error && <div className="banner-error">{error}</div>}
+          {textOf(q) && <OtherMatches text={textOf(q)!} />}
           <div className="results-head">
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
             {!loading && results && ran && <span className="muted small" title={ran.fellBack ? "Too many matches to merge by id, so the single _filter search ran instead" : undefined}>
@@ -169,7 +170,6 @@ export function SearchView() {
             {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} q={q} />}
             {results && results.length > 0 && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="stoke.columns" />}
           </div>
-          {textOf(q) && <OtherMatches text={textOf(q)!} />}
           {results && results.length > 0 && (
             <ListView className="results-table" rows={results.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
               onOpen={(i) => setQuery("selectedIssue", i.key, false)} sort={order} onSort={(field, dir) => run(withOrder(q, field, dir))}
@@ -208,7 +208,6 @@ function OtherMatches({ text }: { text: string }) {
           </React.Fragment>
         );
       })}
-      <div className="palette-group">Issues</div>
     </div>
   );
 }

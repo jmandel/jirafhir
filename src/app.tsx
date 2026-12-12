@@ -23,7 +23,7 @@ import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 import { TokensPage } from "./agent/TokensPage";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl } from "./forms/pages";
-import { HIT_KINDS, HitRow, snippet, useSiteSearch, type Hit } from "./views/SiteSearch";
+import { HIT_KINDS, HitRow, issueHit, useSiteSearch } from "./views/SiteSearch";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
@@ -588,8 +588,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
       .filter((i) => ql && (i.key.toLowerCase().startsWith(ql) || i.summary.toLowerCase().includes(ql)))
       .slice(0, 5);
     const seen = new Set([...byKey, ...local].map((i) => `t-${i.id}`));
-    const issueHit = (i: Issue): Hit => ({ kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, context: spaces.find((s) => s.key === i.space)?.name, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.column === "done" });
-    const all = [...byKey.map(issueHit), ...local.map(issueHit), ...(hits ?? []).filter((h) => !seen.has(h.id))];
+    const all = [...byKey.map((i) => issueHit(i, q)), ...local.map((i) => issueHit(i, q)), ...(hits ?? []).filter((h) => !seen.has(h.id))];
     const out: Item[] = HIT_KINDS.flatMap((k) => all.filter((h) => h.kind === k).slice(0, k === "Issues" ? 8 : 5))
       .map((h) => ({ id: h.id, group: h.kind, hit: true, label: <HitRow hit={h} q={q} />, run: () => navigate(h.href) }));
     // Connectathon events and tracks first: straight to their landing pages.
@@ -632,7 +631,7 @@ function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => v
             <React.Fragment key={it.id}>
               {head}
               <div className={`palette-item ${it.hit ? "hit-item" : ""} ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => run(it)}>
-                {it.label}<span className="grow" />{it.hint && <span className="muted small mono">{it.hint}</span>}
+                {it.label}{!it.hit && <><span className="grow" />{it.hint && <span className="muted small mono">{it.hint}</span>}</>}
               </div>
             </React.Fragment>
           );

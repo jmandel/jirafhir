@@ -5,9 +5,10 @@
 import React, { useEffect, useState } from "react";
 import { fhir } from "../fhir";
 import { knownKind } from "../kinds";
-import { taskToIssue } from "../model";
+import { taskToIssue, type Issue } from "../model";
 import { formTitle, versionNumber } from "../forms/model";
 import { getState } from "../store";
+import { queryWords, snippet } from "../snippet";
 
 export type HitKind = "Issues" | "Pages" | "Comments" | "Forms" | "People";
 export const HIT_KINDS: HitKind[] = ["Issues", "Pages", "Comments", "Forms", "People"];
@@ -17,26 +18,9 @@ const enc = encodeURIComponent;
 const get = (path: string) => fhir("GET", path, undefined, {}, true).then((b: any) => (b.entry || []) as any[]).catch(() => []);
 const resources = (es: any[], mode = "match") => es.filter((e) => (e.search?.mode ?? "match") === mode).map((e) => e.resource);
 
-/** Markdown as one line of plain text, for snippets. */
-export const plain = (md: string) => md
-  .replace(/<!--[\s\S]*?-->/g, " ").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-  .replace(/```[\s\S]*?```/g, " ").replace(/[`*_~>#|]+/g, " ").replace(/^\s*[-+]\s+/gm, "").replace(/\s+/g, " ").trim();
-
-/** A short piece of `text` around the first query word it contains (or its start). */
-export function snippet(text: string, q: string, width = 140): string {
-  const t = plain(text);
-  const words = q.toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, "")).filter((w) => w.length > 1);
-  const lower = t.toLowerCase();
-  const at = Math.min(...words.map((w) => lower.indexOf(w)).filter((i) => i >= 0), Infinity);
-  if (!isFinite(at) || at < width / 3) return t.length > width ? t.slice(0, width).replace(/\s\S*$/, "") + "…" : t;
-  const from = t.lastIndexOf(" ", at - 30) + 1;
-  const s = t.slice(from, from + width).replace(/\s\S*$/, "");
-  return `…${s}${from + width < t.length ? "…" : ""}`;
-}
-
 /** The query words in `text` set in bold (no colour: the match must read without hue). */
 export function Marked({ text, q }: { text: string; q: string }) {
-  const words = q.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, "")).filter((w) => w.length > 1);
+  const words = queryWords(q);
   if (!words.length) return <>{text}</>;
   const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
   return <>{text.split(re).map((p, i) => (i % 2 ? <b key={i}>{p}</b> : p))}</>;
@@ -46,11 +30,15 @@ const pageText = (c: any): string => [c.title, ...(c.section || []).flatMap(func
   return [s.title ?? "", ...(s.extension || []).map((e: any) => e.valueMarkdown ?? ""), ...(s.section || []).flatMap(walk)];
 })].join("\n\n");
 
+/** An issue as a hit: key and summary, a snippet of its description. */
+export const issueHit = (i: Issue, q: string): Hit => ({
+  kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.column === "done",
+});
+
 /** Run every search for `q` (at least 2 characters) in parallel; `per` results per kind. */
 export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KINDS): Promise<Hit[]> {
   const v = enc(q.trim());
   const want = (k: HitKind) => kinds.includes(k);
-  const spaceName = (key?: string) => getState().spaces.find((s) => s.key === key)?.name;
   const spaceOfGroup = (ref?: string) => getState().spaces.find((s) => `Group/${s.id}` === ref);
   const [tasks, pages, comments, formsText, formsContent, people] = await Promise.all([
     want("Issues") ? get(`Task?_text=${v}&_count=${per}&_sort=-_lastUpdated`) : [],
@@ -61,13 +49,11 @@ export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KIND
     want("People") ? get(`Practitioner?name:contains=${v}&_count=${per}`) : [],
   ]);
   const out: Hit[] = [];
-  for (const t of resources(tasks)) {
-    const i = taskToIssue(t);
-    out.push({ kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, context: spaceName(i.space), snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.column === "done" });
-  }
+  for (const t of resources(tasks)) out.push(issueHit(taskToIssue(t), q));
   for (const c of resources(pages)) {
     const k = knownKind(c);
-    out.push({ kind: "Pages", id: `p-${c.id}`, title: c.title ?? "Untitled page", context: spaceOfGroup(c.subject?.reference)?.name, snippet: snippet(pageText(c).replace(c.title ?? "", ""), q), href: k ? k.href(k.parse(c)) : `/pages/${c.id}` });
+    const space = spaceOfGroup(c.subject?.reference)?.name;
+    out.push({ kind: "Pages", id: `p-${c.id}`, title: c.title ?? "Untitled page", context: space !== c.title ? space : undefined, snippet: snippet(pageText(c).replace(c.title ?? "", ""), q), href: k ? k.href(k.parse(c)) : `/pages/${c.id}` });
   }
   const included = new Map(resources(comments, "include").map((r) => [`${r.resourceType}/${r.id}`, r]));
   for (const m of resources(comments)) {
