@@ -479,6 +479,7 @@ export async function loadComments(target: string, quiet = false): Promise<Comme
 function mentioned(body: string) {
   const byHandle = new Map<string, string>();
   for (const u of state.users.values()) {
+    byHandle.set(u.id.toLowerCase(), u.id);
     if (u.login) byHandle.set(u.login.toLowerCase(), u.id);
     if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id);
   }

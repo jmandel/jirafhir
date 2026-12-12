@@ -122,6 +122,7 @@ function useRefContext(space?: string, pageRef?: (ref: string) => string | undef
   return useMemo(() => {
     const byHandle = new Map<string, string>();
     for (const u of users.values()) {
+      byHandle.set(u.id.toLowerCase(), u.id); // @<account id>, as the proxy's stamper reads it (imported accounts have no login)
       if (u.login) byHandle.set(u.login.toLowerCase(), u.id);
       if (!/\s/.test(u.name)) byHandle.set(u.name.toLowerCase(), u.id); // e.g. @lloydbot
     }
