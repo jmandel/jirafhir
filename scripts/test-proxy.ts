@@ -2,6 +2,7 @@
 // app needs still works, everything else is refused, and each write leaves a Provenance.
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
+import { MAX_ANON } from "../src/live/server/subscriptions";
 import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
 import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
@@ -577,6 +578,105 @@ console.log("# Wiki pages");
   } else assert("the SMART Imaging track has a home page (run scripts/import-connectathon.ts)", false);
 }
 
+// ---- page building blocks (src/blocks, docs/page-blocks.md) ----
+console.log("# Page blocks");
+{
+  const stamp = Date.now();
+  const mk = (title: string, md: string, over: any = {}) => pageComposition({ title, space: SIA, sections: markdownToSections(md), author: A, ...over });
+  const ext = (c: any, name: string) => (c?.extension || []).filter((e: any) => e.url.endsWith(`/${name}`));
+  const part = (e: any, u: string) => e.extension?.find((x: any) => x.url === u);
+  // A template declaring properties, then a page made from it.
+  r = await req(A, "POST", "Composition", mk(`Blocks template ${stamp}`, "## Properties\n\n- Status: <!-- status: Proposed | Scheduled -->\n- Kickoff: <!-- date -->", { type: "wiki-template" }));
+  expect("a template declaring properties", r.status, 201, r.json);
+  const tpl = r.json;
+  const body = [
+    `Chair: @lloydbot`, "", `![[Blocks template ${stamp}#Properties]]`, "",
+    "## Properties", "", "- Status: scheduled", "- Kickoff: next week", "- Room: B12", "",
+    "## Tracks", "", "```pages", `from template "Blocks template ${stamp}"`, "show title, Status, Kickoff", "```", "",
+    "## Actions", "", "- [ ] @lloydbot Draft the charter by 2027-01-07", "- [ ] Bring snacks",
+  ].join("\n");
+  const forged = { url: `${NS}/StructureDefinition/page-property`, extension: [{ url: "key", valueCode: "forged" }, { url: "label", valueString: "Forged" }, { url: "type", valueCode: "text" }] };
+  const p0 = mk(`Blocks page ${stamp}`, body, { fromTemplate: `Composition/${tpl.id}/_history/1` });
+  r = await req(A, "POST", "Composition", { ...p0, extension: [...(p0.extension || []), forged] });
+  expect("a page from the template, with a property, an action item, a list and a transclusion", r.status, 201, r.json);
+  const pg = r.json;
+  const props = ext(pg, "page-property");
+  const prop = (k: string) => props.find((e: any) => part(e, "key")?.valueCode === k);
+  assert("properties are derived from the Markdown (a forged one is dropped)", props.length === 3 && !prop("forged"), props.map((e: any) => part(e, "key")?.valueCode).join());
+  assert("…typed by the template: Status is its declared option, indexed status|scheduled", part(prop("status"), "value")?.valueString === "Scheduled" && part(prop("status"), "index")?.valueCoding?.code === "scheduled");
+  assert("…a value that does not fit is kept as text and flagged", part(prop("kickoff"), "text")?.valueString === "next week" && /Not a date/.test(part(prop("kickoff"), "problem")?.valueString ?? "") && !part(prop("kickoff"), "value"));
+  assert("…an undeclared key is plain text", part(prop("room"), "type")?.valueCode === "text");
+  const items = ext(pg, "action-item");
+  assert("one action item (the line naming a person), owner and due from the line", items.length === 1 && part(items[0], "owner")?.valueReference?.reference === "Practitioner/u-lloydbot" && part(items[0], "due")?.valueDate === "2027-01-07" && part(items[0], "done")?.valueBoolean === false);
+  const itemId = part(items[0], "id")?.valueString;
+  assert("mentions are derived (page-mention)", ext(pg, "page-mention").map((e: any) => e.valueReference.reference).join() === "Practitioner/u-lloydbot");
+  const links = ext(pg, "issue-link").map((e: any) => `${part(e, "type")?.valueCode}|${part(e, "target")?.valueReference?.reference}`);
+  assert("references resolve to ids (transcludes, names)", links.includes(`transcludes|Composition/${tpl.id}`) && links.includes(`names|Composition/${tpl.id}`), links.join(" "));
+  const found = async (q: string) => ((await req(null, "GET", `Composition?${q}&_elements=id`, undefined, { "cache-control": "no-cache" })).json.entry || []).map((e: any) => e.resource.id);
+  assert("Composition?property=status|scheduled finds it", (await found(`property=${encodeURIComponent("https://stoke.exe.xyz/fhir/property/status")}|scheduled`)).includes(pg.id));
+  assert("Composition?action-owner-done=Practitioner/u-lloydbot|false finds it, |true does not", (await found(`action-owner-done=${encodeURIComponent("https://stoke.exe.xyz/fhir/Practitioner/u-lloydbot")}|false`)).includes(pg.id) && !(await found(`action-owner-done=${encodeURIComponent("https://stoke.exe.xyz/fhir/Practitioner/u-lloydbot")}|true`)).includes(pg.id));
+  assert("Composition?mentioned=Practitioner/u-lloydbot finds it", (await found("mentioned=Practitioner/u-lloydbot")).includes(pg.id));
+  assert("Composition?link-target=Composition/<template> finds it", (await found(`link-target=Composition/${tpl.id}`)).includes(pg.id));
+  assert("Composition?from-template:below=Composition/<template>/_history/ finds it", (await found(`from-template:below=${encodeURIComponent(`Composition/${tpl.id}/_history/`)}`)).includes(pg.id));
+
+  // The draft is stamped too, and keeps the item's id.
+  const draftId = draftIdOf(pg.id);
+  r = await req(A, "PUT", `Composition/${draftId}`, draftComposition(pg, { title: pg.title, sections: markdownToSections(body.replace("Draft the charter", "Draft the new charter")) }));
+  expect("a draft write", r.status, 201, r.json);
+  const dItems = ext(r.json, "action-item");
+  assert("…is stamped; an edited line keeps its action item id", dItems.length === 1 && part(dItems[0], "id")?.valueString === itemId, `${part(dItems[0], "id")?.valueString} vs ${itemId}`);
+
+  // $render: the same resolver as the browser, as the caller.
+  r = await req(null, "GET", `Composition/${pg.id}/$render`);
+  expect("$render (anonymous: reads are open)", r.status, 200, r.json);
+  const p = (n: string) => (r.json.parameter || []).filter((x: any) => x.name === n);
+  const emb = p("embed")[0]?.part || [];
+  const rows = emb.filter((x: any) => x.name === "row");
+  assert("…a list's FHIR search and rows (this page, made from the template)", emb.some((x: any) => x.name === "search" && /from-template:below=/.test(x.valueString)) && rows.length === 1 && rows[0].part[0].valueReference.reference === `Composition/${pg.id}`);
+  assert("…a cell flags a value that does not fit", JSON.stringify(rows[0]).includes("Not a date"));
+  const tr = p("transclusion")[0]?.part || [];
+  assert("…a transclusion's Markdown", tr.find((x: any) => x.name === "target")?.valueReference?.reference === `Composition/${tpl.id}` && /Status:/.test(tr.find((x: any) => x.name === "markdown")?.valueMarkdown ?? ""));
+  expect("$render with ?draft=true", (await req(null, "POST", `Composition/${pg.id}/$render?draft=true`)).status, 200);
+  expect("$render of something that is not a page", (await req(null, "GET", `Composition/no-such-page/$render`)).status, 404);
+
+  // $tick: one click from the reader view edits the line (page and draft), under the normal rules.
+  const tick = (as: string | null, done: boolean) => req(as, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: itemId }, { name: "done", valueBoolean: done }] });
+  expect("anonymous $tick", (await tick(null, true)).status, 401);
+  expect("$tick of an item that does not exist", (await req(B, "POST", `Composition/${pg.id}/$tick`, { resourceType: "Parameters", parameter: [{ name: "item", valueString: "nope" }, { name: "done", valueBoolean: true }] })).status, 404);
+  r = await tick(B, true);
+  expect("$tick", r.status, 200, r.json);
+  const md = (c: any) => compositionToPage(c).sections.map((s) => s.markdown).join("\n");
+  assert("…the page's line is ticked, the item done, a new version by the ticker", /- \[x\] @lloydbot Draft the charter/.test(md(r.json)) && part(ext(r.json, "action-item")[0], "done")?.valueBoolean === true && r.json.attester?.[0]?.party?.reference === `Practitioner/${B}` && r.json.author.some((a: any) => a.reference === `Practitioner/${B}`) && r.json.author.some((a: any) => a.reference === `Practitioner/${A}`));
+  const dr = (await req(null, "GET", `Composition/${draftId}`)).json;
+  assert("…the draft, where that line was since edited, is left alone (the editors' text wins)", /- \[ \] @lloydbot Draft the new charter/.test(md(dr)));
+  const tp = (await provFor(`Composition/${pg.id}`))[0];
+  assert("…with a Provenance saying what was ticked, by whom", /^tick: @lloydbot Draft the charter/.test(tp?.reason?.[0]?.text ?? "") && tp.agent[0].who.reference === `Practitioner/${B}`, tp?.reason?.[0]?.text);
+  assert("…and the owner's open items no longer find it", !(await found(`action-owner-done=${encodeURIComponent("https://stoke.exe.xyz/fhir/Practitioner/u-lloydbot")}|false`)).includes(pg.id));
+  expect("a direct PUT of the published page is still refused", (await req(B, "PUT", `Composition/${pg.id}`, { ...r.json, title: "x" }, { "if-match": `W/"${r.json.meta.versionId}"` })).status, 403);
+
+  // $rename: a declared property, across the template and every page made from it, in one transaction.
+  r = await req(B, "POST", `Composition/${tpl.id}/$rename`, { resourceType: "Parameters", parameter: [{ name: "property", valueString: "Status" }, { name: "to", valueString: "State" }] });
+  expect("$rename a property on the template", r.status, 200, r.json);
+  const after = (await req(null, "GET", `Composition/${pg.id}`)).json;
+  assert("…the page (published and draft) and the template use the new key", r.json.parameter?.[0]?.valueInteger === 3 && /- State: scheduled/.test(md(after)) && /- State: scheduled/.test(md((await req(null, "GET", `Composition/${draftId}`)).json)) && /- State:/.test(md((await req(null, "GET", `Composition/${tpl.id}`)).json)), String(r.json.parameter?.[0]?.valueInteger));
+  expect("$rename a property on a page that is not a template", (await req(B, "POST", `Composition/${pg.id}/$rename`, { resourceType: "Parameters", parameter: [{ name: "property", valueString: "Room" }, { name: "to", valueString: "Venue" }] })).status, 422);
+
+  // A renamed page: references to it resolve by id, and $rename rewrites them to the new title.
+  r = await req(A, "POST", "Composition", mk(`Blocks referrer ${stamp}`, `See [[Blocks page ${stamp}#Actions]].`));
+  expect("a page linking to it", r.status, 201, r.json);
+  const ref = r.json;
+  const cur = (await req(null, "GET", `Composition/${draftId}`)).json;
+  const now = (await req(null, "GET", `Composition/${pg.id}`)).json;
+  expect("draft a new title", (await req(A, "PUT", `Composition/${draftId}`, draftComposition(now, { title: `Blocks page renamed ${stamp}`, sections: compositionToPage(now).sections }, cur), { "if-match": `W/"${cur.meta.versionId}"` })).status, 200);
+  expect("publish it", (await req(A, "POST", `Composition/${pg.id}/$publish`)).status, 200);
+  r = await req(B, "POST", `Composition/${pg.id}/$rename`, { resourceType: "Parameters", parameter: [{ name: "title", valueString: `Blocks page ${stamp}` }] });
+  expect("$rename the references to the old title", r.status, 200, r.json);
+  assert("…the referring page now says the new title, section kept", md((await req(null, "GET", `Composition/${ref.id}`)).json).includes(`[[Blocks page renamed ${stamp}#Actions]]`));
+
+  // Clean up.
+  for (const id of [ref.id, draftId, pg.id, draftIdOf(tpl.id), tpl.id]) await req(A, "DELETE", `Composition/${id}`);
+}
+
 // ---- read-only operations ----
 console.log("# Reads");
 r = await req(null, "POST", `Task/$validate?profile=${encodeURIComponent(`${EXT.sprint.replace("/sprint", "/issue")}`)}`, cur);
@@ -1099,8 +1199,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("anonymous doc-update (needs write access)", (await req(null, "POST", "Subscription", sub("doc-update", ["doc=Task/x#description"]))).status, 401);
   expect("an account cannot delete an anonymous visitor's Subscription", (await req(A, "DELETE", `Subscription/${an.id}`)).status, 403);
   let capped = 0;
-  for (let i = 0; i < 11 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIA"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
-  assert("anonymous Subscriptions are capped per client address (9: three per tab)", capped > 0 && capped <= 10, `capped at ${capped}`);
+  // The app under test must run with the same ANON_SUBSCRIPTIONS_PER_ADDRESS as this script (default 1,500).
+  for (let i = 0; i < MAX_ANON + 1 && !capped; i++) { const x = await create(null, sub("space-activity", ["space=SIA"])); if (x.status === 429) capped = i + 2; else if (x.status !== 201) break; }
+  assert(`anonymous Subscriptions are capped per client address (${MAX_ANON})`, capped > 0 && capped <= MAX_ANON + 1, `capped at ${capped}`);
   expect("the anonymous visitor deletes its own", (await req(null, "DELETE", `Subscription/${an.id}`)).status, 200);
   made.splice(made.findIndex((m) => m.id === an.id), 1);
 

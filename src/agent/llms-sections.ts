@@ -13,6 +13,7 @@ export const LLMS_SECTIONS = {
   links: "Links",
   forms: "Forms: filling, validation, requests, form → issue",
   pages: "Wiki pages: reading, drafts, publishing",
+  "pages-syntax": "Page language: live lists, properties, reuse, action items, $render",
   spaces: "Spaces",
   "search-params": "Custom SearchParameters",
   query: "Query language → FHIR search",

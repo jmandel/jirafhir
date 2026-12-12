@@ -1,21 +1,19 @@
-// An event space's landing page (/s/<EVENT KEY>): what the event is, the next key date, and the
-// event's tracks as a plain searchable list.
+// An event space's landing page (/s/<EVENT KEY>): the event page, with its key dates on top. Its
+// track list is an ordinary live list in the page's Markdown (a `pages` list of the pages made
+// from the track template, columns from their properties; src/blocks), not code of its own.
 import { spaceTarget } from "../agent/AgentMenu";
-import React, { useMemo, useState } from "react";
+import React from "react";
 import type { Space } from "../model";
-import { participantCount } from "./model";
 import { Link, navigate } from "../router";
-import { localDay, requireAccount } from "../store";
-import { Markdown, Spinner } from "../ui";
-import { useEvent } from "./data";
+import { localDay, requireAccount, useStore } from "../store";
+import { Spinner } from "../ui";
+import { tracksOfEvent, useEvent } from "./data";
 import { keyDatesOf, trackPageView, type PageKeyDate } from "./pages";
-import { InlineLinks, fmtDay, shortDay, trackUrl } from "./ui";
-import { stripHints } from "../wiki/model";
+import { InlineLinks, fmtDay } from "./ui";
 import { editHref, pageHref } from "../wiki/api";
 import { getState } from "../store";
 import { SpaceHead, spaceHome } from "../views/common";
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+import { PageBody } from "../blocks/PageBody";
 
 /** "Dec 8 – Dec 18, 2026", from a key date's start and end. */
 function dateRange(d: PageKeyDate) {
@@ -29,9 +27,8 @@ function nextDate(dates: PageKeyDate[], today: string) {
 
 export function EventOverview({ space }: { space: Space }) {
   const { data, error, reload } = useEvent(space);
-  const [text, setText] = useState("");
+  const spaces = useStore((s) => s.spaces);
   const today = localDay();
-  const tracks = useMemo(() => [...(data?.tracks ?? [])].sort((a, b) => a.space.name.localeCompare(b.space.name)), [data]);
   if (error && !data) return <div className="empty-state"><h2>Could not load {space.name}</h2><p className="muted">{error}</p><button className="btn" onClick={reload}>Try again</button></div>;
   if (!data) return <div className="center-fill"><Spinner /></div>;
   const page = data.page;
@@ -39,8 +36,7 @@ export function EventOverview({ space }: { space: Space }) {
   const meta = [v?.summary?.replace(/\s*\n\s*/g, " "), ...(v?.links ?? [])].filter(Boolean) as string[];
   const dates = [...keyDatesOf(page)].sort((a, b) => (a.start ?? "9999").localeCompare(b.start ?? "9999"));
   const next = nextDate(dates, today);
-  const q = text.trim().toLowerCase();
-  const shown = tracks.filter(({ space: s, data: d }) => !q || `${s.name} ${s.key} ${d.leads.map((l) => l.name).join(" ")}`.toLowerCase().includes(q));
+  const nTracks = tracksOfEvent(spaces, space).length;
   const users = getState().users;
   const edit = async () => { if (page && (await requireAccount())) navigate(editHref(page, spaceHome(space.key))); };
   return (
@@ -48,7 +44,7 @@ export function EventOverview({ space }: { space: Space }) {
       <SpaceHead space={space} current="overview"
           onEdit={page ? edit : undefined}
           agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, kindLabel: "Connectathon event", goal: "Summarize this Connectathon event's tracks and propose follow-ups", page,
-            state: [`${tracks.length} track${tracks.length === 1 ? "" : "s"}`, ...(next ? [`Next key date: ${next.start!.slice(0, 10)} ${next.text}`] : [])] })}
+            state: [`${nTracks} track${nTracks === 1 ? "" : "s"}`, ...(next ? [`Next key date: ${next.start!.slice(0, 10)} ${next.text}`] : [])] })}
           fhir={page ? `Composition/${page.id}` : `Group/${space.id}`}
           history={page ? `${pageHref(page)}?activity=history` : undefined}>
         {meta.length > 0 && <p className="cat-meta">{meta.map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<InlineLinks text={x} /></React.Fragment>)}</p>}
@@ -69,31 +65,10 @@ export function EventOverview({ space }: { space: Space }) {
         </section>
       )}
 
-      <section className="cat-prose" aria-labelledby="cat-tracks-h">
-        <h2 id="cat-tracks-h" className="cat-h2">Tracks <span className="muted cat-count">{q ? `${shown.length} of ${tracks.length}` : tracks.length}</span></h2>
-        {tracks.length > 0 && <input className="input cat-search" type="search" placeholder="Search tracks or leads" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search tracks or leads" />}
-        {tracks.length === 0 ? <p className="muted">This event has no tracks yet.</p>
-          : shown.length === 0 ? <p className="muted">No track matches “{text}”.</p> : (
-            <ul className="cat-tracklist">
-              {shown.map(({ space: s, data: d }) => {
-                const leads = d.leads.map((l) => l.name).filter(Boolean).join(", ");
-                const n = participantCount(d.participants);
-                // Short facts don't break inside ("Kickoff Dec 9"); the lead list may wrap.
-                const facts = [leads, ...[d.kickoff ? `Kickoff ${shortDay(d.kickoff, today)}` : "", n > 0 ? `${plural(n, "participant")} signed up` : ""].map((f) => f.replace(/ /g, "\u00a0"))].filter(Boolean);
-                return (
-                  <li key={s.id}>
-                    <Link to={trackUrl(s.key)} className="cat-track-name">{s.name}</Link>
-                    <div className="cat-track-facts">{facts.join(" · ")}</div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-      </section>
-
+      {!page && <p className="muted">This event has no page yet.</p>}
       {page && (
         <section className="cat-prose" aria-label="More about the event">
-          {v?.others.map((x, i) => <React.Fragment key={i}><h2 className="cat-h2">{x.title}</h2><Markdown text={stripHints(x.markdown)} space={space.key} /></React.Fragment>)}
+          {v?.others.map((x, i) => <React.Fragment key={i}><h2 className="cat-h2">{x.title}</h2><PageBody markdown={x.markdown} page={page} space={space.key} className="cat-body" /></React.Fragment>)}
           <p className="cat-footnote"><Link to={`${pageHref(page)}?activity=history`}>Page history</Link></p>
         </section>
       )}

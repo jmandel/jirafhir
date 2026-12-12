@@ -1,4 +1,4 @@
-// A button that opens a small menu: the header's Agent ▾ and ⋯ menus.
+// A button that opens a small menu: the header's Agent ▾ and FHIR ▾, the account menu.
 import React, { useEffect, useRef, useState } from "react";
 import { Popover } from "../../ui";
 

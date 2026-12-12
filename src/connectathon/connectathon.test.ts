@@ -11,7 +11,8 @@ import { compositionToPage, entryNames, markdownToSections, pageComposition, sec
 import { exampleParticipation } from "./examples";
 import { participantFromResponse, splitFirstSentence, type Track } from "./model";
 import { participationQuestionnaire, PP } from "./questionnaires";
-import { eventSections, keyDatesOf, kickoffOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
+import { readProps, propSchema } from "../blocks/properties";
+import { eventSections, keyDatesOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
 import { eventFromSource, smartImagingTrack, trackFromSource } from "./source";
 import { labelLinks, linkLabel, normalizeUrl } from "./linkLabels";
 import { textToMarkdown } from "./text";
@@ -91,19 +92,22 @@ describe.skipIf(!hasData)("track and event pages", () => {
     expect(trackPageView(p).roles).toEqual([]);
   });
 
-  test("the view reads summary, links (kickoff date), roles and scenarios", () => {
+  test("the view reads summary, links, roles and scenarios; the kickoff is a typed property", () => {
     const pct = tracks.find((x: any) => x.id === "498545176")!;
     const p = asPage(trackSections(pct.t, { confluenceUrl: pct.url }));
     const v = trackPageView(p);
     expect(v.summary).toBe(pct.t.shortDescription);
     expect(v.links[0]).toMatch(/^\[IG \(published\)\]\(/);
     expect(v.links.at(-1)).toBe(`[Confluence page](${pct.url})`);
-    expect(kickoffOf(p)).toBe(pct.t.kickoff.date);
+    const schema = propSchema(sectionOf({ sections: trackTemplateSections(templates.trackTemplate, { start: "2026-12-08", end: "2026-12-18" }) }, "properties")!.markdown);
+    const props = readProps(sectionOf(p, "properties")!.markdown, schema).values;
+    expect(props.find((x) => x.key === "kickoff")).toMatchObject({ type: "date-time", ok: true, index: [pct.t.kickoff.date!.slice(0, 10)] });
+    expect(v.links.some((x) => /^Kickoff /.test(x))).toBe(false);
     expect(v.roles.map((r) => r.title)).toEqual(pct.t.roles.map((r) => r.name));
     expect(v.scenarios.length).toBe(pct.t.scenarios.length);
-    // Nothing is collapsed: type and work group are header facts, the rest are visible sections, and
-    // nothing repeats the header (leads, the kickoff date and join link).
-    if (pct.t.type) expect(v.facts).toContainEqual(["Type", pct.t.type.trim().replace(/\s*\n\s*/g, " ")]);
+    // Nothing is collapsed: type, work group, kickoff and leads are header properties, the rest are
+    // visible sections, and nothing repeats the header.
+    if (pct.t.type) expect(props.find((x) => x.key === "type")?.text).toBe(pct.t.type.trim().replace(/\s*\n\s*/g, " "));
     const titles = v.others.map((x) => x.title);
     expect(titles).not.toContain("Track details");
     expect(titles.some((t) => /as written/i.test(t ?? ""))).toBe(false);

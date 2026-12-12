@@ -18,6 +18,9 @@ import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../src/live/topics
 import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../src/live/presence";
 import { CS_DOC, DOC_CONCEPTS } from "../src/live/doc";
 import { SEARCH_PARAMS, searchParameter } from "./search-params";
+import { EXT_PROP, PROP_TYPES } from "../src/blocks/properties";
+import { EXT_ACTION } from "../src/blocks/checklist";
+import { EXT_MENTION } from "../src/blocks/model";
 
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -65,6 +68,10 @@ const LINK_TYPES: Code[] = [
   { code: "is blocked by", display: "is blocked by", definition: "The target must be finished before this issue can be." },
   { code: "relates to", display: "relates to", definition: "The issues are related, with no ordering." },
   { code: "duplicates", display: "duplicates", definition: "This issue reports the same thing as the target." },
+  // On wiki pages (src/blocks/stamp.ts): references in the page's Markdown, resolved by the proxy.
+  { code: "transcludes", display: "transcludes", definition: "On a page: ![[Page]] or ![[Page#Section]] shows the target page's section here; text is the reference as written." },
+  { code: "links to", display: "links to", definition: "On a page: [[Page]] links to the target page; text is the reference as written." },
+  { code: "names", display: "names", definition: "On a page: a live list names the target template or form by its title (text); the id keeps the list working after a rename." },
 ];
 
 const codeSystems = [
@@ -164,6 +171,7 @@ const defs: ExtDef[] = [
   { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
   { url: EXT_PAGE.draftOf, title: "Draft of", description: "On a page's shared draft (status preliminary, id <page id>-draft): the page it is a draft of. Publishing copies the draft into the page as its next version; the draft stays as the shared working copy.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.lineage, title: "Co-editing lineage", description: "On a page's draft: the co-editing session (its CRDT lineage) that saved this version. Stamped by the Stoke proxy from the X-Stoke-Doc-Lineage header of a PUT and removed from any other write, so open editors can tell their session's own saves from outside changes they must merge.", context: "Composition", max: "1", type: "string" },
+  { url: EXT_MENTION, title: "Page mention", description: "Someone @-mentioned in the page's Markdown. Derived by the Stoke proxy on every write; Composition?mentioned=Practitioner/<id>&status=final,amended finds the pages that mention them (the Inbox).", context: "Composition", max: "*", type: "Reference", targets: ["Practitioner"] },
   { url: EXT_PAGE.fromTemplate, title: "From template", description: "The template version a page was copied from, as Composition/<id>/_history/<version> (a uri, because HAPI drops the version from stored references). Later template edits do not change the page.", context: "Composition", max: "1", type: "uri" },
 ];
 const vsOf = (cs: string) => cs.replace("/CodeSystem/", "/ValueSet/");
@@ -217,8 +225,8 @@ function sd(url: string, title: string, description: string, context: any[], ele
 }
 
 // issue-link is complex: one "type" part (code) and one "target" part (Reference to any resource).
-const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another issue or to any other resource, such as a form (blocks, is blocked by, relates to, duplicates). Repeats, one per link. Stored on one side only; the other side finds it with Task?link-target= and shows the inverse.",
-  [{ type: "element", expression: "Task" }], [
+const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another issue or to any other resource, such as a form (blocks, is blocked by, relates to, duplicates). Repeats, one per link. Stored on one side only; the other side finds it with Task?link-target= and shows the inverse. On a wiki page (Composition) the proxy stamps one per reference in the Markdown (transcludes, links to, names), with text = the reference as written; Composition?link-target= finds the pages that refer to a page, template or form.",
+  [{ type: "element", expression: "Task" }, { type: "element", expression: "Composition" }], [
     { id: "Extension", path: "Extension", short: "Issue link", definition: "A link from this issue to another one.", min: 0, max: "*" },
     { id: "Extension.extension", path: "Extension.extension", slicing: { discriminator: [{ type: "value", path: "url" }], rules: "closed" }, min: 2 },
     { id: "Extension.extension:type", path: "Extension.extension", sliceName: "type", short: "Link type", definition: "How this issue relates to the target.", min: 1, max: "1" },
@@ -229,6 +237,10 @@ const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another iss
     { id: "Extension.extension:target.extension", path: "Extension.extension.extension", max: "0" },
     { id: "Extension.extension:target.url", path: "Extension.extension.url", fixedUri: "target" },
     { id: "Extension.extension:target.value[x]", path: "Extension.extension.value[x]", min: 1, type: [{ code: "Reference" }] },
+    { id: "Extension.extension:text", path: "Extension.extension", sliceName: "text", short: "The reference as written (pages)", definition: "On a page: the title, Title#Section or name as written in the Markdown, so the page resolves it by id after a rename.", min: 0, max: "1" },
+    { id: "Extension.extension:text.extension", path: "Extension.extension.extension", max: "0" },
+    { id: "Extension.extension:text.url", path: "Extension.extension.url", fixedUri: "text" },
+    { id: "Extension.extension:text.value[x]", path: "Extension.extension.value[x]", min: 1, type: [{ code: "string" }] },
     { id: "Extension.url", path: "Extension.url", fixedUri: EXT.link },
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
@@ -273,6 +285,39 @@ const importSourceSD = sd(CAT_EXT_GROUP.importSource, "Import source", "On an im
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
 
+// Page blocks (src/blocks, docs/page-blocks.md): what the proxy derives from a page's Markdown.
+const propertySD = sd(EXT_PROP, "Page property", "A page property: a \"- Key: value\" line of the page's Properties section, typed by its template's declaration when there is one (else text). Derived by the Stoke proxy from the Markdown on every write (never typed by hand); Composition?property=<base>/property/<key>|<value> searches it.",
+  [{ type: "element", expression: "Composition" }], [
+    { id: "Extension", path: "Extension", short: "Page property", definition: "A page property, derived from the page's Markdown.", min: 0, max: "*" },
+    ...partsElements("Extension", "Extension", [
+      { name: "key", short: "The key, from the label (Work group -> work-group)", min: 1, max: "1", type: "code" },
+      { name: "label", short: "The label as written", min: 1, max: "1", type: "string" },
+      { name: "type", short: `The declared type: ${PROP_TYPES.join(", ")}`, min: 1, max: "1", type: "code" },
+      { name: "text", short: "The value as written", min: 0, max: "1", type: "string" },
+      { name: "value", short: "The typed value (one per person for people)", min: 0, max: "*", type: "string" },
+      { name: "index", short: "Search token: system = <base>/property/<key>, code = the normalized value", min: 0, max: "*", type: "Coding" },
+      { name: "problem", short: "Why the value does not fit its type, or a soft warning", min: 0, max: "1", type: "string" },
+    ]),
+    { id: "Extension.url", path: "Extension.url", fixedUri: EXT_PROP },
+    { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+  ]);
+// "value" takes several types.
+for (const el of propertySD.differential.element) if (el.id === "Extension.extension:value.value[x]") el.type = ["string", "date", "dateTime", "Reference", "decimal", "uri"].map((code) => ({ code }));
+const actionSD = sd(EXT_ACTION, "Action item", "An action item: a checklist line of the page that names a person (- [ ] @anne Draft it by 2027-01-07). Derived by the Stoke proxy from the Markdown on every write; the line is the only source of truth, so ticking the box in the page is how an item changes. Composition?action-owner-done=<base>/Practitioner/<id>|false finds pages with someone's open items.",
+  [{ type: "element", expression: "Composition" }], [
+    { id: "Extension", path: "Extension", short: "Action item", definition: "An action item, derived from the page's Markdown.", min: 0, max: "*" },
+    ...partsElements("Extension", "Extension", [
+      { name: "id", short: "Stable id of the line (kept across edits)", min: 1, max: "1", type: "string" },
+      { name: "text", short: "The line without its box", min: 1, max: "1", type: "string" },
+      { name: "owner", short: "The first @handle that names an account", min: 0, max: "1", type: "Reference" },
+      { name: "due", short: "From \"by <date>\"", min: 0, max: "1", type: "date" },
+      { name: "done", short: "The box is ticked", min: 1, max: "1", type: "boolean" },
+      { name: "index", short: "Search token: system = <base>/Practitioner/<owner>, code = true or false (action-owner-done)", min: 0, max: "1", type: "Coding" },
+    ]),
+    { id: "Extension.url", path: "Extension.url", fixedUri: EXT_ACTION },
+    { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+  ]);
+
 // ---- the issue profile on Task ----
 const taskExts: [string, string, string][] = [
   ["sprint", EXT.sprint, "1"], ["storyPoints", EXT.points, "1"], ["rank", EXT.rank, "1"], ["label", EXT.label, "*"],
@@ -311,7 +356,7 @@ const issueProfile = {
 const resources: any[] = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
-  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, issueProfile,
+  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, issueProfile,
 ];
 // ---- agent pivots (docs/agent-pivots.md): agent tokens, agent Devices, "via agent", auth method ----
 // Kept in one block so it merges cleanly with other additions above.

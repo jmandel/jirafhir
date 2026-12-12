@@ -6,6 +6,7 @@ import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeI
 import { CompleteSprint } from "./Board";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, BulkBar, SelectBox, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, useSelection, withAccount, type MenuAction } from "./IssueActions";
+import { FhirOnly } from "../settings";
 
 export function Backlog({ spaceKey }: { spaceKey: string }) {
   const { space, data } = useSpaceData(spaceKey);
@@ -278,7 +279,7 @@ function SprintEditor({ spaceId, sprint, count, onClose }: { spaceId: string; sp
           <label htmlFor="s-end">End date</label><input id="s-end" className="input narrow" type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
           <label htmlFor="s-goal">Sprint goal</label><textarea id="s-goal" className="input" rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} />
         </div>
-        <div className="modal-foot"><span className="muted small">Saved as a FHIR Basic resource</span><div className="grow" />
+        <div className="modal-foot"><FhirOnly><span className="muted small">Saved as a FHIR Basic resource</span></FhirOnly><div className="grow" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={busy}>{title === "Start sprint" ? "Start" : "Save"}</button>
         </div>

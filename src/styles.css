@@ -309,7 +309,6 @@ textarea.input { resize: vertical; line-height: 20px; }
 .inline-text { cursor: text; border-radius: var(--radius); }
 .inline-text:hover { background: var(--bg-hover); }
 .inline-input { width: calc(100% + 16px); font: inherit; border: 2px solid var(--blue); border-radius: var(--radius); outline: none; resize: vertical; }
-.issue-actions { margin-bottom: 8px; }
 .description { border-radius: var(--radius); padding: 6px 8px; margin: -6px -8px; min-height: 40px; }
 .description.editable { cursor: text; }
 .description.editable:hover { background: var(--bg-sunken); }
@@ -1057,7 +1056,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-prose .markdown ul, .cat-prose .markdown ol { margin: 0 0 12px; }
 .cat-h2 { font-size: 18px; line-height: 24px; font-weight: 600; margin: 32px 0 12px; display: flex; gap: 8px; align-items: baseline; }
 .cat-prose > .cat-h2:first-child { margin-top: 0; }
-.cat-count { font-size: 14px; font-weight: 400; }
 .cat-date-next { font-weight: 600; }
 .cat-next-tag { margin-left: 8px; }
 .cat-disclosure { margin: 4px 0 0; }
@@ -1069,12 +1067,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-dates { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .cat-dates li { display: grid; grid-template-columns: 13em minmax(0, 1fr); gap: 12px; }
 .cat-date { color: var(--text-subtle); }
-.cat-search { width: 100%; max-width: 360px; margin-bottom: 12px; }
-.cat-tracklist { list-style: none; padding: 0; margin: 0; }
-.cat-tracklist li { padding: 10px 0; border-top: 1px solid var(--border); }
-.cat-tracklist li:last-child { border-bottom: 1px solid var(--border); }
-.cat-track-name { font-weight: 600; font-size: 15px; }
-.cat-track-facts { color: var(--text-subtle); font-size: 14px; line-height: 20px; margin-top: 2px; }
 .cat-signup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 16px; }
 .cat-body { margin-top: 20px; }
 .cat-items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 16px; }
@@ -1103,7 +1095,6 @@ thead .fr-sticky { background: var(--bg-sunken); }
 .cat-org-group .cat-person:last-child { border-bottom: 0; }
 @media (max-width: 800px) {
   .cat-dates li { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .cat-search { max-width: none; }
   .cat-head-row h1 { flex-basis: 100%; }
   .cat-head-row > .grow { display: none; }
   .page-head .row.wrap .btn { max-width: 100%; }
@@ -1174,23 +1165,37 @@ thead .fr-sticky { background: var(--bg-sunken); }
 
 .cat-details + .cat-footnote { margin-top: 16px !important; }
 
-/* the shared header row: title, then presence, Edit, Agent ▾ and ⋯ (src/views/kit/PageHeader.tsx) */
-.title-row { display: flex; align-items: flex-start; gap: 8px 12px; min-width: 0; }
-.title-row-title { flex: 1; min-width: 0; }
+/* the shared header row (src/views/kit/PageHeader.tsx): the title, then one action row that ends
+   with Agent ▾ and FHIR ▾; the row wraps under the title when the title would get too narrow */
+.title-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; min-width: 0; }
+.title-row-title { flex: 1 1 auto; min-width: 0; }
 .title-row-title h1 { margin: 0; overflow-wrap: anywhere; }
 .title-row .issue-title, .title-row .wiki-title, .title-row .rv-title { margin-top: 0; }
-.title-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 34px; }
-.agent-btn { gap: 4px; }
-.agent-btn.open, .more-btn.open { background: var(--bg-hover); }
+.title-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; min-height: 34px; }
+/* Agent ▾ and FHIR ▾: the mark, the word, the chevron; told apart by mark and word, not colour */
+.mark-btn { gap: 4px; }
+.mark-btns { display: inline-flex; gap: 6px; }
+.mark-btns:empty { display: none; }
+.mark-btn.open { background: var(--bg-hover); }
 .header-menu { display: flex; flex-direction: column; padding: 4px 0; }
 .header-menu .menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; color: var(--text); text-decoration: none; }
 .header-menu .menu-item .small { overflow-wrap: anywhere; }
 .header-menu .menu-item.danger { color: var(--red); }
+.fhir-menu-head { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.fhir-menu-head code { overflow-wrap: anywhere; color: var(--text); }
+/* FHIR touchpoints elsewhere carry the same mark */
+.fhir-link { display: inline-flex; align-items: center; gap: 3px; }
+.fhir-title { display: flex; align-items: center; gap: 8px; }
+.row-inline { display: inline-flex; align-items: center; gap: 4px; }
+.via-agent .icon { vertical-align: -2px; }
+.setting-check { cursor: pointer; }
+.setting-check > span { display: inline-flex; align-items: center; gap: 6px; }
+.setting-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--text); }
+.comment-versions { border-left: 2px solid var(--border); padding: 2px 0 2px 12px; margin: 6px 0; display: grid; gap: 8px; }
+.comment-versions > .spinner { margin: 4px 0; }
+.token-writes { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
 .stream-notice { font-size: 13px; color: var(--text-subtle); white-space: nowrap; }
 @media (max-width: 640px) {
-  .title-row { flex-wrap: wrap; }
-  .title-row-title { flex: 1 1 auto; }
-  .title-actions { margin-left: auto; }
   .stream-notice { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 }
 /* Event and track pages: the header row is as wide as the page text under it. */
@@ -1217,3 +1222,74 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .markdown .md-uploading { color: var(--text-subtle); font-style: italic; }
 .wiki-pane-source { position: relative; }
 .wiki-upload { position: absolute; right: 10px; bottom: 10px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
+
+/* ---------- page building blocks (src/blocks, docs/page-blocks.md) ---------- */
+.page-body > .markdown + .markdown, .page-body > * + * { margin-top: 0; }
+.embed { margin: 4px 0 16px; }
+.embed-head { display: flex; align-items: center; gap: 10px; min-height: 30px; flex-wrap: wrap; font-size: 13px; color: var(--text-subtle); }
+.embed-count { font-weight: 600; color: var(--text); }
+.embed-filter { width: 160px; padding: 2px 6px; font-size: 13px; }
+.embed-fhir { color: var(--text-subtlest); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.embed-table { font-size: 14px; }
+.embed-table th { position: static; }
+.embed-table td { line-height: 20px; }
+.embed-loading { padding: 8px 0; }
+.embed-error { color: var(--text); background: var(--orange-subtle); border-left: 3px solid var(--orange-strong); padding: 4px 8px; margin: 4px 0; font-size: 13px; }
+.embed-empty { padding: 6px 0; margin: 0; }
+.embed-rows { list-style: none; padding: 0; margin: 0; }
+.embed-rows li { padding: 8px 0; border-top: 1px solid var(--border); }
+.embed-rows li:last-child { border-bottom: 1px solid var(--border); }
+.embed-row-title { font-weight: 600; font-size: 15px; line-height: 21px; }
+.embed-row-meta { color: var(--text-subtle); font-size: 14px; line-height: 20px; margin-top: 2px; }
+.embed-meta-item { overflow-wrap: anywhere; }
+.embed-row-meta .nowrap { white-space: normal; }
+.embed-people .avatar, .embed-people img { vertical-align: -4px; }
+.embed-done, .embed-done-row .embed-row-title { text-decoration: line-through; color: var(--text-subtle); }
+.prop-warn, .prop-bad { font-size: 12px; color: var(--text-subtle); white-space: normal; }
+.prop-bad { font-weight: 600; color: var(--text); }
+.wiki-props { margin: 0 0 8px; }
+.inline-md, .inline-md p { display: inline; margin: 0; }
+/* Callouts: two looks, told apart by the label and the mark, not by colour alone. */
+.md-alert { border-left: 4px solid var(--blue-border); background: var(--blue-subtle); padding: 8px 12px; margin: 0 0 12px; border-radius: 0 4px 4px 0; }
+.md-alert-warning { border-left-color: var(--orange-strong); background: var(--orange-subtle); }
+.md-alert-title { font-weight: 700; margin: 0 0 4px !important; font-size: 13px; letter-spacing: .02em; text-transform: uppercase; }
+.md-alert > :last-child { margin-bottom: 0; }
+.md-transclude { border-left: 2px solid var(--border-strong); padding-left: 12px; margin: 0 0 12px; }
+.md-transclude-from { font-size: 12px; color: var(--text-subtlest); margin: 0 0 4px !important; }
+.md-missing, .page-ref-missing { color: var(--text-subtle); font-style: italic; }
+.md-missing::before, .page-ref-missing::before { content: "⚠ "; font-style: normal; }
+.markdown li.task-item { list-style: none; margin-left: -1.3em; }
+.markdown li.task-item > input[type=checkbox] { margin: 0 6px 0 0; vertical-align: -1px; }
+.markdown li.task-item > input[type=checkbox]:not(:disabled) { cursor: pointer; }
+/* The outline: right margin on wide screens only. */
+.wiki-with-outline { display: block; }
+.wiki-outline { display: none; }
+@media (min-width: 1240px) {
+  .wiki-with-outline:has(.wiki-outline) { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 32px; align-items: start; }
+  .issue-cols.single .issue-main:has(.wiki-outline) { max-width: calc(72ch + 212px); }
+  .issue-main:has(.wiki-outline) .wiki-page { max-width: none; }
+  .wiki-outline { display: block; position: sticky; top: calc(var(--topbar) + 16px); font-size: 13px; line-height: 20px; border-left: 1px solid var(--border); padding-left: 12px; margin-top: 20px; }
+  .wiki-outline ul { list-style: none; padding: 0; margin: 0; }
+  .wiki-outline li { margin: 0 0 4px; }
+  .wiki-outline a { color: var(--text-subtle); }
+  .wiki-outline-h { font-weight: 600; color: var(--text-subtlest); margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+}
+/* Inbox: action items, grouped by page */
+.inbox-action-group { margin: 0 0 12px; }
+.inbox-action-page { font-size: 14px; font-weight: 600; margin: 8px 0 2px; }
+.inbox-action-items { list-style: none; padding: 0; margin: 0; }
+.inbox-action-items li { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; line-height: 20px; }
+.inbox-action-items input { margin: 0; transform: translateY(2px); }
+.inbox-overdue { font-weight: 600; color: var(--text); }
+/* /help/pages */
+.help-page h2 { font-size: 20px; margin: 28px 0 8px; }
+.help-page h3 { font-size: 15px; margin: 18px 0 4px; }
+.help-page p { margin: 0 0 6px; line-height: 22px; }
+.help-toc { margin: 8px 0 16px; }
+.help-example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 8px 0; }
+.help-type pre { margin: 0; padding: 8px 10px; background: var(--bg-sunken); border: 1px solid var(--border); border-radius: 4px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 19px; }
+.help-see { border: 1px solid var(--border); border-radius: 4px; padding: 8px 10px; min-width: 0; }
+.help-see .wiki-prose { margin-top: 0; font-size: 14px; }
+.help-label { font-size: 12px; font-weight: 600; color: var(--text-subtlest); margin: 0 0 4px; text-transform: uppercase; letter-spacing: .03em; }
+.help-fhir { color: var(--text-subtle); border-left: 2px solid var(--border-strong); padding-left: 8px; }
+@media (max-width: 720px) { .help-example { grid-template-columns: minmax(0, 1fr); } }

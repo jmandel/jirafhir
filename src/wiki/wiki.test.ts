@@ -63,7 +63,7 @@ describe("Markdown <-> sections", () => {
   });
   test("heading codes are case-insensitive; text with no headings is one summary", () => {
     expect(markdownToSections("## ROLES\n### x")[0].code).toBe("roles");
-    expect(markdownToSections("## FACTS\nx")[0].code).toBe("facts");
+    expect(markdownToSections("## PROPERTIES\nx")[0].code).toBe("properties");
     expect(markdownToSections("just text")).toEqual([{ code: "summary", markdown: "just text" }]);
     expect(markdownToSections("")).toEqual([]);
   });

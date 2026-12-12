@@ -11,14 +11,14 @@ import { MarkdownEditor } from "../MarkdownEditor";
 import { ViaAgent } from "../../agent/AgentMenu";
 import { useLive } from "../../live/client";
 import { viaOf } from "../../agent/model";
-
-export const SHOW_HISTORY = "stoke:show-history";
+import { FhirOnly } from "../../settings";
+import { fhirPageUrl } from "./PageHeader";
 
 /**
  * The Comments / History / All tabs under a detail page. `target` is the resource's reference ("Task/x").
  * `onRestore` offers "Restore this version" in History (the page refreshes itself from what it returns);
- * `lastSeen` marks versions saved by others since the person last looked. The header's ⋯ → History
- * (the SHOW_HISTORY event), or `?activity=history` in the URL, opens History and scrolls to it.
+ * `lastSeen` marks versions saved by others since the person last looked. `?activity=history` in the
+ * URL (the History link on event and track pages) opens History and scrolls to it.
  */
 export function Activity<T>({ kind, target, version, space, writable, onRestore, lastSeen }: { kind: Kind<T>; target: string; version?: string; space?: string; writable: boolean; onRestore?: (versionId: string) => Promise<unknown>; lastSeen?: string }) {
   const [tab, setTab] = useState<"all" | "comments" | "history">(kind.activity.comments ? "comments" : "history");
@@ -28,8 +28,6 @@ export function Activity<T>({ kind, target, version, space, writable, onRestore,
   useEffect(() => {
     const show = () => { setTab("history"); requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start" })); };
     if (wantHistory) show();
-    window.addEventListener(SHOW_HISTORY, show);
-    return () => window.removeEventListener(SHOW_HISTORY, show);
   }, [wantHistory, target]);
   return (
     <>
@@ -51,6 +49,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
   const me = useStore((s) => s.me);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setList(null); loadComments(target).then(setList).catch(() => setList([])); }, [target]);
@@ -98,7 +97,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
             {focused
               ? <MarkdownEditor autoFocus value={draft} onChange={setDraft} space={space} minRows={3} imageContext={target} placeholder="Add a comment… (# to reference an issue, @ to mention)" onSubmit={post} onCancel={() => { setFocused(false); setDraft(""); }} />
               : <textarea className="input" rows={1} placeholder="Add a comment…" value={draft} onFocus={() => setFocused(true)} readOnly />}
-            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim() || busy}>{busy ? "Saving…" : "Save"}</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save · saved as a FHIR Communication</span></div>}
+            {focused && <div className="row gap-sm"><button className="btn btn-primary btn-sm" onClick={post} disabled={!draft.trim() || busy}>{busy ? "Saving…" : "Save"}</button><button className="btn btn-sm" onClick={() => { setFocused(false); setDraft(""); }}>Cancel</button><span className="muted small">⌘↵ to save<FhirOnly> · saved as a FHIR Communication</FhirOnly></span></div>}
           </div>
         </div>
       )}
@@ -107,7 +106,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
             <div className="comment-head"><span><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /></span> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
-              {Number(c.raw?.meta?.versionId) > 1 && <> <Link className="muted small comment-edited" to={`/fhir?q=${encodeURIComponent(`Communication/${c.id}/_history`)}`} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; see every version`}>(edited)</Link></>}
+              {Number(c.raw?.meta?.versionId) > 1 && <> <button className="link-btn muted small comment-edited" aria-expanded={versionsOf === c.id} onClick={() => setVersionsOf(versionsOf === c.id ? null : c.id)} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; show every version`}>(edited)</button></>}
             </div>
             {edit?.id === c.id ? (
               <div>
@@ -118,6 +117,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
                 </div>
               </div>
             ) : <Markdown text={c.body} space={space} />}
+            {versionsOf === c.id && <CommentVersions id={c.id} space={space} />}
             {writable && c.author === me && edit?.id !== c.id && (
               <div className="comment-actions">
                 <button className="link-btn small" onClick={() => setEdit({ id: c.id, text: c.body })}>Edit</button> ·{" "}
@@ -151,7 +151,27 @@ export function useHistory<T>(kind: Kind<T>, target: string, version?: string, e
   return { versions, items };
 }
 
-const ProvLink = ({ id }: { id?: string }) => (id ? <> · <Link to={`/fhir?q=Provenance/${id}`} title="The Provenance resource recorded for this version">Provenance</Link></> : null);
+/** "Provenance" (with the FHIR mark): the record the proxy wrote for a version. FHIR details only. */
+const ProvLink = ({ id }: { id?: string }) => (id ? <FhirOnly> · <Link className="fhir-link" to={fhirPageUrl(`Provenance/${id}`)} title="The Provenance resource recorded for this version"><Icon name="fhir" size={12} /> Provenance</Link></FhirOnly> : null);
+
+/** An edited comment's earlier versions, newest first (opened from "(edited)"). */
+function CommentVersions({ id, space }: { id: string; space?: string }) {
+  const [versions, setVersions] = useState<any[] | null>(null);
+  useEffect(() => { loadVersions(`Communication/${id}`).then((vs) => setVersions([...vs].reverse())).catch(() => setVersions([])); }, [id]);
+  if (!versions) return <Spinner />;
+  return (
+    <div className="comment-versions">
+      <div className="small"><b>Earlier versions</b></div>
+      {versions.slice(1).map((v) => (
+        <div key={v.meta?.versionId} className="comment-version">
+          <div className="muted small">Version {v.meta?.versionId} · {timeAgo(v.meta?.lastUpdated)}</div>
+          <Markdown text={v.payload?.[0]?.contentString ?? ""} space={space} />
+        </div>
+      ))}
+      <FhirOnly><Link className="fhir-link small" to={fhirPageUrl(`Communication/${id}/_history`)}><Icon name="fhir" size={12} /> Every version as FHIR</Link></FhirOnly>
+    </div>
+  );
+}
 
 /** A list of field changes: "Status: To Do → Done", label chips, a description diff. */
 export function ChangeList({ changes }: { changes: Change[] }) {
@@ -211,7 +231,7 @@ export function History<T>({ kind, target, version, onRestore, lastSeen }: { kin
   };
   return (
     <div className="history">
-      <p className="muted small">Read from <code>GET {target}/_history</code>: {h.versions.length} version{h.versions.length === 1 ? "" : "s"}, diffed client-side.</p>
+      <p className="muted small">{h.versions.length} version{h.versions.length === 1 ? "" : "s"}<FhirOnly>, read from <Link className="fhir-link" to={fhirPageUrl(`${target}/_history`)}><Icon name="fhir" size={12} /> <code>GET {target}/_history</code></Link> and diffed in the browser</FhirOnly>.</p>
       {kind.activity.diff && h.versions.length > 1 && <Compare kind={kind} versions={h.versions} />}
       {h.items.map((it) => {
         const isNew = lastSeen != null && Number(it.versionId) > Number(lastSeen) && (it.who !== me || Boolean(it.via ?? prov.get(it.versionId)?.via));
@@ -220,7 +240,7 @@ export function History<T>({ kind, target, version, onRestore, lastSeen }: { kin
             ? <div className="row gap-sm restore-confirm"><span className="small">Write version {it.versionId} again as a new version?</span>
                 <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => restore(it.versionId)}>{busy ? "Restoring…" : "Restore"}</button>
                 <button className="btn btn-sm" onClick={() => setConfirm(null)}>Cancel</button></div>
-            : <button className="link-btn small" onClick={() => setConfirm(it.versionId)} title={`Make version ${it.versionId} current again (a new version; recorded as a restore in its Provenance)`}>Restore this version</button>
+            : <button className="link-btn small" onClick={() => setConfirm(it.versionId)} title={`Make version ${it.versionId} current again (saved as a new version)`}>Restore this version</button>
         ) : null;
         return <HistEntry key={it.versionId} kind={kind} item={it} prov={prov.get(it.versionId)} isNew={isNew} actions={actions} />;
       })}

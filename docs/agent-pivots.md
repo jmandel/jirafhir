@@ -8,9 +8,9 @@ From any object on the site, one control hands it to an agent: the agent gets a 
 
 ## Visual language
 
-- Every object's header row has a labeled **Agent ▾** button, between Edit and the ⋯ menu (`src/views/kit/PageHeader.tsx`). No icon-only control.
+- Every object's header row has a labeled **Agent ▾** button with the agent mark (a robot's head), always second to last, before **FHIR ▾** (`src/views/kit/PageHeader.tsx`). No icon-only control. The same mark marks "via agent" on writes, the Agent tokens page and "llms.txt for agents" in the footer. Agent ▾ stays when FHIR details are hidden.
 - The menu:
-  - **Copy agent onboarding prompt** (first; one click). It mints a token of the narrowest scope for the page (form, issue or space; a wiki, event or track page uses its space), valid 1 year, labeled "Agent (<page title>)", and copies the complete prompt with the token in it. Toast: "Copied onboarding prompt with a token for <scope> (valid 1 year)" with **Manage tokens**. Without an account it copies the prompt without a token and says to choose an account for write access; a page with no scope of its own (search without a space, the FHIR page, How it works) copies it without a token.
+  - **Copy agent onboarding prompt** (first; one click). It mints a token of the narrowest scope for the page (form, issue or space; a wiki, event or track page uses its space), valid 1 year, labeled "Agent (<page title>)", and copies the complete prompt with the token in it. Toast: "Copied onboarding prompt with a token for <scope> (valid 1 year)" with **Agent tokens**. Without an account it copies the prompt without a token and says to choose an account for write access; a page with no scope of its own (search without a space, the FHIR page, How it works) copies it without a token.
   - **Customize…**: the preview (scope, lifetime, label, subscription channel, presence, editable text), then Create token and copy.
   - Copy token only · Copy curl · Open llms.txt.
   - Keyboard: Enter or Space opens it with the first item focused; ↑ ↓ Home End move; Esc closes.

@@ -13,6 +13,7 @@ import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozeng
 import { searchTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
 import { HIT_KINDS, HitRow, useSiteSearch } from "./SiteSearch";
+import { FhirOnly, useShowFhir } from "../settings";
 
 function queryContext() {
   const s = getState();
@@ -35,6 +36,7 @@ export function SearchView() {
   const { query } = useLocation();
   const defaultQuery = "status != Done ORDER BY updated DESC";
   const q = query.get("q") ?? defaultQuery;
+  const fhirOn = useShowFhir();
   const [draft, setDraft] = useState(q);
   const [mode, setMode] = useState<"basic" | "query">(() => (localStorage.getItem("stoke.searchMode") as any) || "query");
   const [compiled, setCompiled] = useState<Compiled | null>(null);
@@ -156,17 +158,17 @@ export function SearchView() {
                 <button className="btn btn-primary" disabled={Boolean(preview.e)}>Search</button>
               </div>
               <div className="query-hint">
-                {preview.e ? <span className="err">⚠ {preview.e}</span> : <span className="muted">Type for suggestions (Ctrl+Space to show them) · Tab inserts · Enter searches · OR runs as parallel FHIR searches</span>}
+                {preview.e ? <span className="err">⚠ {preview.e}</span> : <span className="muted">Type for suggestions (Ctrl+Space to show them) · Tab inserts · Enter searches<FhirOnly> · OR runs as parallel FHIR searches</FhirOnly></span>}
               </div>
             </form>
           )}
-          {preview.c && <CompiledQuery c={preview.c} />}
+          {preview.c && <FhirOnly><CompiledQuery c={preview.c} /></FhirOnly>}
           {error && <div className="banner-error">{error}</div>}
           {textOf(q) && <OtherMatches text={textOf(q)!} />}
           <div className="results-head">
             {loading ? <Spinner /> : results && <span><b>{total ?? results.length}</b> issue{total === 1 ? "" : "s"}{results.length < (total ?? 0) ? `, showing ${results.length}` : ""}</span>}
             {!loading && results && ran && <span className="muted small" title={ran.fellBack ? "Too many matches to merge by id, so the single _filter search ran instead" : undefined}>
-              {" "}· {(ran.ms / 1000).toFixed(2)} s{compiled?.branches ? (ran.fellBack ? ` · ran as one _filter search` : ` · ${compiled.branches.length} searches merged in the browser`) : ""}
+              {" "}· {(ran.ms / 1000).toFixed(2)} s{compiled?.branches && fhirOn ? (ran.fellBack ? ` · ran as one _filter search` : ` · ${compiled.branches.length} searches merged in the browser`) : ""}
             </span>}
             <div className="grow" />
             {results && results.length > 0 && compiled && <ExportMenu compiled={compiled} q={q} />}
@@ -180,7 +182,7 @@ export function SearchView() {
           {results && !results.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3><p className="muted">Try one of the example searches.</p></div>}
           {writable && results && <BulkBar issues={results.map(latest).filter((i) => selection.sel.has(i.id))} onClear={selection.clear}
             onSaved={(saved) => { const by = new Map(saved.map((x) => [x.id, x])); setResults((r) => r && r.map((x) => by.get(x.id) ?? x)); }} />}
-          {next && <div className="center pad"><button className="btn" onClick={more}>Load more (follows the Bundle's next link)</button></div>}
+          {next && <div className="center pad"><button className="btn" onClick={more}>Load more</button></div>}
         </div>
       </div>
     </div>
@@ -263,6 +265,7 @@ function withOrder(q: string, field: string, dir: "asc" | "desc" | null) {
 /** Download every result (all pages) as CSV, or as the FHIR Bundle of Tasks. */
 function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
   const [busy, setBusy] = useState(false);
+  const fhirOn = useShowFhir();
   const users = useStore((s) => s.users);
   const sprintName = (id?: string) => (id ? Object.values(getState().data).flatMap((d) => d.sprints).find((s) => s.id === id)?.name ?? id : "");
   const fetchAll = async () => {
@@ -307,7 +310,7 @@ function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
     }
   };
   return (
-    <Picker options={[{ value: "csv", label: "CSV (all results)" }, { value: "bundle", label: "FHIR Bundle (JSON)" }]} search={false} onPick={go} className="btn btn-sm">
+    <Picker options={[{ value: "csv", label: "CSV (all results)" }, ...(fhirOn ? [{ value: "bundle", label: "FHIR Bundle (JSON)" }] : [])]} search={false} onPick={go} className="btn btn-sm">
       {busy ? "Exporting…" : "Export"} <Icon name="chevron" size={12} />
     </Picker>
   );
@@ -384,7 +387,7 @@ function NameFilter({ q, onSave, onClose }: { q: string; onSave: (name: string) 
           <label>Query</label>
           <code className="filter-query">{q}</code>
         </div>
-        <div className="modal-foot"><span className="muted small">Stored as a FHIR Basic resource (code = filter)</span><div className="grow" />
+        <div className="modal-foot"><FhirOnly><span className="muted small">Stored as a FHIR Basic resource (code = filter)</span></FhirOnly><div className="grow" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!name.trim()}>Save</button>
         </div>

@@ -17,6 +17,7 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import { imageFiles, pasteImages, type ImageTarget } from "../binary/upload";
 import { placeholderInsert } from "../binary/model";
+import { pageAssist, type EditorVocab } from "../blocks/editor";
 
 const theme = EditorView.theme({
   "&": { fontSize: "15px", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "4px", background: "var(--bg)", height: "100%" },
@@ -30,6 +31,18 @@ const theme = EditorView.theme({
   ".cm-ySelectionCaret": { borderLeftWidth: "2px" },
   ".cm-placeholder": { color: "var(--text-subtlest)" },
   ".cm-cursor": { borderLeftColor: "var(--text)" },
+  // Checks as you type (src/blocks/editor.ts): underlines that do not rely on colour alone (wavy for errors, dotted for warnings).
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy var(--red-strong)", textUnderlineOffset: "3px" },
+  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "underline dotted var(--text-subtle)", textDecorationThickness: "2px", textUnderlineOffset: "3px" },
+  ".cm-tooltip": { background: "var(--bg)", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "4px", fontSize: "13px" },
+  ".cm-tooltip-lint": { maxWidth: "460px" },
+  ".cm-diagnostic": { padding: "4px 8px", borderLeftWidth: "4px" },
+  ".cm-diagnostic-error": { borderLeftColor: "var(--red-strong)" },
+  ".cm-diagnostic-warning": { borderLeftColor: "var(--text-subtle)" },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": { background: "var(--selection)", color: "var(--text)" },
+  ".cm-completionDetail": { color: "var(--text-subtlest)", fontStyle: "normal", marginLeft: "8px" },
+  ".cm-help-info a": { color: "var(--blue)" },
+  ".cm-gutters": { display: "none" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { background: "var(--selection)" },
 });
 
@@ -50,7 +63,10 @@ const highlight = HighlightStyle.define([
 ]);
 
 /** `imageContext`: what pasted images belong to (the page, "Composition/<page id>"). */
-export function MarkdownSource({ ytext, awareness, label, onSave, imageContext }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string }) {
+/** `vocab`: what the page-block checks and completion know (src/blocks/editor.ts); read on each check. */
+export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab }) {
+  const vocabRef = useRef(vocab);
+  vocabRef.current = vocab;
   const host = useRef<HTMLDivElement>(null);
   const save = useRef(onSave);
   save.current = onSave;
@@ -107,6 +123,7 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext }
             },
           }),
           yCollab(ytext, awareness, { undoManager }),
+          ...pageAssist(() => vocabRef.current),
         ],
       }),
     });

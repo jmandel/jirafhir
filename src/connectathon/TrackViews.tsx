@@ -13,7 +13,8 @@ import { useTrack, type TrackBundle } from "./data";
 import { groupPeople, participantCount, type PersonEntry } from "./model";
 import { trackPageView } from "./pages";
 import { ExtLink, InlineLinks, TrackHead, fmtDay, trackUrl } from "./ui";
-import { stripHints, type Section } from "../wiki/model";
+import { sectionOf, stripHints, type Section } from "../wiki/model";
+import { PageBody, PropertyRows, pagePropsOf } from "../blocks/PageBody";
 import { editHref, pageHref } from "../wiki/api";
 import { spaceHome } from "../views/common";
 
@@ -84,23 +85,20 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;
   const links = v?.links ?? [];
-  const facts = v?.facts ?? [];
+  const props = page ? pagePropsOf(page.raw, sectionOf(page, "properties")?.markdown).filter((x) => x.text) : [];
+  const emails = leads.filter((l) => l.email).map((l) => l.email);
   return (
     <div className="page w-list cat-page-simple">
       <TrackHead space={space} event={t.event} current="overview" t={t} title={space.name}>
         {v?.summary && !sameText(v.summary, space.name) && <p className="cat-lede"><InlineLinks text={v.summary.replace(/\s*\n\s*/g, " ")} /></p>}
-        {(leads.length > 0 || links.length > 0 || facts.length > 0) && (
+        {(props.length > 0 || links.length > 0 || emails.length > 0) && (
           <dl className="cat-facts">
-            {leads.length > 0 && <>
-              <dt>{leads.length === 1 ? "Lead" : "Leads"}</dt>
-              <dd>{leads.map((l) => l.name).join(", ")}
-                {leads.some((l) => l.email) && <> <span className="cat-sep" aria-hidden>·</span> <a href={`mailto:${leads.filter((l) => l.email).map((l) => l.email).join(",")}`}>Email {leads.length === 1 ? "the lead" : "the leads"}</a></>}
-              </dd>
-            </>}
-            {facts.map(([k, val]) => <React.Fragment key={k}><dt>{k}</dt><dd>{val}</dd></React.Fragment>)}
-            {links.length > 0 && <>
+            <PropertyRows values={props} space={space.key} />
+            {(links.length > 0 || emails.length > 0) && <>
               <dt>Links</dt>
-              <dd>{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}</dd>
+              <dd>{links.map((x, i) => <React.Fragment key={i}>{i > 0 && <span className="cat-sep" aria-hidden> · </span>}<InlineLinks text={x} /></React.Fragment>)}
+                {emails.length > 0 && <>{links.length > 0 && <span className="cat-sep" aria-hidden> · </span>}<a href={`mailto:${emails.join(",")}`}>Email {emails.length === 1 ? "the lead" : "the leads"}</a></>}
+              </dd>
             </>}
           </dl>
         )}
@@ -115,7 +113,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
         </div>
 
         {!page && <p className="muted">This track has no track page yet.</p>}
-        {v?.description && <Markdown text={v.description} space={space.key} className="cat-body" />}
+        {v?.description && <PageBody markdown={v.description} page={page} space={space.key} className="cat-body" />}
 
         {v && v.roles.length > 0 && <>
           <h2 className="cat-h2">Roles</h2>
@@ -127,7 +125,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
           <ul className="cat-items">{v.scenarios.map((s, i) => <ScenarioItem key={i} s={s} space={space.key} />)}</ul>
         </>}
 
-        {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><Markdown text={stripHints(s.markdown)} space={space.key} /></React.Fragment>)}
+        {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><PageBody markdown={s.markdown} page={page} space={space.key} className="cat-body" /></React.Fragment>)}
 
 
         {page && (

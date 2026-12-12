@@ -5,6 +5,8 @@ import { formVersions, listResponses, validateResponse, type ValidationIssue } f
 import { formTitle, type Questionnaire, type QuestionnaireResponse } from "./model";
 import { ResponseView } from "./ResponseView";
 import { cellText, columnsFor, rowsFor, summarize, toCsv, type Column, type Row, type Summary } from "./summary";
+import { useShowFhir } from "../settings";
+import { Link } from "../router";
 
 export interface FormResponsesProps {
   /** Any version of the form; responses to every version with the same url are shown. */
@@ -190,6 +192,7 @@ function SummaryBody({ s, total, name, onOpen }: { s: Summary; total: number; na
 function OpenResponse({ qr, form, name, onClose, badge }: { qr: QuestionnaireResponse; form: Questionnaire; name: string; onClose: () => void; badge?: (qr: QuestionnaireResponse) => React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   const [check, setCheck] = useState<{ busy: boolean; issues?: ValidationIssue[]; error?: string }>({ busy: false });
+  const fhirOn = useShowFhir();
   useEffect(() => { setCheck({ busy: false }); ref.current?.focus(); ref.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [qr.id]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { const a = document.activeElement; if (e.key === "Escape" && (a === document.body || ref.current?.contains(a))) onClose(); };
@@ -204,18 +207,18 @@ function OpenResponse({ qr, form, name, onClose, badge }: { qr: QuestionnaireRes
   return (
     <section className="fr-open-panel" ref={ref} tabIndex={-1} aria-label={`Response by ${name}`}>
       <div className="fr-open-bar">
-        <span className="muted small mono">QuestionnaireResponse/{qr.id}</span>
+        {fhirOn ? <span className="muted small mono">QuestionnaireResponse/{qr.id}</span> : <Link to={`/responses/${qr.id}`} className="small">Response page</Link>}
         {badge?.(qr)}
         <div className="row gap-sm">
-          <button type="button" className="btn btn-sm" onClick={() => !check.busy && validate()} aria-busy={check.busy || undefined}>{check.busy ? "Checking…" : "Check against form ($validate)"}</button>
+          <button type="button" className="btn btn-sm" onClick={() => !check.busy && validate()} aria-busy={check.busy || undefined}>{check.busy ? "Checking…" : fhirOn ? "Check against form ($validate)" : "Check against the form"}</button>
           <button type="button" className="btn btn-sm" onClick={onClose}>Close</button>
         </div>
       </div>
       {check.error && <p className="ff-notice error" role="alert">Could not validate: {check.error}</p>}
       {check.issues && (
         <div className={`fb-check ${bad.length ? "bad" : "good"}`} role="status">
-          <b>FHIR server check against “{formTitle(form)}” version {form.version}:</b>{" "}
-          {check.issues.length === 0 ? "no problems." : <ul>{check.issues.map((i, n) => <li key={n}><b>{i.severity}</b> {i.message}{i.where ? <span className="muted mono small"> at {i.where}</span> : null}</li>)}</ul>}
+          <b>{fhirOn ? "FHIR server check" : "Server check"} against “{formTitle(form)}” version {form.version}:</b>{" "}
+          {check.issues.length === 0 ? "no problems." : <ul>{check.issues.map((i, n) => <li key={n}><b>{i.severity}</b> {i.message}{i.where && fhirOn ? <span className="muted mono small"> at {i.where}</span> : null}</li>)}</ul>}
         </div>
       )}
       <ResponseView response={qr} questionnaire={form} authorName={name} headingLevel={3} />

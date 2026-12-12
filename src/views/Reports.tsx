@@ -4,6 +4,7 @@ import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, taskToIssue, type Issue,
 import { useStore } from "../store";
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { SpaceHeader, useSpaceData } from "./common";
+import { FhirOnly, useShowFhir } from "../settings";
 
 // Theme colours (styles.css tokens), so the charts follow light and dark.
 const INK = "var(--text)", MID = "var(--chart-bar)", LIGHT = "var(--blue-subtle-2)", GRID = "var(--border)", MUTED = "var(--text-subtlest)";
@@ -36,7 +37,7 @@ export function Reports({ spaceKey }: { spaceKey: string }) {
           <Bars rows={COLUMNS.map((c) => ({ label: c.name, value: issues.filter((i) => i.column === c.id).length }))} />
         </div>
         <div className="report-card">
-          <h3>Resolutions <span className="muted small">· Done issues, by Task.status and statusReason</span></h3>
+          <h3>Resolutions <span className="muted small">· Done issues<FhirOnly>, by Task.status and statusReason</FhirOnly></span></h3>
           <Bars rows={RESOLUTIONS.map((r) => ({ label: r.name, value: issues.filter((i) => i.column === "done" && (i.resolution ?? "done") === r.id).length }))} />
         </div>
         <div className="report-card">
@@ -116,6 +117,7 @@ function CreatedResolved({ issues }: { issues: Issue[] }) {
  * GET Task/_history?_since=<sprint start> gives every version written during the sprint.
  */
 function Burndown({ sprint, issues }: { sprint: Sprint; issues: Issue[] }) {
+  const fhirOn = useShowFhir();
   const [versions, setVersions] = useState<Issue[] | null>(null);
   const startIso = sprint.start ?? new Date(Date.now() - 14 * 864e5).toISOString();
   useEffect(() => {
@@ -174,7 +176,7 @@ function Burndown({ sprint, issues }: { sprint: Sprint; issues: Issue[] }) {
         <text x={x(days)} y={H - 8} fontSize="11" fill={MUTED} textAnchor="end">{fmtDate(end.toISOString())}</text>
         {today < days && <line x1={x(today)} x2={x(today)} y1={pad.t} y2={H - pad.b} stroke={MID} />}
       </svg>
-      <div className="legend"><span><i className="line-solid" /> Remaining points ({remaining[remaining.length - 1] ?? 0} now)</span><span><i className="line-dashed" /> Guideline</span><span className="muted small">{versions.length} Task versions read from <code>Task/_history?_since=…</code>; unestimated issues count as 1 point</span></div>
+      <div className="legend"><span><i className="line-solid" /> Remaining points ({remaining[remaining.length - 1] ?? 0} now)</span><span><i className="line-dashed" /> Guideline</span><span className="muted small">{fhirOn ? <>{versions.length} Task versions read from <code>Task/_history?_since=…</code>; u</> : "U"}nestimated issues count as 1 point</span></div>
     </div>
   );
 }

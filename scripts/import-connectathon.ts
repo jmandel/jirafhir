@@ -32,6 +32,8 @@ import {
 } from "../src/connectathon/model";
 import { FORM_DATE } from "../src/connectathon/questionnaires";
 import { eventSections, homePage, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
+import { isTemplate, propsMarkdownOf, referencesOf, stampPage, templateIdOf } from "../src/blocks/stamp";
+import { propSchema } from "../src/blocks/properties";
 import { pageComposition } from "../src/wiki/model";
 import { stampNarrative } from "../src/narrative";
 import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
@@ -174,9 +176,14 @@ const page = (c: any, s: Partial<ImportSource>) => { const r = withSource(c, s);
 // Each event has its own "Track page" template; its track pages are copies of it, filled in. A page records the
 // template version it was copied from (the version the server will hold once this import has run).
 const tplVersion = new Map<string, number>();
+/** The event's window for track kickoff calls (the track-lead key date "Host your Track Kick Off Call"), for the template's Kickoff property. */
+const kickoffWindow = (() => {
+  const d = (eventJson.trackLeadKeyDates || []).find((x: any) => /kick ?off call/i.test(x.event ?? "") && x.dateRange?.length === 2);
+  return d ? { start: d.dateRange[0], end: d.dateRange[1] } : undefined;
+})();
 async function templateFor(eventId: string) {
   const id = trackTemplateId(eventId);
-  const t = page(pageComposition({ id, title: "Track page", space: eventId, type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate), author: IMPORTER, date: FORM_DATE }), { ...tplSource, note: "Track page template (headings and hints from templates.json)" });
+  const t = page(pageComposition({ id, title: "Track page", space: eventId, type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate, kickoffWindow), author: IMPORTER, date: FORM_DATE }), { ...tplSource, note: "Track page template (headings and hints from templates.json)" });
   const cur = await req("GET", `Composition/${id}`);
   const v = cur.ok ? Number(cur.json.meta.versionId) : 0;
   tplVersion.set(eventId, cur.ok && (!OVERWRITE && editedInApp(cur.json) || sameContent(cur.json, clean(t))) ? v : v + 1);
@@ -256,6 +263,31 @@ const tasks = issues.map((i) => withSource(issueToTask(i), i.source ? { url: i.s
 groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], issues.length, undefined, siaSrc));
 
 // Practitioners last-minute: source = first track page they lead; note lists their tracks.
+// Page blocks (src/blocks/stamp.ts): each page's properties (typed by its template's declarations),
+// action items, references and mentions, exactly as the proxy derives them on a write.
+{
+  const accounts = [...(await searchAll("Practitioner?_count=1000&_elements=id,name,extension")), ...people.values()];
+  const byHandle = new Map<string, string>();
+  for (const a of accounts) {
+    const name = a.name?.[0]?.text?.trim();
+    if (name) byHandle.set(name.toLowerCase(), a.id);
+    const login = (a.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
+    if (login) byHandle.set(login.toLowerCase(), a.id);
+    byHandle.set(a.id.toLowerCase(), a.id);
+  }
+  const person = (h: string) => byHandle.get(h.trim().replace(/^@/, "").toLowerCase());
+  for (const [k, p] of pages.entries()) {
+    const tplId = templateIdOf(p);
+    const tpl = tplId && pages.find((x) => x.id === tplId);
+    const links = referencesOf(p).flatMap((r) => {
+      const hit = r.kind === "template" ? pages.find((x) => isTemplate(x) && x.title === r.text && x.subject?.reference === p.subject?.reference)
+        : r.page ? pages.find((x) => !isTemplate(x) && x.title === r.page) : undefined;
+      return hit ? [{ type: r.type, target: `Composition/${hit.id}`, text: r.text }] : [];
+    });
+    pages[k] = stampPage(p, { schema: tpl ? propSchema(propsMarkdownOf(tpl)) : undefined, person, links, newId: (it) => new Bun.CryptoHasher("sha256").update(it.text).digest("hex").slice(0, 8) });
+  }
+}
+
 const practitioners = [...people.values()].map(({ _source, ...p }) => withSource({ ...p, telecom: p.telecom.length ? p.telecom : undefined, extension: p.extension }, { ..._source, note: `Track lead of: ${leadTracks.get(p.id)!.join(", ")}` }));
 
 // Order matters for referential integrity: people, spaces, pages, forms, responses, issues.

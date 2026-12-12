@@ -24,6 +24,12 @@ import { startSweeper } from "./src/binary/sweep";
 import { appBundle } from "./src/appBundle";
 import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
+import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
+import { renderBlocks } from "./src/blocks/render";
+import { spacesFromGroups, type IO } from "./src/blocks/resolve";
+import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
+import { renameRefs } from "./src/blocks/model";
+import { renamePropLabel } from "./src/blocks/properties";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -204,6 +210,12 @@ interface Write {
   lineage?: string;
   /** Set by the rules: others who wrote this version with the principal (co-editors), for the Provenance. */
   coauthors?: string[];
+  /**
+   * Set only by the proxy's page operations: this PUT of a published page (or its draft) changes
+   * only the Markdown the operation names ($tick: one action item's box; $rename: a property label
+   * or a renamed page's title in references). What it does, for the Provenance.
+   */
+  editing?: string;
 }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */
 interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" }
@@ -485,7 +497,7 @@ const RULES: Record<string, Rule> = {
       if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(page) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
       if (r.status !== "preliminary") throw new Denied(422, "A draft's status is preliminary", "invalid");
       for (const a of page.author || []) known.add(a.reference);
-    } else if (cur && !w.publishing) {
+    } else if (cur && !w.publishing && !w.editing) {
       throw new Denied(403, `A published page changes only by publishing its draft: PUT Composition/${draftIdOf(cur.id)} (draft-of Composition/${cur.id}), then POST Composition/${cur.id}/$publish`);
     } else if (!cur) {
       if (r.status !== "final") throw new Denied(422, "A new page's status is final (its drafts are preliminary)", "invalid");
@@ -511,7 +523,12 @@ const RULES: Record<string, Rule> = {
     }
     // Stamps: authors, attester, date, narrative.
     const now = new Date().toISOString();
-    if (!w.publishing) {
+    if (w.editing && !draft) {
+      // A page operation ($tick, $rename) on a published page: a new version by the principal, the authors kept.
+      r.author = [...new Set([...(cur?.author || []).map((a: any) => a.reference), `Practitioner/${who}`])].map((reference) => ({ reference }));
+      r.date = now;
+      r.attester = [{ mode: "official", time: now, party: { reference: `Practitioner/${who}` } }];
+    } else if (!w.publishing) {
       const prior = draft ? (cur?.author || []) : [];
       // A draft's co-editors (everyone who typed in its co-editing session) are its contributors too.
       w.coauthors = draft ? live.docs.contributorsOf(`Composition/${w.id}`).filter((c) => c !== who) : [];
@@ -524,6 +541,11 @@ const RULES: Record<string, Rule> = {
     if (draft && w.lineage) r.extension.push({ url: EXT_PAGE.lineage, valueString: w.lineage });
     if (!r.extension.length) delete r.extension;
     Object.assign(r, withNarrative(r));
+    // Page blocks (src/blocks/stamp.ts): properties, action items, references and mentions, derived
+    // from the Markdown on every write. A new draft keeps its page's action item ids.
+    const stamped = await stampPage(r, cur ?? page);
+    for (const k of Object.keys(r)) delete r[k];
+    Object.assign(r, stamped);
     // Publishing a track's home page: its sign-up form follows the page's roles and scenarios.
     if (w.publishing && category(r).includes('|home"') && spaceKindOf(g) === "track") {
       const q = await read(`Questionnaire/${participationId(g.id)}`);
@@ -689,6 +711,8 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
     ],
     // A publish names the draft version it came from (a display: HAPI drops versions from references).
     ...(w?.publishing ? { entity: [{ role: "source", what: { display: `draft ${w.publishing.draft}` } }] } : {}),
+    // A page operation says what it changed ("tick: …", "rename …").
+    ...(w?.editing ? { reason: [{ text: w.editing.slice(0, 500) }] } : {}),
     // A restore names the version it brings back.
     ...(w?.restoreFrom ? { entity: [{ role: "source", what: { reference: `${w.type}/${w.id}/_history/${w.restoreFrom}`, display: `version ${w.restoreFrom}` } }] } : {}),
   };
@@ -939,6 +963,170 @@ async function pruneDraftHistory(draft: any) {
   }
 }
 
+/** Page blocks: what the proxy derives from a page's Markdown on every write (src/blocks/stamp.ts). */
+// Its lookups (the template, linked pages and forms, accounts) come through the read cache: it runs on every
+// draft save too ($render?draft=true reads draft properties), so it must not cost HAPI reads each time.
+const stampPage = pageStamper((path) => readCached(path));
+
+/**
+ * Reads for $render, as any reader: through the read cache, like a GET from the browser. The
+ * accounts and spaces it needs are read the same way (one search each, cached until a write).
+ */
+const renderIO: IO = {
+  async get(path: string) {
+    const deps = cacheOn ? depsOf(path) : undefined;
+    const load = async () => { const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } }); return { status: r.status, headers: [] as [string, string][], body: await r.text() }; };
+    // The proxy's own key space (browser answers under the same path are kept gzipped).
+    const v = deps ? (await cache.get(`internal\n${path}`, deps, load)).value : await load();
+    if (v.status >= 400) throw new Error(`${path}: HTTP ${v.status}`);
+    return JSON.parse(v.body ?? "null");
+  },
+};
+
+/**
+ * GET or POST Composition/<id>/$render[?draft=true]: the page's live lists and transclusions,
+ * resolved by the same code the browser runs (src/blocks/render.ts), as the caller sees them.
+ * Answers a Parameters: one `embed` per list (kind, the query as written, each FHIR search run,
+ * total, truncated, columns, rows with each cell's text) and one `transclusion` per ![[…]] (the
+ * reference, the page it resolved to, the section's Markdown, or why it is missing).
+ */
+async function renderPage(pageId: string, draft: boolean, p: Principal): Promise<Response> {
+  const c = await renderIO.get(`Composition/${draft ? draftIdOf(pageId) : pageId}`).catch(() => undefined);
+  if (!c || !isPageResource(c)) throw new Denied(404, `Composition/${pageId}${draft ? " has no draft" : " is not a wiki page"}`, "not-found");
+  const [groups, practs] = await Promise.all([
+    renderIO.get(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
+    renderIO.get(`Practitioner?_elements=id,name,extension&_count=2000`),
+  ]);
+  const users = (practs.entry || []).map((e: any) => ({ id: e.resource.id, name: e.resource.name?.[0]?.text ?? e.resource.id, login: (e.resource.extension || []).find((x: any) => x.url === EXT.githubLogin)?.valueString }));
+  const page = compositionToPage(c);
+  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), users, me: p.practitioner };
+  const out = await renderBlocks(compositionMarkdown(c), c, ctx, renderIO);
+  const str = (name: string, v?: string) => (v == null ? [] : [{ name, valueString: v }]);
+  return fhirResponse({
+    resourceType: "Parameters",
+    parameter: [
+      { name: "page", valueReference: { reference: `Composition/${c.id}`, display: c.title } },
+      ...out.embeds.map(({ embed, result }) => ({
+        name: "embed", part: [
+          { name: "kind", valueCode: embed.kind }, ...str("query", embed.body),
+          ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
+          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated },
+          ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),
+          ...result.columns.map((col) => ({ name: "column", valueString: col.label })),
+          ...result.rows.map((row) => ({ name: "row", part: [
+            { name: "resource", valueReference: { reference: row.ref } }, { name: "link", valueString: `${PUBLIC_URL}${row.href}` },
+            ...result.columns.map((col) => ({ name: "cell", part: [{ name: "column", valueString: col.label }, { name: "text", valueString: row.cells[col.id]?.text ?? "" }, ...(row.cells[col.id]?.problem ? [{ name: "problem", valueString: row.cells[col.id]!.problem }] : [])] })),
+          ] })),
+        ],
+      })),
+      ...out.transclusions.map((t) => ({
+        name: "transclusion", part: [
+          { name: "ref", valueString: t.ref }, ...(t.target ? [{ name: "target", valueReference: { reference: t.target, display: t.title } }] : []),
+          ...(t.markdown != null ? [{ name: "markdown", valueMarkdown: t.markdown }] : []), ...str("missing", t.missing),
+        ],
+      })),
+      ...(out.skipped ? [{ name: "note", valueString: `${out.skipped} more lists were not run (at most 12 per page)` }] : []),
+    ],
+  }, 200, new Headers({ "content-type": "application/fhir+json" }));
+}
+const pageLinksOf = (c: any) => (c?.extension || []).filter((e: any) => e.url === EXT.link).map((e: any) => ({
+  type: e.extension?.find((x: any) => x.url === "type")?.valueCode ?? "", target: e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference ?? "", text: e.extension?.find((x: any) => x.url === "text")?.valueString,
+}));
+
+/** A section tree with one Markdown edit applied to the first section it changes. */
+function editSections(sections: any[], edit: (md: string) => string | undefined): any[] | undefined {
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i];
+    const md = (s.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown;
+    const next = md != null ? edit(md) : undefined;
+    if (next != null && next !== md) {
+      const copy = structuredClone(sections);
+      copy[i].extension = copy[i].extension.map((e: any) => (e.url === EXT_PAGE.markdown ? { ...e, valueMarkdown: next } : e));
+      return copy;
+    }
+    if (s.section) { const sub = editSections(s.section, edit); if (sub) { const copy = structuredClone(sections); copy[i].section = sub; return copy; } }
+  }
+}
+/** Every section's Markdown edited (for renames, which may touch many lines). */
+function editAllSections(sections: any[], edit: (md: string) => string): any[] {
+  return sections.map((s) => ({
+    ...s,
+    ...(s.extension ? { extension: s.extension.map((e: any) => (e.url === EXT_PAGE.markdown ? { ...e, valueMarkdown: edit(e.valueMarkdown ?? "") } : e)) } : {}),
+    ...(s.section ? { section: editAllSections(s.section, edit) } : {}),
+  }));
+}
+const paramOf = (body: any, name: string) => (body?.parameter || []).find((x: any) => x.name === name);
+
+/**
+ * POST Composition/<id>/$tick { item: <action item id>, done: true|false }: tick (or untick) one
+ * action item's box from the reader view. The page's Markdown is the source, so this rewrites that
+ * one line: in the published page (a new version, under the normal rules; the Provenance says what
+ * was ticked) and, when the page has a draft with the same line, in the draft too, in one
+ * transaction. Co-editors see the draft change arrive like any outside edit and merge it.
+ */
+async function tickItem(pageId: string, body: any, p: Principal): Promise<Response> {
+  if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before ticking an item", "login");
+  const item = paramOf(body, "item")?.valueString, done = paramOf(body, "done")?.valueBoolean;
+  if (!item || typeof done !== "boolean") throw new Denied(400, "$tick takes a Parameters with item (valueString: the action item's id) and done (valueBoolean)", "invalid");
+  const page = await read(`Composition/${pageId}`);
+  if (!page || !isPageResource(page) || isDraft(page)) throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
+  const it = actionsOf(page).find((x) => x.id === item);
+  if (!it) throw new Denied(404, `Composition/${pageId} has no action item ${item}`, "not-found");
+  const what = `${done ? "tick" : "untick"}: ${it.text}`;
+  const writes: Write[] = [];
+  const nextPage = editSections(page.section || [], (md) => tickInMarkdown(md, it.text, done));
+  if (nextPage) { const { meta: _m, ...rest } = page; writes.push({ method: "PUT", type: "Composition", id: pageId, resource: { ...rest, section: nextPage }, ifMatch: `W/"${page.meta.versionId}"`, editing: what }); }
+  const draft = await read(`Composition/${draftIdOf(pageId)}`);
+  const nextDraft = draft && editSections(draft.section || [], (md) => tickInMarkdown(md, it.text, done));
+  if (draft && nextDraft) { const { meta: _m, ...rest } = draft; writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: { ...rest, section: nextDraft }, ifMatch: `W/"${draft.meta.versionId}"`, editing: what }); }
+  if (!writes.length) return fhirResponse(page, 200, new Headers({ "content-type": "application/fhir+json" }));
+  const res = await send(writes, p, false);
+  if (!res.ok) return res;
+  return fhirResponse(await read(`Composition/${pageId}`), 200, new Headers({ "content-type": "application/fhir+json" }));
+}
+
+/**
+ * POST Composition/<id>/$rename, one transaction:
+ *   { property: <old key>, to: <new key> }  on a template: renames the declared key there and on
+ *       every page made from it (published version and draft);
+ *   { title: <old title> }                  on a page: rewrites [[old title…]] and ![[old title…]]
+ *       to the page's current title on every page that refers to it (Composition?link-target=).
+ * Answers with the number of pages changed.
+ */
+async function renamePages(id: string, body: any, p: Principal): Promise<Response> {
+  if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before renaming", "login");
+  const c = await read(`Composition/${id}`);
+  if (!c || !isPageResource(c) || isDraft(c)) throw new Denied(404, `Composition/${id} is not a wiki page`, "not-found");
+  const prop = paramOf(body, "property")?.valueString, to = paramOf(body, "to")?.valueString, title = paramOf(body, "title")?.valueString;
+  let targets: any[] = [], edit: (md: string) => string, what: string;
+  const search = async (q: string) => ((await read(q))?.entry || []).map((e: any) => e.resource);
+  if (prop && to) {
+    if (pageTypeOf(c) !== "wiki-template") throw new Denied(422, "Renaming a property is done on the template that declares it", "invalid");
+    const pages = await search(`Composition?from-template:below=${encodeURIComponent(`Composition/${id}/_history/`)}&_count=500`);
+    const drafts = pages.length ? await search(`Composition?_id=${pages.map((x: any) => draftIdOf(x.id)).join(",")}&_count=500`) : [];
+    const tplDraft = await read(`Composition/${draftIdOf(id)}`);
+    targets = [c, ...(tplDraft ? [tplDraft] : []), ...pages, ...drafts];
+    edit = (md) => renamePropLabel(md, prop, to);
+    what = `rename property ${prop} to ${to}`;
+  } else if (title) {
+    const refs = await search(`Composition?link-target=Composition/${id}&_count=500`);
+    targets = refs.filter((x: any) => x.id !== id);
+    edit = (md) => renameRefs(md, title, c.title);
+    what = `rewrite references to “${title}” as “${c.title}”`;
+  } else throw new Denied(400, "$rename takes property and to (on a template), or title (the page's old title)", "invalid");
+  const writes: Write[] = [];
+  // Drafts copy their page's from-template, so the search may find one twice.
+  targets = [...new Map(targets.map((t) => [t.id, t])).values()];
+  for (const t of targets) {
+    const next = editAllSections(t.section || [], edit);
+    if (JSON.stringify(next) === JSON.stringify(t.section || [])) continue;
+    const { meta: _m, ...rest } = t;
+    writes.push({ method: "PUT", type: "Composition", id: t.id, resource: { ...rest, section: next }, ifMatch: `W/"${t.meta.versionId}"`, editing: what });
+  }
+  if (writes.length) { const res = await send(writes, p, false); if (!res.ok) return res; }
+  return fhirResponse({ resourceType: "Parameters", parameter: [{ name: "changed", valueInteger: writes.length }] }, 200, new Headers({ "content-type": "application/fhir+json" }));
+}
+
 /** Send a FHIR response to the browser, with server URLs rewritten to point back through this proxy. */
 function fhirResponse(body: any, status: number, headers = new Headers()) {
   const out = new Headers();
@@ -996,6 +1184,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
   const refuse = (status: number, code: string, text: string, path?: string) => fhirResponse(outcome(code, text, path), status, new Headers({ "content-type": "application/fhir+json" }));
+  const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
   // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
   if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
   // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
@@ -1003,6 +1192,14 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   try { p = await principal(req); } catch (e) {
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
+  }
+  // Page blocks: $render (read-only, GET or POST) answers here; $tick and $rename are writes, below.
+  if (pageOp?.[2] === "render" && (req.method === "GET" || req.method === "POST")) {
+    try { return await renderPage(pageOp[1], /(^|&)draft=true(&|$)/.test(pageOp[3] ?? ""), p); } catch (e) {
+      if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+      console.error("$render failed:", (e as Error)?.message);
+      return refuse(500, "exception", "The page could not be rendered");
+    }
   }
   // Subscriptions (writes and $status/$events/$binding-token) and SubscriptionTopic reads: src/live/server.
   const liveResponse = await live.route(req, path, p, clientIp(req), lease);
@@ -1050,6 +1247,14 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("publish refused after an error:", (e as Error)?.message);
         return refuse(500, "exception", "The publish could not be checked, so it was refused; nothing was saved");
+      }
+    }
+    // Page operations that write: one action item's box, renames across pages.
+    if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename")) {
+      try { return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
+        if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
+        console.error(`$${pageOp[2]} refused after an error:`, (e as Error)?.message);
+        return refuse(500, "exception", `The ${pageOp[2]} could not be checked, so it was refused; nothing was saved`);
       }
     }
     // $validate only reads, so anyone may ask whether a resource conforms (POST Task/$validate?profile=…).
