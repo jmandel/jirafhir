@@ -33,7 +33,7 @@ export async function resolveTransclusions(ts: Transclusion[], pageRaw: any, io:
   const get = async (path: string) => ((await io.get(path))?.entry || []).map((e: any) => e.resource).filter(notDraft);
   const [byIds, byTitles] = await Promise.all([
     ids.length ? get(`Composition?_id=${ids.join(",")}&_count=${ids.length}`) : [],
-    titles.length ? get(`Composition?title:exact=${titles.map((t) => enc(t).replace(/%2C/g, "\\,")).join(",")}&type=${enc(`${CS_WIKI}|wiki-page`)},${enc(`${CS_WIKI}|wiki-template`)}&status=final,amended&_count=50`) : [],
+    titles.length ? get(`Composition?title:exact=${titles.map((t) => enc(t).replace(/%2C/g, "%5C,")).join(",")}&type=${enc(`${CS_WIKI}|wiki-page`)},${enc(`${CS_WIKI}|wiki-template`)}&status=final,amended&_count=50`) : [],
   ]);
   const space = pageRaw?.subject?.reference;
   return list.map((t) => {

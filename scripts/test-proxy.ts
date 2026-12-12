@@ -143,6 +143,24 @@ expect("link an issue to a non-issue resource", r.status, 200, r.json);
 const inward = (await req(null, "GET", `Task?link-target=Group/smart-imaging-2027-01-track&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
 assert("Task?link-target= finds it", (inward.entry || []).some((e: any) => e.resource.id === t1.id), `${inward.total ?? inward.entry?.length} found`);
 
+// ---- search by POST (the query language's merge step: an id list too long for a URL) ----
+console.log("# Search by POST");
+{
+  const ids = ((await req(null, "GET", "Task?_count=1000&_elements=id")).json.entry || []).map((e: any) => e.resource.id);
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  const viaGet = (await req(null, "GET", `Task?_id=${ids.slice(0, 5).join(",")}&_sort=_id&_elements=id`)).json;
+  const viaPost = await req(null, "POST", "Task/_search", `_id=${ids.slice(0, 5).join(",")}&_sort=_id&_elements=id`, form);
+  expect("POST Task/_search with a form body: 200", viaPost.status, 200, viaPost.json);
+  assert("…the same entries as the GET", JSON.stringify(viaPost.json?.entry?.map((e: any) => e.resource.id)) === JSON.stringify(viaGet.entry?.map((e: any) => e.resource.id)), `${viaPost.json?.entry?.length} vs ${viaGet.entry?.length}`);
+  // Hundreds of fake ids (a ~15 kB request line): every real one still comes back.
+  const many = [...ids, ...Array.from({ length: 400 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`)];
+  const big = await req(null, "POST", "Task/_search", `_id=${many.join(",")}&_count=1000&_elements=id`, form);
+  expect("…with an id list too long for a URL", big.status, 200, big.json);
+  assert("…finds every real one", (big.json?.entry || []).length === ids.length, `${big.json?.entry?.length} of ${ids.length}`);
+  expect("…a FHIR JSON body is refused", (await req(null, "POST", "Task/_search", { resourceType: "Parameters" })).status, 415);
+  expect("…a bad token is refused there too", (await req(null, "POST", "Task/_search", "_id=x", { ...form, authorization: "Bearer jft_bogus" })).status, 401);
+}
+
 // ---- what is refused ----
 console.log("# Refused");
 expect("no account", (await req(null, "PUT", `Task/${t1.id}`, cur)).status, 401);
@@ -501,6 +519,17 @@ console.log("# Wiki pages");
   assert("…the draft stays, untouched (it is the shared working copy; publishing is a snapshot)", kept?.meta?.versionId === dr.meta.versionId, `${kept?.meta?.versionId} vs ${dr.meta.versionId}`);
   const pp = (await provFor(`Composition/${pg.id}`)).find((p: any) => p.target[0].reference.endsWith("/_history/2"));
   assert("…one Provenance names the publisher and each contributor", pp && pp.agent.map((x: any) => x.who.reference).join() === [C, B, A].map((x) => `Practitioner/${x}`).join(), JSON.stringify(pp?.agent?.map((x: any) => x.who.reference)));
+  // The draft's earlier versions are expunged on publish; its current version stays (and stays readable).
+  // (It runs just after the publish is answered.)
+  let draftHistory: any;
+  for (let i = 0; i < 50; i++) {
+    draftHistory = (await req(null, "GET", `Composition/${draftId}/_history?_since=1970-01-01T00:00:00Z`, undefined, { "cache-control": "no-cache" })).json;
+    if ((draftHistory.entry || []).length <= 1) break;
+    await new Promise((res) => setTimeout(res, 200));
+  }
+  assert("…the draft keeps only its current version", (draftHistory.entry || []).length === 1 && draftHistory.entry[0].resource?.meta?.versionId === dr.meta.versionId, `${(draftHistory.entry || []).map((e: any) => e.resource?.meta?.versionId).join(",")} (current ${dr.meta.versionId})`);
+  expect("…an earlier draft version is gone", (await req(null, "GET", `Composition/${draftId}/_history/1`, undefined, { "cache-control": "no-cache" })).status, 404);
+  expect("…the draft is still readable", (await req(null, "GET", `Composition/${draftId}`)).status, 200);
   await new Promise((res) => setTimeout(res, 1100)); // Provenance.recorded is to the millisecond; keep the next save clearly after the publish
   r = await req(B, "PATCH", `Composition/${draftId}`, [{ op: "replace", path: "/title", value: "Edited again by B" }], { "content-type": "application/json-patch+json", "if-match": `W/"${dr.meta.versionId}"` });
   expect("keep editing the same draft after publishing", r.status, 200, r.json);

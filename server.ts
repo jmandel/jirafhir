@@ -23,6 +23,7 @@ import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimi
 import { startSweeper } from "./src/binary/sweep";
 import { appBundle } from "./src/appBundle";
 import { stampNarrative } from "./src/narrative";
+import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
@@ -33,12 +34,14 @@ import { renamePropLabel } from "./src/blocks/properties";
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
+// Every call to HAPI is counted and timed against the request that made it (src/opsMetrics.ts, /ops/stats).
+globalThis.fetch = countingFetch(UPSTREAM, globalThis.fetch);
 const GH_ID = process.env.GITHUB_CLIENT_ID;
 const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
 /** GET /fhir answers, kept until a write could change them (src/readCache.ts). READ_CACHE_MB=0 turns it off. */
-const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20 });
+const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20, warm: process.env.READ_CACHE_WARM !== "0" });
 const cacheOn = process.env.READ_CACHE_MB !== "0";
 
 
@@ -231,10 +234,38 @@ function parseUrl(method: string, url: string): Pick<Write, "type" | "id"> {
   return { type: m[1], id: m[2] };
 }
 
-async function current(w: Write) {
+/**
+ * A resource read for the proxy's own checks, through the read cache (src/readCache.ts): as current
+ * as HAPI for everything written through the proxy (writes drop what they may change before they are
+ * answered), and within the backstop's few seconds for writes made around it. The text is kept as
+ * HAPI sent it and parsed on each use, so callers get their own copy. `fresh` goes to HAPI.
+ */
+async function readCached(path: string, fresh = false): Promise<any> {
+  const deps = cacheOn && !fresh ? depsOf(path) : undefined;
+  const load = async () => {
+    const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+    return { status: r.status, headers: [] as [string, string][], body: await r.text() };
+  };
+  const value = deps ? (await cache.get(`internal\n${path}`, deps, load)).value : await load();
+  return value.status === 200 && value.body ? JSON.parse(value.body) : undefined;
+}
+/** The newest version of each resource the proxy has written (so a late answer can't put back an older one). */
+const primed = new Map<string, number>();
+/** After a write: what HAPI answered with is the current version, for the next write's checks (a co-edited draft saved every few seconds). */
+function primeCurrent(resource: any) {
+  if (!cacheOn || !resource?.resourceType || !resource.id) return;
+  const ref = `${resource.resourceType}/${resource.id}`, v = Number(resource.meta?.versionId);
+  if (!(v > (primed.get(ref) ?? 0))) return;
+  primed.set(ref, v);
+  if (primed.size > 20_000) primed.delete(primed.keys().next().value!);
+  const deps = depsOf(ref);
+  if (deps) cache.put(`internal\n${ref}`, deps, { status: 200, headers: [], body: JSON.stringify(resource) });
+}
+
+/** The version a PUT or DELETE replaces (`fresh`: from HAPI itself, after a conflict). */
+async function current(w: Write, fresh = false) {
   if (w.method === "POST") return undefined;
-  const r = await fetch(`${UPSTREAM}/${w.type}/${w.id}`, { headers: { accept: "application/fhir+json" } });
-  return r.ok ? r.json() : undefined;
+  return readCached(`${w.type}/${w.id}`, fresh);
 }
 
 /** A space Group minus its issue counter and members, with keys sorted, so two versions can be compared. */
@@ -444,7 +475,7 @@ const RULES: Record<string, Rule> = {
     // The space: an existing space Group, never changed.
     const subject = r.subject?.reference ?? "";
     if (cur && subject !== cur.subject?.reference) throw new Denied(403, `A page's space (subject) cannot change (${cur.subject?.reference})`);
-    const g = /^Group\/[A-Za-z0-9.-]{1,64}$/.test(subject) ? await read(subject) : undefined;
+    const g = /^Group\/[A-Za-z0-9.-]{1,64}$/.test(subject) ? await readCached(subject) : undefined;
     if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `A page's subject must be a space Group (got ${subject || "none"})`, "invalid");
     const category = (c: any) => JSON.stringify((c?.category || []).flatMap((cc: any) => (cc.coding || []).map((x: any) => `${x.system}|${x.code}`)).sort());
     const draft = isDraft(r);
@@ -460,7 +491,7 @@ const RULES: Record<string, Rule> = {
       const pageRef = r.extension.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference ?? "";
       if (cur && pageRef !== cur.extension?.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference) throw new Denied(403, "A draft's draft-of cannot change");
       const pageId = refId(pageRef, "Composition");
-      page = pageId ? await read(`Composition/${pageId}`) : undefined;
+      page = pageId ? await readCached(`Composition/${pageId}`) : undefined;
       if (!page || isDraft(page)) throw new Denied(422, `draft-of must point at a page (got ${pageRef || "nothing"})`, "invalid");
       if (w.id !== draftIdOf(page.id)) throw new Denied(422, `The draft of Composition/${page.id} is Composition/${draftIdOf(page.id)}; write it with PUT`, "invalid");
       if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(page) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
@@ -485,7 +516,7 @@ const RULES: Record<string, Rule> = {
       let at = refId(parentRef, "Composition");
       for (let depth = 0; at; depth++) {
         if (at === self || depth > 50) throw new Denied(422, `parent-page ${parentRef} would make a cycle`, "invalid");
-        const p = await read(`Composition/${at}`);
+        const p = await readCached(`Composition/${at}`);
         if (!p || isDraft(p) || p.subject?.reference !== subject) throw new Denied(422, `parent-page must be another page in the same space (got ${parentRef})`, "invalid");
         at = refId(p.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference, "Composition");
       }
@@ -696,9 +727,9 @@ const agents = agentAuth({
 });
 
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
-async function buildTransaction(writes: Write[], p: Principal) {
+async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   const who = p.practitioner, agent = p.agent;
-  await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
+  await Promise.all(writes.map(async (w) => { w.current = await current(w, fresh); }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
@@ -794,7 +825,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // else took that number first (409), build the transaction again from fresh reads.
   let r: Response, res: any, sent: any, checked: Write[] = [];
   for (let tries = 0; ; tries++) {
-    const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p);
+    const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
     sent = tx; checked = c;
     r = await fetch(UPSTREAM, {
       method: "POST",
@@ -816,6 +847,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
   cache.wroteResources(cacheWrites(sent, res, checked));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
+  if (single) primeCurrent(res.entry?.[0]?.resource);
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -853,7 +885,9 @@ function cacheWrites(tx: any, res: any, checked: Write[]) {
     const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
     let after = method === "DELETE" ? undefined : e.resource;
     let unresolved = false;
-    if (after && /urn:uuid:/.test(JSON.stringify(after))) {
+    // Only a transaction that creates something has urn:uuid references to resolve (a co-edit save, a
+    // PUT of a whole page, has none: no need to serialise it again here).
+    if (after && created.size && /urn:uuid:/.test(JSON.stringify(after))) {
       after = JSON.parse(JSON.stringify(after).replace(/urn:uuid:[0-9a-f-]{36}/g, (u) => { const r = created.get(u); if (!r) unresolved = true; return r ?? u; }));
     }
     const prev = before.get(`${type}/${id}`);
@@ -878,17 +912,69 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   if (v && v !== draft.meta?.versionId) throw new Denied(409, `The draft has changed: version ${draft.meta?.versionId} is current, not ${v}`, "conflict");
   // Who wrote the draft since the page's last version: the agents of the draft's Provenance since then.
   const since = new Date(page.meta?.lastUpdated ?? 0).toISOString();
-  const provs = await read(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_count=1000`);
-  const contributors = [...new Set((provs?.entry || []).flatMap((e: any) => (e.resource?.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
+  // Every page of them: a long co-editing session saves the draft thousands of times.
+  const provs = await readAll(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_elements=agent&_count=1000`);
+  const contributors = [...new Set(provs.flatMap((r: any) => (r.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
   const res = await send([
     { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
   ], p, true);
-  if (res.ok) live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
+  if (res.ok) {
+    live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
+    void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
+  }
   return res;
 }
 
+/** Every resource a search finds, following HAPI's next links. */
+async function readAll(path: string): Promise<any[]> {
+  const out: any[] = [];
+  let b = await read(path);
+  for (let pages = 0; b && pages < 200; pages++) {
+    for (const e of b.entry || []) if (e.search?.mode !== "include" && e.resource) out.push(e.resource);
+    const next = b.link?.find((l: any) => l.relation === "next")?.url;
+    b = next ? await read(next.replace(/^.*?\/fhir\/?/, "")) : undefined;
+  }
+  return out;
+}
+
+/**
+ * After a publish: the draft's earlier versions are dropped from HAPI ($expunge with
+ * expungePreviousVersions), keeping its current version, which the page now copies. A co-edited page
+ * saves its draft every few seconds, so without this each session leaves thousands of versions. The
+ * publish's Provenance has already named everyone who wrote the draft since the last publish; the
+ * draft's own Provenance records stay. It runs after the publish is answered (340 versions took
+ * ~0.5 s on the 2 vCPU clone); a failure is logged, never the publisher's problem.
+ */
+async function pruneDraftHistory(draft: any) {
+  const t0 = performance.now();
+  let total = 0;
+  try {
+    // In batches: HAPI loads the versions it expunges into its heap (8,572 in one call ran its 1 GB heap out).
+    for (let round = 0; round < 1000; round++) {
+      const r = await fetch(`${UPSTREAM}/Composition/${draft.id}/$expunge`, {
+        method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
+        body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungePreviousVersions", valueBoolean: true }, { name: "limit", valueInteger: EXPUNGE_BATCH }] }),
+      });
+      const out: any = await r.json().catch(() => undefined);
+      if (!r.ok) { console.error(`publish: expunging the history of Composition/${draft.id} failed after ${total}: HTTP ${r.status} ${JSON.stringify(out?.issue?.[0]?.diagnostics ?? "").slice(0, 200)}`); break; }
+      const n = Number(out?.parameter?.find((x: any) => x.name === "count")?.valueInteger ?? 0);
+      total += n;
+      if (n < EXPUNGE_BATCH) break;
+    }
+    // Its _history (and anything else about this draft) changes; the current version does not.
+    cache.wroteResources([{ type: "Composition", id: draft.id, before: draft, after: draft }]);
+    console.log(`publish: expunged ${total} earlier versions of Composition/${draft.id} in ${Math.round(performance.now() - t0)} ms`);
+  } catch (e) {
+    console.error(`publish: expunging the history of Composition/${draft.id} failed after ${total}: ${(e as Error)?.message}`);
+  }
+}
+/** Versions per $expunge call. */
+const EXPUNGE_BATCH = 500;
+
 /** Page blocks: what the proxy derives from a page's Markdown on every write (src/blocks/stamp.ts). */
-const stampPage = pageStamper(read);
+// Its lookups (the template, linked pages and forms, accounts) come through the read cache: it runs on every
+// draft save too ($render?draft=true reads draft properties), so it must not cost HAPI reads each time.
+const stampPage = pageStamper((path) => readCached(path));
 
 /**
  * Reads for $render, as any reader: through the read cache, like a GET from the browser. The
@@ -898,9 +984,10 @@ const renderIO: IO = {
   async get(path: string) {
     const deps = cacheOn ? depsOf(path) : undefined;
     const load = async () => { const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } }); return { status: r.status, headers: [] as [string, string][], body: await r.text() }; };
-    const v = deps ? (await cache.get(`application/fhir+json\n\n${path}`, deps, load)).value : await load();
+    // The proxy's own key space (browser answers under the same path are kept gzipped).
+    const v = deps ? (await cache.get(`internal\n${path}`, deps, load)).value : await load();
     if (v.status >= 400) throw new Error(`${path}: HTTP ${v.status}`);
-    return JSON.parse(v.body);
+    return JSON.parse(v.body ?? "null");
   },
 };
 
@@ -1071,8 +1158,31 @@ function fhirResponse(body: any, status: number, headers = new Headers()) {
 /** Request bodies in memory at once, all requests together (see bodyBudget). */
 const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
 
+/** POST <Type>/_search: a search too long for a URL. At most this much form body. */
+const MAX_SEARCH_BODY = 1_000_000;
+const SEARCH_POST = /^\/fhir\/([A-Z][A-Za-z]+)\/_search$/;
+/**
+ * POST <Type>/_search with a form body (FHIR's search by POST): answered exactly as GET <Type>?<url
+ * query and body parameters> would be, through the read cache, with the caller's identity checked
+ * the same way.
+ */
+async function searchByPost(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers.get("content-type") ?? "")) return fhirResponse(outcome("not-supported", "POST _search takes a form body (application/x-www-form-urlencoded)"), 415, new Headers({ "content-type": "application/fhir+json" }));
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
+  const text = await req.text();
+  if (text.length > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
+  const params = new URLSearchParams(url.search);
+  for (const [k, v] of new URLSearchParams(text)) params.append(k, v);
+  const headers = new Headers();
+  for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "cookie", "x-forwarded-for"]) { const v = req.headers.get(h); if (v) headers.set(h, v); }
+  const type = SEARCH_POST.exec(url.pathname)![1];
+  return proxyRequest(new Request(`${url.origin}/fhir/${type}?${params}`, { method: "GET", headers }));
+}
+
 async function proxy(req: Request): Promise<Response> {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+  if (req.method === "POST" && SEARCH_POST.test(new URL(req.url).pathname)) return searchByPost(req);
   // A write's body share is held until it has been answered (parsing and sending copy it).
   const lease = bodies.lease();
   try { return await proxyRequest(req, lease); } finally { lease.release(); }
@@ -1153,6 +1263,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       try { return await publish(pub[1], req.headers.get("if-match") ?? undefined, p); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("publish refused after an error:", (e as Error)?.message);
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the publish was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The publish could not be checked, so it was refused; nothing was saved");
       }
     }
@@ -1182,6 +1293,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         // Fail closed: an error while checking a write refuses it (the transaction was not sent, or HAPI rolled it back).
         console.error("write refused after an error:", (e as Error)?.message);
+        // HAPI unreachable or not answering (a restart, overload): say so, and when to try again.
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the write was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The write could not be checked, so it was refused; nothing was saved");
       }
     }
@@ -1193,22 +1306,54 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     headers.set("cache-control", "no-cache");
     const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
     const { value, how } = await cache.get(key, deps, async () => {
-      const res = await fromHapi(path, headers);
+      const res = await searchFromHapi(path, headers);
       // Raw bytes (see fromHapi) pass through once, never kept.
       if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
-      // Compressed once here, so cache hits cost no compression (FHIR JSON shrinks ~10-20x).
-      return { status: res.status, headers: [...res.headers], body: text, ...(text.length >= GZIP_MIN ? { gz: Bun.gzipSync(text) } : {}) };
+      // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
+      // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
+      return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
     }, /no-store/.test(req.headers.get("cache-control") ?? ""));
+    noteCache(how);
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
+    out.set("server-timing", serverTiming()!);
     out.set("vary", "accept-encoding");
     if (value.raw) return new Response(value.raw, { status: value.status, headers: value.headers });
     if (value.gz && acceptsGzip(req)) { out.set("content-encoding", "gzip"); return new Response(value.gz as Uint8Array<ArrayBuffer>, { status: value.status, headers: out }); }
-    return new Response(value.body, { status: value.status, headers: out });
+    return new Response(value.body ?? (value.gz ? Bun.gunzipSync(value.gz) : ""), { status: value.status, headers: out });
   }
   return fromHapi(path, headers, req.method, body);
 }
+
+/**
+ * A read on a cache miss. A search that names its page size (`_count`) is first asked unstored
+ * (`Cache-Control: no-store, max-results=<_count>`): HAPI answers it at once without writing the
+ * search and its result list to Postgres (hfj_search, hfj_search_result), which is much of a small
+ * search's cost. That answer has no next link, so it is used only when it holds the whole result
+ * (`total` below `_count`); otherwise the search is asked again as usual, with paging links.
+ */
+async function searchFromHapi(path: string, headers: Headers): Promise<Response> {
+  const [pathname, query = ""] = path.split("?");
+  const count = Number(new URLSearchParams(query).get("_count"));
+  // A short page (`_count` under 100: the newest few, a top-5 site search) usually has more behind it,
+  // so the unstored answer would be thrown away; those go to HAPI as usual at once.
+  const countOnly = new URLSearchParams(query).get("_summary") === "count"; // no entries: the total is the whole answer
+  if (!/^[A-Z][A-Za-z]+$/.test(pathname) || !(count > 0 && count <= 1000) || (count < UNSTORED_MIN_COUNT && !countOnly)) return fromHapi(path, headers);
+  const h = new Headers(headers);
+  h.set("cache-control", `no-store, max-results=${count}`);
+  const res = await fromHapi(path, h);
+  if (res.status !== 200) return fromHapi(path, headers);
+  const text = await res.text();
+  // The Bundle's own total: HAPI writes it before the entries (and after meta, link).
+  const head = text.slice(0, 2000), cut = head.indexOf('"entry"');
+  const total = /"total"\s*:\s*(\d+)/.exec(cut >= 0 ? head.slice(0, cut) : head)?.[1];
+  if (!countOnly && (total === undefined || Number(total) >= count)) { searchStats.retried++; return fromHapi(path, headers); }
+  searchStats.unstored++;
+  return new Response(text, { status: res.status, headers: res.headers });
+}
+const searchStats = { unstored: 0, retried: 0 };
+const UNSTORED_MIN_COUNT = 100;
 
 /** Responses at least this long are gzipped for clients that accept it. */
 const GZIP_MIN = 1024;
@@ -1229,7 +1374,11 @@ async function gzipped(req: Request, res: Response): Promise<Response> {
 
 /** A request answered by HAPI, sent on as fhirResponse makes it (raw bytes as a download only). */
 async function fromHapi(path: string, headers: Headers, method = "GET", body?: string): Promise<Response> {
-  const r = await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
+  // A search too long for a URL (HAPI's Tomcat refuses request lines over 8 kB) goes as POST <Type>/_search.
+  const long = method === "GET" && path.length > 6000 && /^[A-Z][A-Za-z]+\?/.test(path);
+  const r = long
+    ? await fetch(`${UPSTREAM}/${path.slice(0, path.indexOf("?"))}/_search`, { method: "POST", headers: (() => { const h = new Headers(headers); h.set("content-type", "application/x-www-form-urlencoded"); return h; })(), body: path.slice(path.indexOf("?") + 1) })
+    : await fetch(`${UPSTREAM}/${path}`, { method, headers, body });
   // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
   if (method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
@@ -1257,6 +1406,8 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
 
 /** `path` (a JSON Pointer or FHIRPath) names the element a refusal is about, e.g. the failed `test`. */
 const outcome = (code: string, text: string, path?: string) => ({ resourceType: "OperationOutcome", issue: [{ severity: "error", code, diagnostics: text, ...(path ? { expression: [path] } : {}) }] });
+/** A failure to reach HAPI at all (connection refused or reset, a timeout), as opposed to a bug: answered 503 with Retry-After. */
+const upstreamDown = (e: unknown) => /ECONNRESET|ECONNREFUSED|ConnectionRefused|ConnectionClosed|socket connection was closed|Timeout|timed out|EPIPE|FailedToOpenSocket/i.test(`${(e as any)?.code ?? ""} ${(e as any)?.name ?? ""} ${(e as Error)?.message ?? ""}`);
 
 async function githubCallback(req: Request): Promise<Response> {
   const url = new URL(req.url);
@@ -1309,7 +1460,9 @@ async function tokenRoute(req: Request): Promise<Response> {
 
 /** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
 const live = liveEvents({
-  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET, read,
+  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET,
+  // The live layer's lookups (a subject's space for presence and events, forms, tokens) come through the read cache.
+  read: (path: string) => readCached(path),
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
   mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given
@@ -1323,11 +1476,11 @@ const live = liveEvents({
  */
 async function mayWriteDoc(p: Principal, doc: string): Promise<string | undefined> {
   const id = doc.replace(/^Composition\//, "");
-  const draft = await read(`Composition/${id}`);
+  const draft = await readCached(`Composition/${id}`);
   let resource: any;
   if (draft) { const { meta: _m, ...rest } = draft; resource = rest; }
   else {
-    const page = await read(`Composition/${id.replace(/-draft$/, "")}`);
+    const page = await readCached(`Composition/${id.replace(/-draft$/, "")}`);
     if (!page || !isPageResource(page) || isDraft(page) || draftIdOf(page.id) !== id) return `${doc} is not the draft of a wiki page`;
     resource = draftComposition(page, contentOf(compositionToPage(page)));
   }
@@ -1380,15 +1533,34 @@ const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(
 const DEV = process.env.NODE_ENV !== "production";
 const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`);
 
+/** Which class a /fhir request counts under in /ops/stats. */
+function fhirClass(req: Request, path: string): ReqClass {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return "read";
+  if (/^[A-Z][A-Za-z]+\/_search(\?|$)/.test(path)) return "read"; // a search by POST
+  return /^(Subscription|\$process-message)/.test(path) ? "live" : "write";
+}
+const fhirPath = (req: Request) => { const u = new URL(req.url); return u.pathname.replace(/^\/fhir\/?/, "") + u.search; };
+/** A /fhir route, counted and timed (src/opsMetrics.ts). */
+const counted = (fn: (req: Request) => Promise<Response>) => (req: Request) => {
+  const path = fhirPath(req);
+  return track(fhirClass(req, path), routeKey(req.method, path), async () => {
+    const res = await fn(req);
+    if (!res.headers.has("server-timing")) { const st = serverTiming(); if (st) try { res.headers.set("server-timing", st); } catch { /* immutable headers */ } }
+    return res;
+  });
+};
+const countedStatic = (fn: (req: Request) => Response | Promise<Response>, key: string) => (req: Request) => track("static", key, () => fn(req));
+const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(([p, fn]) => [p, countedStatic(fn, `GET ${p.replace(/-[a-z0-9]+\./, "-*.")}`)])) : {};
+
 const server = Bun.serve({
   port: PORT,
   development: DEV,
   routes: {
-    ...shell?.routes,
-    "/fhir": async (req) => gzipped(req, await fhirBaseRoute(req)),
-    "/fhir/$stream": streamRoute,
-    "/fhir/*": async (req) => gzipped(req, await proxy(req)),
-    "/auth/me": async (req) => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true }),
+    ...shellRoutes,
+    "/fhir": counted(async (req) => gzipped(req, await fhirBaseRoute(req))),
+    "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => streamRoute(req, srv)),
+    "/fhir/*": counted(async (req) => gzipped(req, await proxy(req))),
+    "/auth/me": async (req) => track("read", "GET /auth/me", async () => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true })),
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");
@@ -1406,9 +1578,9 @@ const server = Bun.serve({
     "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     // Cheap numbers for ops: the read cache and the live layer.
-    "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
+    "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), ...opsMetrics(new URL(req.url).searchParams.has("routes")), searches: searchStats, memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),
-    "/*": shell?.index ?? index,
+    "/*": shell ? countedStatic(shell.index, "GET / (index.html)") : index,
   },
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);

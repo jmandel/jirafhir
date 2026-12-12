@@ -68,14 +68,22 @@ export function leaderOf(sessions: Iterable<string>): string | undefined {
 
 /** Save after this long without a change… */
 export const IDLE_MS = 1_500;
-/** …and at least this often while typing goes on. */
+/** …and at least this often while typing goes on… */
 export const MAX_MS = 10_000;
+/**
+ * …but not again within this long of the page's last save (anyone's): each save is a new version of a
+ * whole page, with its Provenance and full-text indexing, and several people pausing in turn would
+ * otherwise save a busy page every second or two. The text is never only in the save: the session
+ * holds it, and each editor keeps an unsaved copy in localStorage.
+ */
+export const MIN_GAP_MS = 5_000;
 
 /**
- * Whether the leader should save now: something unsaved, nothing being saved, and either a pause
- * of IDLE_MS since the last change or MAX_MS since the first unsaved one.
+ * Whether the leader should save now: something unsaved, nothing being saved, MIN_GAP_MS since the
+ * last save, and either a pause of IDLE_MS since the last change or MAX_MS since the first unsaved one.
  */
-export function checkpointDue(s: { dirty: boolean; saving: boolean; lastChange: number; dirtySince: number }, now: number): boolean {
+export function checkpointDue(s: { dirty: boolean; saving: boolean; lastChange: number; dirtySince: number; lastSave?: number }, now: number): boolean {
   if (!s.dirty || s.saving) return false;
+  if (s.lastSave && now - s.lastSave < MIN_GAP_MS) return false;
   return now - s.lastChange >= IDLE_MS || now - s.dirtySince >= MAX_MS;
 }

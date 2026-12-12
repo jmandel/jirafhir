@@ -38,10 +38,12 @@ export async function fhirRequest(method: string, path: string, body?: any, head
   const entry: LogEntry = { id: ++seq, method, url: path, at: Date.now(), body };
   if (!quiet) { log.unshift(entry); if (log.length > 200) log.pop(); emit(); }
   const t0 = performance.now();
+  // A search posted as a form (POST <Type>/_search): the parameters, not a resource.
+  const form = body instanceof URLSearchParams;
   const r = await fetch(`${FHIR_BASE}/${path}`, {
     method,
-    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}), ...(actingAs && method !== "GET" ? { "x-stoke-acting-as": actingAs } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
+    headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": form ? "application/x-www-form-urlencoded" : "application/fhir+json" } : {}), ...(actingAs && method !== "GET" && !form ? { "x-stoke-acting-as": actingAs } : {}), ...headers },
+    body: form ? body.toString() : body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
   let json: any = null;
@@ -52,7 +54,7 @@ export async function fhirRequest(method: string, path: string, body?: any, head
   if (json?.resourceType === "Bundle") entry.summary = `Bundle · ${json.total ?? json.entry?.length ?? 0} ${json.total != null ? "total" : "entries"}`;
   else if (json?.resourceType) entry.summary = `${json.resourceType}/${json.id ?? ""}${json.meta?.versionId ? ` v${json.meta.versionId}` : ""}`;
   if (!quiet) emit();
-  if (r.ok && method !== "GET") recordOwnWrites(r.headers.get("location"), json);
+  if (r.ok && method !== "GET" && !form) recordOwnWrites(r.headers.get("location"), json);
   const hs: Record<string, string> = {};
   r.headers.forEach((v, k) => { hs[k] = v; });
   return { ok: r.ok, status: r.status, statusText: r.statusText, ms: entry.ms, bytes: text.length, headers: hs, json };

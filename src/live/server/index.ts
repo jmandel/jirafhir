@@ -245,7 +245,7 @@ export function liveEvents(d: LiveDeps) {
   /** Cheap counts for ops (/ops/stats). */
   const stats = () => {
     const all = subs.all();
-    return { streams: sse.count(), subscriptions: { inMemory: all.filter((s) => s.memory).length, stored: all.filter((s) => !s.memory).length }, busLatest: bus.latest };
+    return { streams: sse.count(), subscriptions: { inMemory: all.filter((s) => s.memory).length, stored: all.filter((s) => !s.memory).length }, busLatest: bus.latest, busBuffer: bus.buffered };
   };
 
   return { bus, subs, computed, stats, presence, docs, committed, publishMessage, route, stream, start, backstop: back, streams: sse, topicCode };

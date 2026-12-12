@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { depsOf, readCache, type Cached } from "./readCache";
+import { affects, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
 
 const ok = (body: string): Cached => ({ status: 200, headers: [["content-type", "application/fhir+json"]], body });
 /** A loader that counts calls and answers with the current "server" value. */
@@ -7,81 +7,142 @@ function server(initial: string) {
   let value = initial, calls = 0;
   return { load: async () => { calls++; return ok(value); }, set: (v: string) => { value = v; }, get calls() { return calls; } };
 }
+const T = (type: string): Dep[] => [{ type }];
+const deps = (p: string) => depsOf(p)!;
+/** Does this write affect the answer for this path? */
+const hit = (path: string, w: CacheWrite) => deps(path).some((d) => affects(d, w));
 
-describe("read cache", () => {
-  test("what an answer depends on", () => {
-    expect(depsOf("Task?group-identifier=SIA&_count=1000")).toEqual(["Task"]);
-    expect(depsOf("Task/_history?_since=2026-01-01")).toEqual(["Task"]);
-    expect(depsOf("Task/abc")).toEqual(["Task#all", "Task|_id|abc"]);
-    expect(depsOf("Task/abc/_history?_count=50")).toEqual(["Task#all", "Task|_id|abc"]);
-    expect(depsOf("Composition?_id=p-draft")).toEqual(["Composition#all", "Composition|_id|p-draft"]);
-    expect(depsOf("Provenance?target=Task/abc&_count=500")).toEqual(["Provenance#all", "Provenance|target|Task/abc"]);
-    expect(depsOf("Composition?subject=Group/a,Group/b&category=x|home")).toEqual(["Composition#all", "Composition|subject|Group/a", "Composition|subject|Group/b"]);
-    // Not narrowed: a modifier, a value that is not a literal reference, or the parameter twice.
-    expect(depsOf("Communication?part-of:Task=abc")).toEqual(["Communication"]);
-    expect(depsOf("Communication?part-of=abc")).toEqual(["Communication"]);
-    expect(depsOf("Provenance?target=Task/a&target=Task/b")).toEqual(["Provenance"]);
+const SPACE = "https://stoke.exe.xyz/fhir/sid/project-key";
+const task = (group: string, extra: any = {}) => ({ resourceType: "Task", groupIdentifier: { system: SPACE, value: group }, status: "requested", ...extra });
+
+describe("read cache: what an answer depends on", () => {
+  test("shapes", () => {
+    expect(depsOf("Task/abc")).toEqual([{ type: "Task", id: "abc" }]);
+    expect(depsOf("Task/abc/_history?_count=50")).toEqual([{ type: "Task", id: "abc" }]);
+    expect(depsOf("Task/_history?_since=2026-01-01")).toEqual([{ type: "Task" }]);
+    expect(depsOf("Task?_sort=-_lastUpdated&_count=12")).toEqual([{ type: "Task" }]); // nothing narrows it
     expect(depsOf("Communication?recipient=Practitioner/u&_include=Communication:part-of")).toEqual(["*"]);
     expect(depsOf("Task?subject:Group.name=x")).toEqual(["*"]);
     expect(depsOf("Patient?_has:Observation:patient:code=1234")).toEqual(["*"]);
     expect(depsOf("?_getpages=abc&_getpagesoffset=200")).toEqual(["*"]);
     expect(depsOf("_history?_since=2026-01-01")).toEqual(["*"]);
     expect(depsOf("ValueSet/x/$expand")).toEqual(["*"]);
-    expect(depsOf("metadata")).toContain("SearchParameter");
-    // Not cached: Subscriptions (some held in memory, owner-specific operations) and operations at the base.
+    expect(depsOf("metadata")).toContainEqual({ type: "SearchParameter" });
+    // Not cached: Subscriptions (some held in memory, owner-specific operations), images and operations at the base.
     expect(depsOf("Subscription?status=active")).toBeUndefined();
     expect(depsOf("Subscription/abc")).toBeUndefined();
     expect(depsOf("$process-message")).toBeUndefined();
     expect(depsOf("Binary/abc")).toBeUndefined();
   });
 
-  test("a hit until a write of the type it reads; then the next read sees the write (read-your-writes)", async () => {
+  test("one resource: only writes of it", () => {
+    expect(hit("Task/a", { type: "Task", id: "a", after: task("SIA") })).toBe(true);
+    expect(hit("Task/a", { type: "Task", id: "b", after: task("SIA") })).toBe(false);
+    expect(hit("Task/a", { type: "Communication", id: "a" })).toBe(false);
+    expect(hit("Task/a", { type: "Task", unknownBefore: true })).toBe(true); // seen only by type
+  });
+
+  test("a space's issue list: writes of issues in that space, judged before and after", () => {
+    const sia = "Task?group-identifier=SIA&_count=1000";
+    expect(hit(sia, { type: "Task", id: "1", after: task("SIA") })).toBe(true); // created there
+    expect(hit(sia, { type: "Task", id: "1", after: task("IPS") })).toBe(false); // elsewhere
+    expect(hit(sia, { type: "Task", id: "1", before: task("SIA"), after: task("IPS") })).toBe(true); // moved out
+    expect(hit(sia, { type: "Task", id: "1", before: task("SIA") })).toBe(true); // deleted
+    expect(hit(sia, { type: "Task", id: "1", before: task("IPS"), unknownBefore: true, after: task("IPS") })).toBe(true); // before not known
+    expect(hit(`Task?group-identifier=${encodeURIComponent(SPACE + "|SIA")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(true);
+    expect(hit(`Task?group-identifier=${encodeURIComponent("https://other|SIA")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(false);
+    expect(hit("Task?group-identifier=SIA,IPS", { type: "Task", id: "1", after: task("IPS") })).toBe(true);
+    expect(hit("Task?group-identifier=SIA", { type: "Communication", id: "1", after: {} })).toBe(false);
+  });
+
+  test("filters it can't judge are left out: alone they match everything, beside known ones the known ones decide", () => {
+    const w: CacheWrite = { type: "Task", id: "1", after: task("IPS") };
+    expect(hit("Task?group-identifier:not=SIA", w)).toBe(true);
+    expect(hit("Task?summary:contains=x", w)).toBe(true);
+    expect(hit("Task?_text=token", w)).toBe(true);
+    expect(hit("Task?owner=u1", w)).toBe(true); // not a Type/id reference
+    // An issue in IPS can't be in a search for SIA issues, whatever else it asks.
+    expect(hit("Task?group-identifier=SIA&_text=token", w)).toBe(false);
+    expect(hit("Task?group-identifier=SIA&_lastUpdated=gt2026", w)).toBe(false);
+    expect(hit("Task?group-identifier=IPS&_text=token", w)).toBe(true);
+    // Site search of pages: a draft's save (preliminary) does not touch it; a published page's does.
+    const draft = { resourceType: "Composition", status: "preliminary", subject: { reference: "Group/a" } };
+    expect(hit("Composition?_text=kickoff&status=final,amended&_count=5&_sort=-_lastUpdated", { type: "Composition", id: "p-draft", before: draft, after: draft })).toBe(false);
+    expect(hit("Composition?_text=kickoff&status=final,amended&_count=5&_sort=-_lastUpdated", { type: "Composition", id: "p", after: { ...draft, status: "final" } })).toBe(true);
+  });
+
+  test("every filter must hold: a draft save does not touch the published-pages list", () => {
+    const home = encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/wiki|home");
+    const list = `Composition?subject=Group/a,Group/b&category=${home}&status=final,amended&_count=200`;
+    const cat = [{ coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/wiki", code: "home" }] }];
+    const draft = { resourceType: "Composition", status: "preliminary", subject: { reference: "Group/a" }, category: cat };
+    expect(hit(list, { type: "Composition", id: "p-draft", before: draft, after: draft })).toBe(false);
+    const page = { ...draft, status: "final" };
+    expect(hit(list, { type: "Composition", id: "p", before: page, after: page })).toBe(true);
+    expect(hit(list, { type: "Composition", id: "p", after: { ...page, subject: { reference: "Group/c" } } })).toBe(false);
+    expect(hit(list, { type: "Composition", id: "p", after: { ...page, category: [] } })).toBe(false);
+  });
+
+  test("references compare as Type/id: versioned and absolute ones count", () => {
+    expect(hit("Provenance?target=Task/a&_count=500", { type: "Provenance", id: "p", after: { target: [{ reference: "Task/a/_history/7" }] } })).toBe(true);
+    expect(hit("Provenance?target=Task/a", { type: "Provenance", id: "p", after: { target: [{ reference: "Task/b/_history/7" }] } })).toBe(false);
+    expect(hit("Communication?part-of=Task/a&_sort=sent", { type: "Communication", id: "c", after: { partOf: [{ reference: "https://x/fhir/Task/a" }] } })).toBe(true);
+    // Repeated parameters: both must hold.
+    expect(hit("Provenance?target=Task/a&target=Task/b", { type: "Provenance", id: "p", after: { target: [{ reference: "Task/a" }] } })).toBe(false);
+    expect(hit("Provenance?target=Task/a&target=Task/b", { type: "Provenance", id: "p", after: { target: [{ reference: "Task/a" }, { reference: "Task/b" }] } })).toBe(true);
+  });
+
+  test("issue links, sprints, sign-ups, forms, spaces, _id", () => {
+    const link = (to: string) => ({ extension: [{ url: "https://stoke.exe.xyz/fhir/StructureDefinition/link", extension: [{ url: "type", valueCode: "blocks" }, { url: "target", valueReference: { reference: to } }] }] });
+    expect(hit("Task?link-target=Task/a&_count=200", { type: "Task", id: "x", after: task("SIA", link("Task/a")) })).toBe(true);
+    expect(hit("Task?link-target=Task/a&_count=200", { type: "Task", id: "x", after: task("SIA", link("Task/b")) })).toBe(false);
+    const sprints = `Basic?code=${encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|sprint")}&subject=Group/g&_count=200`;
+    const sprint = { code: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/kind", code: "sprint" }] }, subject: { reference: "Group/g" } };
+    expect(hit(sprints, { type: "Basic", id: "s", after: sprint })).toBe(true);
+    expect(hit(sprints, { type: "Basic", id: "s", after: { ...sprint, subject: { reference: "Group/h" } } })).toBe(false);
+    expect(hit(sprints, { type: "Basic", id: "f", after: { ...sprint, code: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/kind", code: "filter" }] } } })).toBe(false);
+    const q = "https://stoke.exe.xyz/fhir/Questionnaire/ips";
+    expect(hit(`QuestionnaireResponse?questionnaire=${encodeURIComponent(q)}&status=completed,amended&_summary=count`, { type: "QuestionnaireResponse", id: "r", after: { questionnaire: `${q}|2`, status: "completed" } })).toBe(true);
+    expect(hit(`QuestionnaireResponse?questionnaire=${encodeURIComponent(q)}&status=completed,amended`, { type: "QuestionnaireResponse", id: "r", after: { questionnaire: `${q}|2`, status: "in-progress" } })).toBe(false);
+    expect(hit(`Questionnaire?url=${encodeURIComponent(q)}&_count=50`, { type: "Questionnaire", id: "x", after: { url: q } })).toBe(true);
+    expect(hit(`Questionnaire?url=${encodeURIComponent(q)}&_count=50`, { type: "Questionnaire", id: "x", after: { url: q + "x" } })).toBe(false);
+    const spaces = `Group?identifier=${encodeURIComponent(SPACE + "|")}&_count=100`;
+    expect(hit(spaces, { type: "Group", id: "g", after: { identifier: [{ system: SPACE, value: "SIA" }] } })).toBe(true);
+    expect(hit(spaces, { type: "Group", id: "g", after: { identifier: [{ system: "https://other", value: "SIA" }] } })).toBe(false);
+    expect(hit("Composition?_id=p-draft", { type: "Composition", id: "p-draft", after: {} })).toBe(true);
+    expect(hit("Composition?_id=p-draft", { type: "Composition", id: "q-draft", after: {} })).toBe(false);
+    expect(hit("Composition?_id=p-draft", { type: "Composition", unknownBefore: true })).toBe(true);
+  });
+});
+
+describe("read cache", () => {
+  test("a hit until a write that may change it; then the next read sees the write (read-your-writes)", async () => {
     const c = readCache();
     const s = server("v1");
-    expect((await c.get("k", ["Task"], s.load)).how).toBe("miss");
-    expect((await c.get("k", ["Task"], s.load)).how).toBe("hit");
+    const k = "Task?group-identifier=SIA&_count=1000";
+    expect((await c.get(k, deps(k), s.load)).how).toBe("miss");
+    expect((await c.get(k, deps(k), s.load)).how).toBe("hit");
     s.set("v2");
-    c.wrote(["Communication", "Provenance"]); // another type: still current
-    expect((await c.get("k", ["Task"], s.load)).value.body).toBe("v1");
-    c.wrote(["Task", "Provenance"]);
-    const r = await c.get("k", ["Task"], s.load);
+    c.wroteResources([{ type: "Communication", id: "c", after: { partOf: [{ reference: "Task/a" }] } }]); // another type
+    c.wroteResources([{ type: "Task", id: "b", after: task("IPS") }]); // another space
+    expect((await c.get(k, deps(k), s.load)).value.body).toBe("v1");
+    c.wroteResources([{ type: "Task", id: "a", before: task("SIA"), after: task("SIA", { status: "completed" }) }]);
+    const r = await c.get(k, deps(k), s.load);
     expect(r.how).toBe("miss");
     expect(r.value.body).toBe("v2");
     expect(s.calls).toBe(2);
   });
 
-  test("narrowed answers: only writes touching their ids or references invalidate them", async () => {
+  test("a write seen only by type (backstop, token records) drops everything of the type", async () => {
     const c = readCache();
     const s = server("x");
-    const comments = (task: string) => depsOf(`Communication?part-of=Task/${task}&_sort=sent`)!;
-    const task = (id: string) => depsOf(`Task/${id}`)!;
-    for (const k of ["a", "b"]) { await c.get(`c-${k}`, comments(k), s.load); await c.get(`t-${k}`, task(k), s.load); }
-    await c.get("list", depsOf("Communication?_count=10")!, s.load);
-    // A comment on Task/a: Task/a's comment list and the unnarrowed list go; Task/b's stays.
-    c.wroteResources([{ type: "Communication", id: "n1", after: { resourceType: "Communication", partOf: [{ reference: "Task/a" }] } }]);
-    expect((await c.get("c-a", comments("a"), s.load)).how).toBe("miss");
-    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("hit");
-    expect((await c.get("list", depsOf("Communication?_count=10")!, s.load)).how).toBe("miss");
-    // An update of Task/a: Task/a goes, Task/b stays.
-    c.wroteResources([{ type: "Task", id: "a", before: { id: "a" }, after: { id: "a" } }]);
-    expect((await c.get("t-a", task("a"), s.load)).how).toBe("miss");
-    expect((await c.get("t-b", task("b"), s.load)).how).toBe("hit");
-    // A comment moved from Task/b to Task/a: both lists go (judged before and after).
-    await c.get("c-a", comments("a"), s.load);
-    c.wroteResources([{ type: "Communication", id: "n2", before: { partOf: [{ reference: "Task/b" }] }, after: { partOf: [{ reference: "Task/a" }] } }]);
-    expect((await c.get("c-a", comments("a"), s.load)).how).toBe("miss");
-    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("miss");
-    // Versioned or absolute references count as the resource (Provenance targets are versioned).
-    await c.get("p-a", depsOf("Provenance?target=Task/a")!, s.load);
-    c.wroteResources([{ type: "Provenance", id: "pv", after: { target: [{ reference: "Task/a/_history/7" }] } }]);
-    expect((await c.get("p-a", depsOf("Provenance?target=Task/a")!, s.load)).how).toBe("miss");
-    // An update whose before is unknown, or a write seen only by type (backstop): everything of the type.
-    await c.get("c-b", comments("b"), s.load);
-    c.wroteResources([{ type: "Communication", id: "z", unknownBefore: true }]);
-    expect((await c.get("c-b", comments("b"), s.load)).how).toBe("miss");
-    await c.get("t-b", task("b"), s.load);
+    await c.get("t", deps("Task/a"), s.load);
+    await c.get("l", deps("Task?group-identifier=SIA"), s.load);
+    await c.get("b", deps("Basic?subject=Group/g"), s.load);
     c.wrote(["Task"]);
-    expect((await c.get("t-b", task("b"), s.load)).how).toBe("miss");
+    expect((await c.get("t", deps("Task/a"), s.load)).how).toBe("miss");
+    expect((await c.get("l", deps("Task?group-identifier=SIA"), s.load)).how).toBe("miss");
+    expect((await c.get("b", deps("Basic?subject=Group/g"), s.load)).how).toBe("hit");
   });
 
   test("an answer that may draw on any type is invalidated by any write", async () => {
@@ -99,7 +160,7 @@ describe("read cache", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const load = async () => { calls++; await gate; return ok("x"); };
-    const all = [c.get("k", ["Task"], load), c.get("k", ["Task"], load), c.get("k", ["Task"], load)];
+    const all = [c.get("k", T("Task"), load), c.get("k", T("Task"), load), c.get("k", T("Task"), load)];
     release();
     const rs = await Promise.all(all);
     expect(calls).toBe(1);
@@ -108,43 +169,108 @@ describe("read cache", () => {
 
   test("a write while a read is in flight: later readers don't join it, and its answer is not kept", async () => {
     const c = readCache();
+    const k = "Task?group-identifier=SIA";
     let value = "old";
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const slow = async () => { const v = value; await gate; return ok(v); }; // read before the write landed
-    const first = c.get("k", ["Task"], slow);
+    const first = c.get(k, deps(k), slow);
     value = "new";
-    c.wrote(["Task"]);
-    const second = c.get("k", ["Task"], async () => ok(value));
+    c.wroteResources([{ type: "Task", id: "a", after: task("SIA") }]);
+    const second = c.get(k, deps(k), async () => ok(value));
     expect((await second).value.body).toBe("new");
     release();
     expect((await first).value.body).toBe("old"); // that reader asked before the write
-    expect((await c.get("k", ["Task"], async () => ok(value))).value.body).toBe("new");
+    expect((await c.get(k, deps(k), async () => ok(value))).value.body).toBe("new");
+  });
+
+  test("a write that can't change a read in flight neither stops others joining it nor its answer being kept", async () => {
+    const c = readCache();
+    const k = "Task?group-identifier=SIA";
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const load = async () => { calls++; await gate; return ok("x"); };
+    const first = c.get(k, deps(k), load);
+    c.wroteResources([{ type: "Task", id: "b", after: task("IPS") }]);
+    const second = c.get(k, deps(k), load);
+    release();
+    expect([(await first).how, (await second).how]).toEqual(["miss", "coalesced"]);
+    expect((await c.get(k, deps(k), load)).how).toBe("hit");
+    expect(calls).toBe(1);
+  });
+
+  test("a read in flight that a write affects, with other reads and writes around it", async () => {
+    const c = readCache();
+    const a = "Task?group-identifier=SIA", b = "Task?group-identifier=IPS";
+    const gates: (() => void)[] = [];
+    const slow = (v: string) => () => new Promise<Cached>((r) => gates.push(() => r(ok(v))));
+    const pa = c.get(a, deps(a), slow("a-old"));
+    const pb = c.get(b, deps(b), slow("b"));
+    c.wroteResources([{ type: "Task", id: "1", after: task("IPS") }]); // touches b only
+    c.wroteResources([{ type: "Basic", id: "2", after: {} }]);
+    gates.forEach((g) => g());
+    await Promise.all([pa, pb]);
+    expect((await c.get(a, deps(a), async () => ok("a-new"))).how).toBe("hit"); // kept
+    expect((await c.get(b, deps(b), async () => ok("b-new"))).value.body).toBe("b-new"); // not kept
+  });
+
+  test("warming: a hot answer a write drops is fetched again at once (fresh), a cold one is not", async () => {
+    const c = readCache();
+    const k = "Task?group-identifier=SIA";
+    const s = server("v1");
+    await c.get(k, deps(k), s.load);
+    for (let i = 0; i < 3; i++) expect((await c.get(k, deps(k), s.load)).how).toBe("hit");
+    const cold = "Task?group-identifier=SIA&_count=5";
+    const sc = server("c1");
+    await c.get(cold, deps(cold), sc.load);
+    s.set("v2"); sc.set("c2");
+    c.wroteResources([{ type: "Task", id: "a", after: task("SIA") }]);
+    await Bun.sleep(5); // the warm-up runs on the next tick
+    expect(s.calls).toBe(2); // fetched again without anyone asking
+    expect(sc.calls).toBe(1); // read once: not warmed
+    const r = await c.get(k, deps(k), s.load);
+    expect([r.how, r.value.body]).toEqual(["hit", "v2"]);
+    expect(c.stats().warmed).toBe(1);
+    // It stays hot: the next write warms it again.
+    s.set("v3");
+    c.wroteResources([{ type: "Task", id: "b", after: task("SIA") }]);
+    await Bun.sleep(5);
+    expect((await c.get(k, deps(k), s.load)).value.body).toBe("v3");
+    expect(s.calls).toBe(3);
+  });
+
+  test("put: an answer known to be current is kept, until a write that may change it", async () => {
+    const c = readCache();
+    c.put("d", deps("Composition/p-draft"), ok("v7"));
+    expect((await c.get("d", deps("Composition/p-draft"), async () => ok("from HAPI"))).value.body).toBe("v7");
+    c.wroteResources([{ type: "Composition", id: "p-draft", after: {} }]);
+    expect((await c.get("d", deps("Composition/p-draft"), async () => ok("v8"))).value.body).toBe("v8");
   });
 
   test("bounded: least recently used answers go first; big answers and errors are not kept", async () => {
     const c = readCache({ maxBytes: 5000, maxEntryBytes: 3000 });
     const body = "x".repeat(1000); // ~2.2 kB counted
-    await c.get("a", ["Task"], async () => ok(body));
-    await c.get("b", ["Task"], async () => ok(body));
-    await c.get("a", ["Task"], async () => ok(body)); // a is now the most recent
-    await c.get("c", ["Task"], async () => ok(body)); // over 5000: b goes
-    expect((await c.get("a", ["Task"], async () => ok(body))).how).toBe("hit");
-    expect((await c.get("b", ["Task"], async () => ok(body))).how).toBe("miss");
+    await c.get("a", T("Task"), async () => ok(body));
+    await c.get("b", T("Task"), async () => ok(body));
+    await c.get("a", T("Task"), async () => ok(body)); // a is now the most recent
+    await c.get("c", T("Task"), async () => ok(body)); // over 5000: b goes
+    expect((await c.get("a", T("Task"), async () => ok(body))).how).toBe("hit");
+    expect((await c.get("b", T("Task"), async () => ok(body))).how).toBe("miss");
     expect(c.stats().bytes).toBeLessThanOrEqual(5000);
-    await c.get("big", ["Task"], async () => ok("y".repeat(2000)));
-    expect((await c.get("big", ["Task"], async () => ok("y"))).how).toBe("miss");
-    await c.get("err", ["Task"], async () => ({ ...ok("{}"), status: 404 }));
-    expect((await c.get("err", ["Task"], async () => ok("{}"))).how).toBe("miss");
+    await c.get("big", T("Task"), async () => ok("y".repeat(2000)));
+    expect((await c.get("big", T("Task"), async () => ok("y"))).how).toBe("miss");
+    await c.get("err", T("Task"), async () => ({ ...ok("{}"), status: 404 }));
+    expect((await c.get("err", T("Task"), async () => ok("{}"))).how).toBe("miss");
   });
 
   test("a TTL is the safety net for writes nobody reported; no-store bypasses", async () => {
     const c = readCache({ ttlMs: 30 });
     const s = server("1");
-    await c.get("k", ["Task"], s.load);
+    await c.get("k", T("Task"), s.load);
     await Bun.sleep(40);
-    expect((await c.get("k", ["Task"], s.load)).how).toBe("miss");
-    expect((await c.get("k", ["Task"], s.load, true)).how).toBe("bypass");
+    expect((await c.get("k", T("Task"), s.load)).how).toBe("miss");
+    expect((await c.get("k", T("Task"), s.load, true)).how).toBe("bypass");
     expect(c.stats().hits + c.stats().misses).toBe(2);
   });
 });

@@ -237,6 +237,14 @@ describe("live lists: the resolver", () => {
     expect(out.embeds[0].result.rows.length).toBe(2);
     expect(out.transclusions.map((t) => t.markdown ?? t.missing)).toEqual(["Be nice.", "No page “Nowhere”"]);
   });
+  test("a title with a comma is escaped for FHIR (\\,) and the backslash percent-encoded (servers refuse a raw one in a URL)", async () => {
+    const asked: string[] = [];
+    const io: IO = { async get(p) { asked.push(p); return { entry: [] }; } };
+    await renderBlocks("![[Care Planning, and Coordination#Scope]]", { id: "ev", subject: { reference: "Group/g-ev" } }, ctx, io);
+    const q = asked.find((p) => p.startsWith("Composition?title:exact="))!;
+    expect(q).toContain("Care%20Planning%5C,%20and%20Coordination");
+    expect(q).not.toContain("\\");
+  });
 });
 
 // ---------- count columns ----------
@@ -275,6 +283,28 @@ describe("live lists: count columns", () => {
       }
       return fakeIO([]).get(path);
     },
+  });
+  test("a count over many rows is split into searches of 8 rows' values, in parallel; the counts are the same", async () => {
+    const many = Array.from({ length: 20 }, (_, n) => ({ resourceType: "Questionnaire", id: `f${n}`, url: `https://x/Questionnaire/f${n}`, title: `Form ${String(n).padStart(2, "0")}`, status: "active", version: "1" }));
+    const answers = many.flatMap((f, n) => Array.from({ length: n % 3 }, (_, k) => ({ resourceType: "QuestionnaireResponse", id: `a${n}-${k}`, questionnaire: `${f.url}|1`, author: { reference: "Practitioner/u-anne" }, status: "completed" })));
+    const asked: string[] = [];
+    const io2: IO = {
+      async get(path: string) {
+        asked.push(path);
+        const q = new URLSearchParams(path.split("?")[1] ?? "");
+        if (path.startsWith("Questionnaire?")) return { entry: many.map((resource) => ({ resource })) };
+        if (path.startsWith("QuestionnaireResponse?")) {
+          const want = (q.get("questionnaire") ?? "").split(",").filter(Boolean);
+          return { entry: answers.filter((r) => !want.length || want.includes(r.questionnaire.split("|")[0])).map((resource) => ({ resource })) };
+        }
+        return { entry: [] };
+      },
+    };
+    const r = await resolveEmbed(embed("```forms\nshow title, count(responses where form = row) as Answers\n```"), ctx, io2);
+    expect(r.error).toBeUndefined();
+    expect(asked.filter((p) => p.startsWith("QuestionnaireResponse?")).length).toBe(3); // 20 rows: 8 + 8 + 4
+    const byTitle = new Map(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]));
+    expect(many.every((f, n) => byTitle.get(f.title) === String(n % 3))).toBe(true);
   });
   test("sign-ups per track: one search for the whole list, grouped by row; sortable; in CSV", async () => {
     const log: string[] = [];

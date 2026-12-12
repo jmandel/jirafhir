@@ -12,8 +12,9 @@
 // parameters, OR inside a comma list):
 //  - one branch: a single search, sorted and paged by the server;
 //  - a few branches: one search per branch, run in parallel; the browser unions the
-//    ids and one `Task?_id=…&_sort=…` search sorts and pages them. On HAPI this takes
-//    tens of milliseconds where the equivalent `_filter` took 1–10 s;
+//    ids and one `Task?_id=…&_sort=…` search sorts and pages them, sent as a form POST to
+//    `Task/_search` (hundreds of ids are too long for a URL). On HAPI this takes tens of
+//    milliseconds where the equivalent `_filter` took 1–10 s, and up to minutes under load;
 //  - more than MAX_BRANCHES: one FHIR `_filter` expression. A few clause kinds (chained
 //    sprint state, `_has` commenter, IS EMPTY, key, updated, resolved, due) have no
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
@@ -30,8 +31,9 @@ export interface QueryContext {
  * `_filter` search to use instead when the union is too large to list by id.
  */
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
-export const MAX_BRANCHES = 8;
-export const MAX_MERGED_IDS = 400; // keeps the merge URL well under 8 KB
+export const MAX_BRANCHES = 24;
+/** The merge is a POST body, so it can name every issue of a Connectathon-sized server (ids are UUIDs: ~37 bytes each). */
+export const MAX_MERGED_IDS = 5000;
 export const mergedQuery = (c: Compiled, ids: string[]) => `Task?_id=${ids.join(",")}&_sort=${c.sort}`;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
@@ -346,14 +348,20 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
   return { query: `Task?_id=…&_sort=${sort}`, usesFilter: false, sort, branches: queries, fallback };
 }
 
-/** Run a compiled query and return its first page. `all` must follow `next` links. */
-export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]> }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
+/**
+ * Run a compiled query and return its first page. `all` must follow `next` links; `search` (when
+ * given) runs a search as POST <Type>/_search with the parameters as a form body, for the merge.
+ */
+export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any> }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
   const tail = `&_count=${page}&_total=accurate`;
   if (!c.branches) return { bundle: await io.get(c.query + tail) };
   const found = await Promise.all(c.branches.map((b) => io.all(`${b}&_elements=id&_count=1000`)));
   const ids = [...new Set(found.flat().map((r) => r.id as string))];
   if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };
-  if (ids.length <= MAX_MERGED_IDS) return { bundle: await io.get(mergedQuery(c, ids) + tail), merged: ids.length };
+  if (ids.length <= MAX_MERGED_IDS) {
+    const q = mergedQuery(c, ids) + tail;
+    return { bundle: await (io.search ? io.search("Task", q.slice("Task?".length)) : io.get(q)), merged: ids.length };
+  }
   if (c.fallback) return { bundle: await io.get(c.fallback + tail), fellBack: true };
   throw new Error(`${ids.length} issues match, too many to merge by id; narrow the query`);
 }

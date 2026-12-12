@@ -6,8 +6,10 @@
 // Numbers are server-wide, so they are not contiguous per Subscription; a missed range is always
 // signalled explicitly (`gap`) instead of being inferred from a hole in the numbering.
 //
-// The replay buffer keeps the last REPLAY_MS (10 min) of events, at most REPLAY_MAX. `since(n)`
-// answers the events after n, or "gap" when n is older than what the buffer can vouch for.
+// The replay buffer keeps the last REPLAY_MS (10 min) of events, at most REPLAY_MAX of them and
+// REPLAY_BYTES of their resources and payloads (a co-edited page saved every second would otherwise
+// keep hundreds of full page versions). `since(n)` answers the events after n, or "gap" when n is
+// older than what the buffer can vouch for.
 //
 // Seam for an external broker: `transport` is where published events go and where they come back
 // from. The default delivers in-process; a Redis or Postgres NOTIFY transport would publish the
@@ -56,10 +58,15 @@ function inProcess(): Transport {
 
 export const REPLAY_MS = 10 * 60_000;
 export const REPLAY_MAX = 5000;
+export const REPLAY_BYTES = 32 * 2 ** 20;
+/** Roughly what an event holds: its resource or payload as JSON. */
+const sizeOf = (e: BusEvent) => { try { return 200 + JSON.stringify(e.kind === "change" ? e.resource ?? null : e.data ?? null).length; } catch { return 200; } };
 
 export class Bus {
   private last = 0;
   private buffer: BusEvent[] = [];
+  private sizes: number[] = [];
+  private bytes = 0;
   private listeners = new Set<(e: BusEvent) => void>();
   /** Events after this number are all in the buffer (or were never published). */
   private completeFrom: number;
@@ -85,7 +92,10 @@ export class Bus {
 
   private deliver(e: BusEvent) {
     if (!(e.kind === "message" && e.replay === false)) {
+      const n = sizeOf(e);
       this.buffer.push(e);
+      this.sizes.push(n);
+      this.bytes += n;
       this.trim();
     }
     for (const fn of this.listeners) {
@@ -95,11 +105,13 @@ export class Bus {
 
   private trim() {
     const cutoff = (Date.now() - REPLAY_MS) * 1000;
-    let drop = 0;
-    while (drop < this.buffer.length && (this.buffer[drop].seq < cutoff || this.buffer.length - drop > REPLAY_MAX)) drop++;
+    let drop = 0, freed = 0;
+    while (drop < this.buffer.length && (this.buffer[drop].seq < cutoff || this.buffer.length - drop > REPLAY_MAX || this.bytes - freed > REPLAY_BYTES)) freed += this.sizes[drop++];
     if (drop) {
       this.completeFrom = this.buffer[drop - 1].seq;
       this.buffer.splice(0, drop);
+      this.sizes.splice(0, drop);
+      this.bytes -= freed;
     }
   }
 
@@ -126,5 +138,7 @@ export class Bus {
   }
 
   get latest() { return this.last; }
+  /** The replay buffer: events and their approximate bytes. */
+  get buffered() { return { events: this.buffer.length, bytes: this.bytes }; }
   get oldestComplete() { return this.completeFrom; }
 }

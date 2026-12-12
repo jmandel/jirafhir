@@ -181,7 +181,8 @@ const markdownOf = (x: any): string => (x.extension || []).find((e: any) => e.ur
 /**
  * (Re)generate the narratives of a Composition from its Markdown (the proxy stamps this on every
  * write): each section's own text, and the Composition's text = the whole page (title, then every
- * section's heading and paragraphs), so `Composition?_text=<word>` finds a word anywhere in the page.
+ * section's heading and paragraphs), so `Composition?_text=<word>` finds a word anywhere in the page
+ * (a draft: one line, see below).
  */
 export function withNarrative(c: any): any {
   const fix = (x: any): any => ({
@@ -191,7 +192,12 @@ export function withNarrative(c: any): any {
   });
   const blocks = (xs: any[], level: number): Block[] =>
     (xs || []).flatMap((x) => [[Math.min(level, 6), x.title ?? ""] as Block, ...paragraphs(markdownOf(x)), ...blocks(x.section, level + 1)]);
-  return { ...c, text: narrativeOf([[1, c.title ?? ""], ...blocks(c.section, 2)], "(empty)"), ...(c.section ? { section: c.section.map(fix) } : {}) };
+  // A page's shared draft (saved about once a second while people type) gets a one-line narrative, not
+  // the whole page: that text exists for full-text search, which shows only published pages, and HAPI
+  // parses, serialises and indexes a narrative on every save and read. Publishing writes the page with
+  // its whole-page narrative. Each section keeps its own narrative either way.
+  const text = isDraft(c) ? narrativeOf([[1, c.title ?? ""], [0, "Unpublished draft of this page; the text is in its sections."]]) : narrativeOf([[1, c.title ?? ""], ...blocks(c.section, 2)], "(empty)");
+  return { ...c, text, ...(c.section ? { section: c.section.map(fix) } : {}) };
 }
 
 export function compositionToPage(c: any): Page {

@@ -76,6 +76,10 @@ services:
       spring.jpa.properties.hibernate.search.backend.directory.type: local-filesystem
       spring.jpa.properties.hibernate.search.backend.directory.root: /home/nonroot/lucene
       spring.jpa.properties.hibernate.search.backend.lucene_version: lucene_current
+      # A write waits until the index can see it (a search right after finds it), not for the index's
+      # disk commit, which happens about every second in the background (~45 ms per co-edit save otherwise).
+      # A crash can lose that last second of index; rebuild with $reindex (docs/fhir-design.md, "Full-text search").
+      spring.jpa.properties.hibernate.search.indexing.plan.synchronization.strategy: read-sync
       hapi.fhir.search_index_full_text_enabled: "true"
       hapi.fhir.advanced_lucene_indexing: "false"
       hapi.fhir.store_resource_in_lucene_index_enabled: "false"

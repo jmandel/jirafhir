@@ -5,146 +5,275 @@
 //    Prefer. Reads are open and the proxy forwards no identity to HAPI on a read, so one answer
 //    serves every principal (identity is still checked first: a bad or revoked token is refused
 //    before the cache is asked). Subscriptions and everything src/live answers are not cached.
-//  - Invalidation is by resource type, exact and synchronous: every write the proxy commits
-//    (server.ts `send`, account creation, token minting) calls `wrote(types)` before its response
-//    goes back, so the writer's next read, and everyone else's, sees the write (read-your-writes).
-//    An answer depends on the type it reads (`Task?…`, `Task/x`, `Task/_history`); answers that
-//    may draw on other types (_include, _revinclude, _has, chained parameters, operations, system
-//    level searches and _history, paging links) depend on every type.
+//  - Invalidation is exact and synchronous: every write the proxy commits (server.ts `send`,
+//    account creation, token minting) calls `wroteResources` / `wrote` before its response goes
+//    back, so the writer's next read, and everyone else's, sees the write (read-your-writes).
+//  - What an answer depends on (`depsOf`):
+//      - one resource (`Task/x`, its `_history`, one version): writes of that resource;
+//      - a search of one type with filters this module understands (`Task?group-identifier=SIA`,
+//        `Composition?subject=Group/a,Group/b&category=…|home&status=final,amended`): writes of that
+//        type whose resource matched every filter before or after the write (a resource that matches
+//        neither before nor after can't have entered, left or changed the result). A filter it does
+//        not understand (a modifier, `_text`, a parameter not listed in PARAMS) is left out of the
+//        judgement, which only widens what may match: `Composition?_text=x&status=final,amended` is
+//        still untouched by a draft's save (status preliminary);
+//      - anything else of a type (`Task/_history`, `Task?_sort=…`): any write of the type;
+//      - answers that may draw on other types (_include, _revinclude, _has, chained parameters,
+//        operations, system-level searches and _history, paging links): any write.
+//    A write whose earlier version is not known (an update the proxy added itself, or one seen only
+//    by type) counts as matching everything of its type.
 //  - Writes that bypass the proxy (admin scripts) are seen by the backstop poll (every 4 s) and
-//    invalidate the same way; TTL_MS is a safety net for anything else.
+//    invalidate by type; TTL_MS is a safety net for anything else.
 //  - Identical requests in flight are coalesced: the second waits for the first's answer, unless a
-//    write happened since the first was sent (then it goes to HAPI itself).
+//    write since the first was sent could have changed it (then it goes to HAPI itself, and the
+//    first's answer is not kept).
 //  - Bounded: at most maxBytes of bodies (LRU), and no single answer above maxEntryBytes.
 //  - `Cache-Control: no-store` on a request bypasses the cache. (The SPA sends no-cache on every
 //    read to get past HAPI's own time-based search cache; this cache is write-invalidated, so it
 //    honours no-cache by being current, not by skipping.)
 
-export interface Cached { status: number; headers: [string, string][]; body: string; /** The body gzipped, for clients that accept it. */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
-interface Entry { value: Cached; bytes: number; at: number; deps: string[]; gens: number[] }
+export interface Cached { status: number; headers: [string, string][]; /** The body (small answers), or */ body?: string; /** the body gzipped (anything of 1 kB or more: kept only compressed). */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
 
-const ALL = "*";
+/** A write the proxy knows about: the resource before and after (absent for a create or a delete). */
+export interface CacheWrite { type: string; id?: string; before?: any; after?: any; unknownBefore?: boolean }
+
+/**
+ * What an answer depends on: `"*"` (any write), or writes of `type` — all of them, those of one
+ * resource (`id`), or those whose resource passes `match` before or after the write.
+ */
+export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string };
+
+interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number }
+/** An answer read this often within WARM_WINDOW_MS is fetched again at once when a write drops it. */
+const WARM_MIN_HITS = 3, WARM_WINDOW_MS = 120_000, WARM_MAX_PER_WRITE = 16;
+
 /** Types whose writes change the CapabilityStatement (metadata). */
 const META_TYPES = ["SearchParameter", "StructureDefinition", "OperationDefinition", "CapabilityStatement", "ImplementationGuide"];
 
-/**
- * Reference search parameters that narrow an answer to the resources pointing at given targets, and
- * where a written resource keeps those references. A search `Type?param=Ref1,Ref2&…` (no modifier,
- * literal Type/id values) can only change when a resource of that type pointing at Ref1 or Ref2 is
- * written (judged before and after the write), so it depends on those keys instead of on every write
- * of the type. These are the hot, write-heavy lists: page draft saves, comments, Provenance.
- */
-const NARROW: Record<string, Record<string, (r: any) => (string | undefined)[]>> = {
-  Provenance: { target: (r) => (r.target || []).map((t: any) => t.reference) },
-  Communication: { "part-of": (r) => (r.partOf || []).map((t: any) => t.reference) },
-  Composition: { subject: (r) => [r.subject?.reference] },
-  QuestionnaireResponse: { subject: (r) => [r.subject?.reference] },
-};
-const REF = /^[A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64}$/;
 /** "Task/x/_history/3" or "https://…/fhir/Task/x" -> "Task/x". */
 const baseRef = (ref: string) => /([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(\/_history\/[^/]+)?$/.exec(ref)?.[1] ?? ref;
-/** Keys a write of a resource of `type` bumps: its id, and each narrowing reference it holds. */
-export function keysOf(type: string, id: string | undefined, resource: any): string[] {
-  const keys = id ? [`${type}|_id|${id}`] : [];
-  for (const [param, refs] of Object.entries(NARROW[type] ?? {})) for (const r of resource ? refs(resource) : []) if (r) keys.push(`${type}|${param}|${baseRef(r)}`);
-  return keys;
+const REF = /^[A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64}$/;
+const arr = (x: any): any[] => (x == null ? [] : Array.isArray(x) ? x : [x]);
+
+/**
+ * How a search parameter value is matched against a resource: `token` (codes, Codings, Identifiers),
+ * `ref` (References, compared as Type/id), `uri` (canonical or uri strings, compared without a |version).
+ * Each extractor lists what the resource holds for that parameter.
+ */
+type Kind = "token" | "ref" | "uri";
+type Extract = (r: any) => any[];
+const codings = (xs: any[]) => xs.flatMap((c) => arr(c?.coding));
+const linkTargets = (r: any) => arr(r.extension).filter((e: any) => /\/link$/.test(e?.url ?? "")).flatMap((e: any) => arr(e.extension).filter((x: any) => x?.url === "target").map((x: any) => x.valueReference));
+/** The search parameters whose filters the cache can judge, per type (as HAPI defines them). */
+const PARAMS: Record<string, Record<string, [Kind, Extract]>> = {
+  Task: {
+    "group-identifier": ["token", (r) => arr(r.groupIdentifier)],
+    identifier: ["token", (r) => arr(r.identifier)],
+    status: ["token", (r) => arr(r.status)],
+    owner: ["ref", (r) => arr(r.owner)],
+    "part-of": ["ref", (r) => arr(r.partOf)],
+    "link-target": ["ref", linkTargets],
+  },
+  Basic: {
+    code: ["token", (r) => codings(arr(r.code))],
+    subject: ["ref", (r) => arr(r.subject)],
+    author: ["ref", (r) => arr(r.author)],
+  },
+  Composition: {
+    subject: ["ref", (r) => arr(r.subject)],
+    category: ["token", (r) => codings(arr(r.category))],
+    type: ["token", (r) => codings(arr(r.type))],
+    status: ["token", (r) => arr(r.status)],
+  },
+  QuestionnaireResponse: {
+    subject: ["ref", (r) => arr(r.subject)],
+    questionnaire: ["uri", (r) => arr(r.questionnaire)],
+    status: ["token", (r) => arr(r.status)],
+    author: ["ref", (r) => arr(r.author)],
+  },
+  Questionnaire: {
+    url: ["uri", (r) => arr(r.url)],
+    status: ["token", (r) => arr(r.status)],
+  },
+  Communication: {
+    "part-of": ["ref", (r) => arr(r.partOf)],
+    recipient: ["ref", (r) => arr(r.recipient)],
+    sender: ["ref", (r) => arr(r.sender)],
+  },
+  Provenance: { target: ["ref", (r) => arr(r.target)] },
+  Group: { identifier: ["token", (r) => arr(r.identifier)] },
+  Practitioner: { identifier: ["token", (r) => arr(r.identifier)] },
+};
+/** Parameters that shape the answer but not which resources are in it. */
+const RESULT_PARAMS = new Set(["_count", "_sort", "_elements", "_summary", "_total", "_format", "_pretty", "_offset"]);
+
+/**
+ * Does one value of a token parameter (`code`, `system|code`, `|code`, `system|`) match what the
+ * resource holds (plain codes, Codings, Identifiers)? Value forms not understood match (conservative).
+ */
+function tokenMatch(value: string, held: any[]): boolean {
+  const bar = value.indexOf("|");
+  const sys = bar >= 0 ? value.slice(0, bar) : undefined, code = bar >= 0 ? value.slice(bar + 1) : value;
+  return held.some((h) => {
+    // A plain code (Task.status): HAPI indexes it with the element's system, so compare the code alone.
+    if (typeof h === "string" || typeof h === "boolean" || typeof h === "number") return code === "" || String(h) === code;
+    const hs: string | undefined = h?.system, hv = h?.code ?? h?.value;
+    if (sys === undefined) return hv === code;
+    if (sys === "") return !hs && hv === code;
+    if (code === "") return hs === sys;
+    return hs === sys && hv === code;
+  });
+}
+const refMatch = (value: string, held: any[]) => held.some((h) => typeof h?.reference === "string" && baseRef(h.reference) === value);
+const uriMatch = (value: string, held: any[]) => held.some((h) => typeof h === "string" && h.split("|")[0] === value.split("|")[0]);
+
+/**
+ * A matcher for the filters of `Type?query`: true when a resource may be in the result. Every filter
+ * must hold (repeated parameters too); a comma list is any of its values. Filters it can't judge are
+ * left out. Undefined: no filter it can judge (any write of the type may change the answer).
+ */
+function matcherOf(type: string, query: string): ((r: any, id: string | undefined) => boolean) | undefined {
+  const known = PARAMS[type] ?? {};
+  const tests: ((r: any, id: string | undefined) => boolean)[] = [];
+  for (const [name, raw] of new URLSearchParams(query)) {
+    if (RESULT_PARAMS.has(name)) continue;
+    if (raw.includes("\\") || raw === "") continue; // escaped commas or an empty value: not judged (as if absent)
+    const values = raw.split(",");
+    if (name === "_id") {
+      if (!values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v))) continue;
+      tests.push((_r, id) => id !== undefined && values.includes(id));
+      continue;
+    }
+    const p = known[name];
+    // A modifier (name:contains), _text, _lastUpdated, a parameter not listed: not judged. Leaving a
+    // filter out only widens what may match, so the rest still decide (a resource failing them can't be in the result).
+    if (!p) continue;
+    const [kind, extract] = p;
+    if (kind === "ref" && !values.every((v) => REF.test(v))) continue;
+    tests.push((r) => { const held = extract(r); return values.some((v) => (kind === "token" ? tokenMatch(v, held) : kind === "ref" ? refMatch(v, held) : uriMatch(v, held))); });
+  }
+  if (!tests.length) return;
+  return (r, id) => tests.every((t) => t(r, id));
 }
 
 /**
  * What an answer for this GET (path relative to the FHIR base, with query) depends on; undefined:
- * not cacheable. A type (any write of it), `Type#all` plus keys (writes touching those ids or
- * references), or "*" (any write).
+ * not cacheable.
  */
-export function depsOf(path: string): string[] | undefined {
+export function depsOf(path: string): Dep[] | undefined {
   const [pathname, query = ""] = path.split("?");
   const parts = pathname.split("/");
   const first = parts[0];
   // Not cached: Subscriptions (some held in memory), Binary (images: up to ~7 MB, served by src/binary), base operations.
   if (first === "Subscription" || first === "SubscriptionTopic" || first === "Binary" || pathname.startsWith("$")) return;
-  if (first === "metadata") return META_TYPES;
-  if (!/^[A-Z][A-Za-z]+$/.test(first)) return [ALL]; // the base: system search, _history, paging links
-  if (parts.some((s) => s.startsWith("$"))) return [ALL]; // operations
+  if (first === "metadata") return META_TYPES.map((type) => ({ type }));
+  if (!/^[A-Z][A-Za-z]+$/.test(first)) return ["*"]; // the base: system search, _history, paging links
+  if (parts.some((s) => s.startsWith("$"))) return ["*"]; // operations
   const q = new URLSearchParams(query);
-  for (const k of q.keys()) if (/^_(include|revinclude|has)|\./.test(k) || k.startsWith("_has:")) return [ALL];
+  for (const k of q.keys()) if (/^_(include|revinclude|has)|\./.test(k) || k.startsWith("_has:")) return ["*"];
   // One resource (Type/id, its _history or one version): only writes of that resource.
-  if (parts[1] && parts[1] !== "_history" && parts[1] !== "_search") return [`${first}#all`, `${first}|_id|${parts[1]}`];
-  if (parts.length > 1) return [first];
-  // A search narrowed by _id or by a reference parameter to literal targets.
-  for (const param of ["_id", ...Object.keys(NARROW[first] ?? {})]) {
-    const vs = q.getAll(param);
-    if (vs.length !== 1) continue;
-    const values = vs[0].split(",");
-    if (param === "_id" ? values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v)) : values.every((v) => REF.test(v)))
-      return [`${first}#all`, ...values.map((v) => `${first}|${param}|${v}`)];
-  }
-  return [first];
+  if (parts[1] && parts[1] !== "_history" && parts[1] !== "_search") return [{ type: first, id: parts[1] }];
+  if (parts.length > 1) return [{ type: first }]; // type-level _history, _search
+  const match = matcherOf(first, query);
+  return [match ? { type: first, match, why: query } : { type: first }];
 }
 
-export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttlMs?: number } = {}) {
-  const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 60_000;
-  const gens = new Map<string, number>();
+/** Does this write (or one seen only by type, without `before`/`after`) affect an answer with this dependency? */
+export function affects(d: Dep, w: CacheWrite): boolean {
+  if (d === "*") return true;
+  if (d.type !== w.type) return false;
+  if (d.id !== undefined) return w.id === undefined || w.id === d.id;
+  if (!d.match || w.unknownBefore) return true;
+  return [w.before, w.after].some((r) => r != null && d.match!(r, w.id));
+}
+
+export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttlMs?: number; warm?: boolean } = {}) {
+  const warmOn = opts.warm ?? true;
+  const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 5 * 60_000;
   const entries = new Map<string, Entry>();
-  const inflight = new Map<string, { p: Promise<Cached>; gens: number[]; deps: string[] }>();
+  /** Requests in flight, with the write sequence number when each was sent. */
+  const inflight = new Map<string, { p: Promise<Cached>; seq: number; deps: Dep[] }>();
+  /** Writes since the oldest request in flight was sent (to judge what those requests may have missed). */
+  let log: { seq: number; w: CacheWrite }[] = [];
+  let seq = 0;
   let bytes = 0;
-  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, since: new Date().toISOString() };
+  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, dropped: 0, warmed: 0, since: new Date().toISOString() };
 
-  const gen = (t: string) => gens.get(t) ?? 0;
-  // An entry that depends on every type is invalidated by any write: its single dep is ALL, bumped on each write.
-  const snapshot = (deps: string[]) => deps.map(gen);
-  const fresh = (deps: string[], g: number[]) => deps.every((t, i) => gen(t) === g[i]);
-  const drop = (k: string) => { const e = entries.get(k); if (e) { bytes -= e.bytes; entries.delete(k); } };
+  /** The hit history of answers a write just dropped, until they are fetched again (bounded). */
+  const warmHistory = new Map<string, { hits: number; lastHit: number }>();
+  const drop = (k: string) => {
+    const e = entries.get(k);
+    if (!e) return;
+    bytes -= e.bytes; entries.delete(k);
+    if (e.hits) { warmHistory.set(k, { hits: e.hits, lastHit: e.lastHit }); if (warmHistory.size > 5000) warmHistory.delete(warmHistory.keys().next().value!); }
+  };
+  /** Has a write since `since` possibly changed an answer with these deps? */
+  const staleSince = (deps: Dep[], since: number) => {
+    if (since >= seq) return false;
+    if (!log.length || log[0].seq > since + 1) return true; // the log no longer reaches back that far
+    return log.some((l) => l.seq > since && deps.some((d) => affects(d, l.w)));
+  };
+  const prune = () => {
+    let min = seq;
+    for (const f of inflight.values()) min = Math.min(min, f.seq);
+    if (log.length && log[0].seq <= min) log = log.filter((l) => l.seq > min);
+  };
 
-  const bump = (k: string) => gens.set(k, gen(k) + 1);
-  /** Writes of these types whose resources are not known (the backstop, token records): everything of the type. */
-  function wrote(types: Iterable<string>) {
-    let any = false;
-    for (const t of new Set(types)) { bump(t); bump(`${t}#all`); any = true; }
-    if (any) { bump(ALL); stats.invalidations++; }
+  function record(ws: CacheWrite[]) {
+    if (!ws.length) return;
+    for (const w of ws) { seq++; if (inflight.size) log.push({ seq, w }); }
+    const warm: [string, Entry][] = [];
+    for (const [k, e] of entries) if (ws.some((w) => e.deps.some((d) => affects(d, w)))) {
+      drop(k); stats.dropped++;
+      if (warmOn && e.load && e.hits >= WARM_MIN_HITS && Date.now() - e.lastHit < WARM_WINDOW_MS && warm.length < WARM_MAX_PER_WRITE) warm.push([k, e]);
+    }
+    stats.invalidations++;
+    // Hot answers are fetched again right away (after the caller's write is committed: next tick), so the
+    // next reader finds them or joins the request instead of paying a whole miss. Always a fresh read.
+    if (warm.length) setTimeout(() => { for (const [k, e] of warm) if (!entries.has(k) && !inflight.has(k)) { stats.warmed++; get(k, e.deps, e.load!).catch(() => {}); } }, 0);
+    if (log.length > 50_000) log = log.slice(-25_000); // a request still in flight that old is judged stale
   }
+  /** Writes of these types whose resources are not known (the backstop, token records): everything of the type. */
+  const wrote = (types: Iterable<string>) => record([...new Set(types)].map((type) => ({ type, unknownBefore: true })));
   /**
    * Writes whose resources are known: `before` and `after` are the resource before and after the
    * write (absent for a create or a delete). An update or delete whose before is not known
    * invalidates everything of its type.
    */
-  function wroteResources(ws: { type: string; id?: string; before?: any; after?: any; unknownBefore?: boolean }[]) {
-    if (!ws.length) return;
-    for (const w of ws) {
-      bump(w.type);
-      if (w.unknownBefore) { bump(`${w.type}#all`); continue; }
-      for (const k of new Set([...keysOf(w.type, w.id, w.before), ...keysOf(w.type, w.id, w.after)])) bump(k);
-    }
-    bump(ALL);
-    stats.invalidations++;
-  }
+  const wroteResources = (ws: CacheWrite[]) => record(ws);
 
   /**
    * The answer for `key`: from the cache when still current, else from `load` (coalesced with an
    * identical request in flight). `how` says which.
    */
-  async function get(key: string, deps: string[], load: () => Promise<Cached>, bypass = false): Promise<{ value: Cached; how: "hit" | "miss" | "coalesced" | "bypass" }> {
+  async function get(key: string, deps: Dep[], load: () => Promise<Cached>, bypass = false): Promise<{ value: Cached; how: "hit" | "miss" | "coalesced" | "bypass" }> {
     if (bypass) { stats.bypassed++; return { value: await load(), how: "bypass" }; }
     const e = entries.get(key);
     if (e) {
-      if (fresh(e.deps, e.gens) && Date.now() - e.at < ttl) {
+      if (Date.now() - e.at < ttl) {
         entries.delete(key); entries.set(key, e); // most recently used goes last
         stats.hits++;
+        // Hits in the recent window (decayed: older than the window starts over).
+        e.hits = Date.now() - e.lastHit < WARM_WINDOW_MS ? e.hits + 1 : 1;
+        e.lastHit = Date.now();
         return { value: e.value, how: "hit" };
       }
       drop(key);
     }
     const f = inflight.get(key);
-    if (f && fresh(f.deps, f.gens)) { stats.coalesced++; return { value: await f.p, how: "coalesced" }; }
+    if (f && !staleSince(f.deps, f.seq)) { stats.coalesced++; return { value: await f.p, how: "coalesced" }; }
     stats.misses++;
-    const g = snapshot(deps); // before the request goes out: a write after this makes the answer stale
-    const p = load();
-    const mine = { p, gens: g, deps };
+    // A re-fetch keeps the answer's hit history (so a hot answer stays hot across writes).
+    const prevHits = warmHistory.get(key)?.hits ?? 0, prevLastHit = warmHistory.get(key)?.lastHit ?? 0;
+    warmHistory.delete(key);
+    const mine = { p: load(), seq, deps }; // seq before the request goes out: a write after this may make the answer stale
     inflight.set(key, mine);
     try {
-      const value = await p;
-      const size = value.body.length * 2 + (value.gz?.byteLength ?? 0) + 200;
-      if (value.status === 200 && !value.raw && size <= maxEntryBytes && fresh(deps, g)) {
+      const value = await mine.p;
+      const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
+      if (value.status === 200 && !value.raw && size <= maxEntryBytes && !staleSince(deps, mine.seq)) {
         drop(key);
-        entries.set(key, { value, bytes: size, at: Date.now(), deps, gens: g });
+        entries.set(key, { value, bytes: size, at: Date.now(), deps, load, hits: prevHits, lastHit: prevLastHit });
         bytes += size;
         stats.stored++;
         for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
@@ -152,12 +281,27 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       return { value, how: "miss" };
     } finally {
       if (inflight.get(key) === mine) inflight.delete(key);
+      prune();
     }
   }
 
+  /**
+   * Keep `value` as the answer for `key` now: for an answer the caller knows is current at this moment
+   * (the version a write just made, as HAPI returned it). Any later write that may change it drops it.
+   */
+  function put(key: string, deps: Dep[], value: Cached) {
+    const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
+    drop(key);
+    if (size > maxEntryBytes) return;
+    entries.set(key, { value, bytes: size, at: Date.now(), deps, hits: 0, lastHit: 0 });
+    bytes += size;
+    stats.stored++;
+    for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
+  }
+
   return {
-    get, wrote, wroteResources,
-    stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
+    get, wrote, wroteResources, put,
+    stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, inflight: inflight.size, log: log.length, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
     clear: () => { entries.clear(); bytes = 0; },
   };
 }

@@ -24,6 +24,7 @@ import type { Bus, BusEvent } from "./bus";
 import type { LivePrincipal, Sub, Subscriptions } from "./subscriptions";
 import { notificationBundle } from "../notification";
 import { topicUrl } from "../topics";
+import { notePush } from "../../opsMetrics";
 
 export const MAX_PER_STREAM = 5;
 /**
@@ -77,6 +78,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     let unupdate = () => {};
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
+      notePush(event);
       try { ctl.enqueue(enc.encode(`${id != null ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { close(); }
       // A client that doesn't read would make the server hold every frame: drop it instead. It
       // reconnects with Last-Event-ID and is replayed what it missed (or told of the gap).

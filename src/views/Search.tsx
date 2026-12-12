@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { compileQuery, QUERY_EXAMPLES, runCompiled, type Compiled } from "../query";
+/** A search as POST <Type>/_search with a form body (the merge step's id list is too long for a URL). */
+const searchPost = (type: string, params: string) => fhir("POST", `${type}/_search`, new URLSearchParams(params));
 import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
@@ -80,7 +82,7 @@ export function SearchView() {
       setError(null);
       setCompiled(c);
       const t0 = performance.now();
-      const r = await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p) });
+      const r = await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: searchPost });
       if (cancelled) return;
       const b = r.bundle;
       setResults((b.entry || []).map((e: any) => taskToIssue(e.resource)));
@@ -267,7 +269,7 @@ function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
   const users = useStore((s) => s.users);
   const sprintName = (id?: string) => (id ? Object.values(getState().data).flatMap((d) => d.sprints).find((s) => s.id === id)?.name ?? id : "");
   const fetchAll = async () => {
-    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p) }, 500);
+    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: searchPost }, 500);
     const tasks = (r.bundle.entry || []).map((e: any) => e.resource);
     let next = r.bundle.link?.find((l: any) => l.relation === "next")?.url;
     while (next) {
