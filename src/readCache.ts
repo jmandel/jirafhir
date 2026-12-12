@@ -43,7 +43,9 @@ export interface CacheWrite { type: string; id?: string; before?: any; after?: a
  */
 export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string };
 
-interface Entry { value: Cached; bytes: number; at: number; deps: Dep[] }
+interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number }
+/** An answer read this often within WARM_WINDOW_MS is fetched again at once when a write drops it. */
+const WARM_MIN_HITS = 3, WARM_WINDOW_MS = 120_000, WARM_MAX_PER_WRITE = 16;
 
 /** Types whose writes change the CapabilityStatement (metadata). */
 const META_TYPES = ["SearchParameter", "StructureDefinition", "OperationDefinition", "CapabilityStatement", "ImplementationGuide"];
@@ -185,7 +187,8 @@ export function affects(d: Dep, w: CacheWrite): boolean {
   return [w.before, w.after].some((r) => r != null && d.match!(r, w.id));
 }
 
-export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttlMs?: number } = {}) {
+export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttlMs?: number; warm?: boolean } = {}) {
+  const warmOn = opts.warm ?? true;
   const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 5 * 60_000;
   const entries = new Map<string, Entry>();
   /** Requests in flight, with the write sequence number when each was sent. */
@@ -194,9 +197,16 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   let log: { seq: number; w: CacheWrite }[] = [];
   let seq = 0;
   let bytes = 0;
-  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, dropped: 0, since: new Date().toISOString() };
+  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, dropped: 0, warmed: 0, since: new Date().toISOString() };
 
-  const drop = (k: string) => { const e = entries.get(k); if (e) { bytes -= e.bytes; entries.delete(k); } };
+  /** The hit history of answers a write just dropped, until they are fetched again (bounded). */
+  const warmHistory = new Map<string, { hits: number; lastHit: number }>();
+  const drop = (k: string) => {
+    const e = entries.get(k);
+    if (!e) return;
+    bytes -= e.bytes; entries.delete(k);
+    if (e.hits) { warmHistory.set(k, { hits: e.hits, lastHit: e.lastHit }); if (warmHistory.size > 5000) warmHistory.delete(warmHistory.keys().next().value!); }
+  };
   /** Has a write since `since` possibly changed an answer with these deps? */
   const staleSince = (deps: Dep[], since: number) => {
     if (since >= seq) return false;
@@ -212,8 +222,15 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   function record(ws: CacheWrite[]) {
     if (!ws.length) return;
     for (const w of ws) { seq++; if (inflight.size) log.push({ seq, w }); }
-    for (const [k, e] of entries) if (ws.some((w) => e.deps.some((d) => affects(d, w)))) { drop(k); stats.dropped++; }
+    const warm: [string, Entry][] = [];
+    for (const [k, e] of entries) if (ws.some((w) => e.deps.some((d) => affects(d, w)))) {
+      drop(k); stats.dropped++;
+      if (warmOn && e.load && e.hits >= WARM_MIN_HITS && Date.now() - e.lastHit < WARM_WINDOW_MS && warm.length < WARM_MAX_PER_WRITE) warm.push([k, e]);
+    }
     stats.invalidations++;
+    // Hot answers are fetched again right away (after the caller's write is committed: next tick), so the
+    // next reader finds them or joins the request instead of paying a whole miss. Always a fresh read.
+    if (warm.length) setTimeout(() => { for (const [k, e] of warm) if (!entries.has(k) && !inflight.has(k)) { stats.warmed++; get(k, e.deps, e.load!).catch(() => {}); } }, 0);
     if (log.length > 50_000) log = log.slice(-25_000); // a request still in flight that old is judged stale
   }
   /** Writes of these types whose resources are not known (the backstop, token records): everything of the type. */
@@ -236,6 +253,9 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       if (Date.now() - e.at < ttl) {
         entries.delete(key); entries.set(key, e); // most recently used goes last
         stats.hits++;
+        // Hits in the recent window (decayed: older than the window starts over).
+        e.hits = Date.now() - e.lastHit < WARM_WINDOW_MS ? e.hits + 1 : 1;
+        e.lastHit = Date.now();
         return { value: e.value, how: "hit" };
       }
       drop(key);
@@ -243,6 +263,9 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     const f = inflight.get(key);
     if (f && !staleSince(f.deps, f.seq)) { stats.coalesced++; return { value: await f.p, how: "coalesced" }; }
     stats.misses++;
+    // A re-fetch keeps the answer's hit history (so a hot answer stays hot across writes).
+    const prevHits = warmHistory.get(key)?.hits ?? 0, prevLastHit = warmHistory.get(key)?.lastHit ?? 0;
+    warmHistory.delete(key);
     const mine = { p: load(), seq, deps }; // seq before the request goes out: a write after this may make the answer stale
     inflight.set(key, mine);
     try {
@@ -250,7 +273,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
       if (value.status === 200 && !value.raw && size <= maxEntryBytes && !staleSince(deps, mine.seq)) {
         drop(key);
-        entries.set(key, { value, bytes: size, at: Date.now(), deps });
+        entries.set(key, { value, bytes: size, at: Date.now(), deps, load, hits: prevHits, lastHit: prevLastHit });
         bytes += size;
         stats.stored++;
         for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
@@ -270,7 +293,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
     drop(key);
     if (size > maxEntryBytes) return;
-    entries.set(key, { value, bytes: size, at: Date.now(), deps });
+    entries.set(key, { value, bytes: size, at: Date.now(), deps, hits: 0, lastHit: 0 });
     bytes += size;
     stats.stored++;
     for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }

@@ -215,6 +215,31 @@ describe("read cache", () => {
     expect((await c.get(b, deps(b), async () => ok("b-new"))).value.body).toBe("b-new"); // not kept
   });
 
+  test("warming: a hot answer a write drops is fetched again at once (fresh), a cold one is not", async () => {
+    const c = readCache();
+    const k = "Task?group-identifier=SIA";
+    const s = server("v1");
+    await c.get(k, deps(k), s.load);
+    for (let i = 0; i < 3; i++) expect((await c.get(k, deps(k), s.load)).how).toBe("hit");
+    const cold = "Task?group-identifier=SIA&_count=5";
+    const sc = server("c1");
+    await c.get(cold, deps(cold), sc.load);
+    s.set("v2"); sc.set("c2");
+    c.wroteResources([{ type: "Task", id: "a", after: task("SIA") }]);
+    await Bun.sleep(5); // the warm-up runs on the next tick
+    expect(s.calls).toBe(2); // fetched again without anyone asking
+    expect(sc.calls).toBe(1); // read once: not warmed
+    const r = await c.get(k, deps(k), s.load);
+    expect([r.how, r.value.body]).toEqual(["hit", "v2"]);
+    expect(c.stats().warmed).toBe(1);
+    // It stays hot: the next write warms it again.
+    s.set("v3");
+    c.wroteResources([{ type: "Task", id: "b", after: task("SIA") }]);
+    await Bun.sleep(5);
+    expect((await c.get(k, deps(k), s.load)).value.body).toBe("v3");
+    expect(s.calls).toBe(3);
+  });
+
   test("put: an answer known to be current is kept, until a write that may change it", async () => {
     const c = readCache();
     c.put("d", deps("Composition/p-draft"), ok("v7"));

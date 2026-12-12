@@ -41,7 +41,7 @@ const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
 const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
 /** GET /fhir answers, kept until a write could change them (src/readCache.ts). READ_CACHE_MB=0 turns it off. */
-const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20 });
+const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20, warm: process.env.READ_CACHE_WARM !== "0" });
 const cacheOn = process.env.READ_CACHE_MB !== "0";
 
 
