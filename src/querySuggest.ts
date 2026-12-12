@@ -13,7 +13,7 @@ export type SuggestKind = "field" | "operator" | "value" | "keyword" | "function
 export interface Suggestion { label: string; insert: string; hint?: string; kind: SuggestKind }
 export interface SuggestResult { from: number; to: number; items: Suggestion[]; context: string }
 
-export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
+const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "project", hint: "Space key (Task.groupIdentifier)", ops: ["=", "in", "!="] },
   { name: "space", hint: "Same as project", ops: ["=", "in", "!="] },
   { name: "status", hint: "Workflow column", ops: ["=", "!=", "in", "not in"] },
@@ -35,7 +35,8 @@ export const FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "resolved", hint: "executionPeriod", ops: [">=", "<=", "is EMPTY", "is not EMPTY"] },
   { name: "due", hint: "restriction.period.end", ops: ["<", "<=", ">", ">=", "is EMPTY", "is not EMPTY"] },
 ];
-const ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
+export { ISSUE_FIELDS as FIELDS };
+const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
 const OP_HINT: Record<string, string> = {
   "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
   "is EMPTY": "no value", "is not EMPTY": "has a value", ">=": "on or after", "<=": "on or before", ">": "after", "<": "before",
@@ -66,7 +67,7 @@ function lex(s: string): Tok[] {
 const quote = (v: string) => (/^[\w.@()-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
 const up = (t?: Tok) => t?.v.toUpperCase();
 
-function values(field: string, vocab: Vocab): Suggestion[] {
+function issueValues(field: string, vocab: Vocab): Suggestion[] {
   const v = (label: string, hint?: string, kind: SuggestKind = "value"): Suggestion => ({ label, insert: quote(label), hint, kind });
   switch (field) {
     case "project": case "space": return vocab.projects.map((p) => v(p.key, p.name));
@@ -96,7 +97,21 @@ function values(field: string, vocab: Vocab): Suggestion[] {
 }
 
 /** Suggestions for the cursor position. `from`/`to` is the span the chosen item replaces. */
-export function suggest(text: string, cursor: number, vocab: Vocab): SuggestResult {
+/**
+ * Other field sets (the live lists on wiki pages, src/blocks/editor.ts): their fields, values and
+ * extra items at a field position (the page scopes), and the ORDER BY fields.
+ */
+export interface SuggestOptions {
+  fields?: { name: string; hint: string; ops: string[] }[];
+  values?: (field: string) => Suggestion[] | undefined;
+  scopes?: Suggestion[];
+  orderFields?: string[];
+}
+
+export function suggest(text: string, cursor: number, vocab: Vocab, opts: SuggestOptions = {}): SuggestResult {
+  const FIELDS = opts.fields ?? ISSUE_FIELDS;
+  const ORDER_FIELDS = opts.orderFields ?? ISSUE_ORDER_FIELDS;
+  const values = (f: string, v: Vocab) => opts.values?.(f) ?? issueValues(f, v);
   const before = text.slice(0, cursor);
   const toks = lex(before);
   // The token being typed (touching the cursor) is the partial; everything before it is context.
@@ -146,7 +161,8 @@ export function suggest(text: string, cursor: number, vocab: Vocab): SuggestResu
   } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN" || (up(prev) === "NOT" && up(prev2) !== "IS" && !(prev2?.kind === "word" && fieldNames.includes(prev2.v.toLowerCase())))) {
     context = "field";
     items = [
-      ...FIELDS.map((f) => ({ label: f.name, insert: f.name, hint: f.hint, kind: "field" as SuggestKind })),
+      ...(opts.scopes ?? []),
+      ...FIELDS.map((f) => ({ label: f.name, insert: /^[\w-]+$/.test(f.name) ? f.name : `"${f.name}"`, hint: f.hint, kind: "field" as SuggestKind })),
       { label: "(", insert: "(", hint: "group with parentheses", kind: "keyword" },
       ...(up(prev) !== "NOT" ? [{ label: "NOT", insert: "NOT", hint: "negate the next clause or group", kind: "keyword" as SuggestKind }] : []),
     ];

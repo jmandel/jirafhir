@@ -19,7 +19,11 @@
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
 import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION } from "./model";
 
-export interface QueryContext { me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined }
+export interface QueryContext {
+  me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
+  /** In a page's live list (src/blocks): the page's space key, for `in this space`. */
+  thisSpace?: string;
+}
 /**
  * `query` is the search that runs. With `branches`, each branch runs first and `query`
  * shows the merge step (`mergedQuery` fills in the ids); `fallback` is the single
@@ -57,9 +61,17 @@ function lex(s: string): Tok[] {
   return out;
 }
 
-interface Clause { kind: "clause"; field: string; op: string; values: string[] }
-type Node = Clause | { kind: "and" | "or"; items: Node[] } | { kind: "not"; item: Node };
+export interface Clause { kind: "clause"; field: string; op: string; values: string[] }
+export type Node = Clause | { kind: "and" | "or"; items: Node[] } | { kind: "not"; item: Node };
 
+/**
+ * Parse a query into its tree and ORDER BY. Besides `field op value`, three page-relative scopes
+ * are clauses (used by the live lists on wiki pages, src/blocks):
+ *   under this page | under "Title"   -> { field: "under", values: ["this page"] | [Title] }
+ *   in this space                     -> { field: "space", values: ["this space"] }
+ *   from template "Name"              -> { field: "template", values: [Name] }
+ */
+export function parseQuery(src: string) { return parse(src); }
 function parse(src: string) {
   const toks = lex(src);
   let p = 0;
@@ -68,6 +80,8 @@ function parse(src: string) {
   const value = () => {
     const t = toks[p++];
     if (!t || (t.t !== "word" && t.t !== "str")) throw new Error("Expected a value");
+    // `space = this space`, `under = this page`: the page-relative values are two words.
+    if (t.t === "word" && t.v.toLowerCase() === "this" && toks[p]?.t === "word" && /^(space|page)$/i.test(toks[p].v)) return `this ${toks[p++].v.toLowerCase()}`;
     return t.v;
   };
   const list = () => {
@@ -80,6 +94,15 @@ function parse(src: string) {
     return vs;
   };
   const clause = (): Clause => {
+    // Page-relative scopes.
+    const w = (k: number) => toks[p + k]?.t === "word" ? toks[p + k].v.toLowerCase() : undefined;
+    if (w(0) === "under" && toks[p + 1] && toks[p + 1].t !== "op" && !["in", "not", "is"].includes(w(1) ?? "")) {
+      p++;
+      if (w(0) === "this" && w(1) === "page") { p += 2; return { kind: "clause", field: "under", op: "=", values: ["this page"] }; }
+      return { kind: "clause", field: "under", op: "=", values: [value()] };
+    }
+    if (w(0) === "in" && w(1) === "this" && w(2) === "space") { p += 3; return { kind: "clause", field: "space", op: "=", values: ["this space"] }; }
+    if (w(0) === "from" && w(1) === "template" && toks[p + 2] && toks[p + 2].t !== "op") { p += 2; return { kind: "clause", field: "template", op: "=", values: [value()] }; }
     const field = value().toLowerCase();
     if (kw("IN")) { p++; return { kind: "clause", field, op: "in", values: list() }; }
     if (kw("NOT")) { p++; if (!kw("IN")) throw new Error("Expected IN after NOT"); p++; return { kind: "clause", field, op: "not in", values: list() }; }
@@ -137,7 +160,7 @@ const NEGATED: Record<string, string> = {
   "=": "!=", "!=": "=", in: "not in", "not in": "in", "is empty": "is not empty", "is not empty": "is empty", ">=": "<", "<": ">=", "<=": ">", ">": "<=",
 };
 /** Push NOT down to the clauses, so the tree holds only AND, OR and clauses. */
-function pushNot(n: Node, neg = false): Node {
+export function pushNot(n: Node, neg = false): Node {
   if (n.kind === "not") return pushNot(n.item, !neg);
   if (n.kind === "clause") {
     if (!neg) return n;
@@ -200,7 +223,13 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
     case "project": // another name for a space
     case "space":
       if (missing) throw new Error("Every issue is in a space");
-      return leafFor("group-identifier", c.values.map((v) => v.toUpperCase()));
+      return leafFor("group-identifier", c.values.map((v) => {
+        if (v !== "this space") return v.toUpperCase();
+        if (!ctx.thisSpace) throw new Error("“in this space” works on a page in a space");
+        return ctx.thisSpace.toUpperCase();
+      }));
+    case "under": case "template":
+      throw new Error(`“${c.field === "under" ? "under this page" : "from template"}” selects pages; use it in a pages list`);
     case "status":
       return leafFor("business-status", c.values.map(look(COLUMNS, "status")), `${CS_COLUMN}|`);
     case "resolution": {
