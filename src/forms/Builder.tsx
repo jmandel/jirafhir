@@ -2,7 +2,8 @@
 // text, show-if conditions, reorder, duplicate and delete, with a live preview, the
 // draft -> active -> retired life cycle, and new versions once a form has responses.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ISSUE_TYPES, PRIORITIES } from "../model";
+import { PRIORITIES, type TrackerType } from "../model";
+import { trackerById, useStore } from "../store";
 import { clean, countResponses, deleteForm, formVersions, saveForm, setFormStatus, validateForm, type SaveResult } from "./api";
 import { ISSUE_FIELDS, checkMapping, readMapping, withMapping, type FieldMap, type IssueField, type IssueMapping } from "./extract";
 import { FormFill } from "./Fill";
@@ -516,7 +517,8 @@ function ConditionValue({ cond, target, answerKey, label, onChange }: { cond: En
 }
 
 // ---------- create an issue on submit ----------
-const TARGET_VALUES: Partial<Record<IssueField, { id: string; name: string }[]>> = { type: ISSUE_TYPES.filter((t) => t.id !== "subtask" && t.id !== "epic" && t.id !== "fill-form"), priority: PRIORITIES };
+// Fixed values a mapping may use: the types of the tracker the issue goes in (the space's first), and the priorities.
+const targetValues = (types: TrackerType[]): Partial<Record<IssueField, { id: string; name: string }[]>> => ({ type: types.filter((t) => t.pickable && t.code !== "subtask" && t.code !== "epic").map((t) => ({ id: t.code, name: t.name })), priority: PRIORITIES });
 
 function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spaces: Space[] }) {
   const m = readMapping(q);
@@ -531,7 +533,9 @@ function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spac
     fields.sort((a, b) => ISSUE_FIELDS.findIndex((x) => x.id === a.target) - ISSUE_FIELDS.findIndex((x) => x.id === b.target));
     set({ ...m, fields });
   };
-  const problems = m ? checkMapping(q, m) : [];
+  const mapSpace = spaces.find((s) => s.key === (m?.space ?? spaces.find((x) => x.id === spaceOf(q))?.key));
+  const types = useStore((s) => trackerById(s.spaces.find((x) => x.id === mapSpace?.id)?.trackers[0], s)?.types ?? []);
+  const problems = m ? checkMapping(q, m, types) : [];
   const defaultSpace = spaces.find((s) => s.id === spaceOf(q))?.key ?? spaces[0]?.key;
   return (
     <section className="fb-card fb-mapping" aria-label="Create an issue on submit">
@@ -549,7 +553,7 @@ function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spac
             </label>
           )}
           {(["summary", "description", "type", "priority", "labels"] as IssueField[]).map((t) => (
-            <FieldRow key={t} target={t} f={field(t)} qs={qs} onChange={(f) => setField(t, f)} />
+            <FieldRow key={t} target={t} f={field(t)} qs={qs} values={targetValues(types)[t]} onChange={(f) => setField(t, f)} />
           ))}
           <label className="fb-field"><span className="fb-label">Labels on every issue <span className="muted">(comma separated)</span></span>
             <input className="input" value={(m.labels || []).join(", ")} onChange={(e) => set({ ...m, labels: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
@@ -562,9 +566,9 @@ function MappingEditor({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spac
   );
 }
 
-function FieldRow({ target, f, qs, onChange }: { target: IssueField; f?: FieldMap; qs: QItem[]; onChange: (f?: Omit<FieldMap, "target">) => void }) {
+function FieldRow({ target, f, qs, values, onChange }: { target: IssueField; f?: FieldMap; qs: QItem[]; values?: { id: string; name: string }[]; onChange: (f?: Omit<FieldMap, "target">) => void }) {
   const name = ISSUE_FIELDS.find((x) => x.id === target)!.name;
-  const values = TARGET_VALUES[target];
+
   const src = f?.linkId ? `q:${f.linkId}` : f?.template != null ? "template" : f?.value ? "fixed" : "";
   const q = f?.linkId ? qs.find((i) => i.linkId === f.linkId) : undefined;
   const textish = (i: QItem) => target === "summary" || target === "description" ? i.type !== "boolean" : target === "labels" ? i.type === "choice" || i.type === "open-choice" || i.type === "string" : i.type === "choice" || i.type === "open-choice";

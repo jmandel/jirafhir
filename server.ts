@@ -2,9 +2,12 @@
 // users in with GitHub. All application data lives in the FHIR server.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
-import { CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, issueToTask, type Issue } from "./src/model";
+import {
+  CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, basicToTracker, groupToSpace, issueToTask, startState,
+  taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+} from "./src/model";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
-import { extractIssue, readMapping } from "./src/forms/extract";
+import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 import { agentAuth, type Agent } from "./src/agent/server";
 import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
@@ -138,14 +141,26 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Only the types in RULES can be written, one resource at a time by id: POST Type,
 //    PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same rules apply to
 //    each entry of a transaction Bundle.
-//  - Tasks: anyone may create, edit and delete them. A form request (code fill-form) needs
+//  - Tasks (issues): anyone may create, edit and delete them, except in a read-only (mirrored)
+//    tracker, whose issues only its import writes, straight to HAPI. An issue names its tracker
+//    (issue-tracker -> a tracker Basic; never changes) and the space that owns it (issue-space ->
+//    a space Group; may change: the issue moves). A create carries no key: the proxy takes the next
+//    number from the tracker's counter (a PUT of the tracker under If-Match in the same transaction;
+//    a lost race rebuilds and retries) and stamps <prefix>-<n>; a key never changes. Its state,
+//    resolution, type and custom fields must be the tracker's, and Task.status must be the one its
+//    state (or a done state's resolution) is written as. A form request (code fill-form) needs
 //    owner = a Practitioner and input = an existing form's canonical. Deleting an issue that a
 //    form response created also drops that response's response-issue reference.
 //  - Communications (comments, on any resource): only the sender may edit or delete one,
 //    except that deleting the resource a comment is on deletes it in the same transaction.
-//  - Basic: sprints are open to everyone; saved filters only to their author.
-//  - Group (spaces): no creates or deletes. An update may either bump the issue counter by
-//    one, or add and remove members (open to everyone for now); nothing else may change.
+//    Nobody comments here on an issue of a read-only tracker (discuss it where it lives).
+//  - Basic: sprints are open to everyone; saved filters only to their author. Trackers: any
+//    account may create one (a new key prefix, counter 0, not read-only, with states, resolutions
+//    and types) and change its name, description, workflow, types and fields; its key, counter,
+//    source and read-only flag never change through the proxy, a read-only tracker not at all, and
+//    a tracker with issues can't be deleted.
+//  - Group (spaces): no creates or deletes. An update may change the members (open to everyone for
+//    now) and the trackers it uses (space-tracker -> tracker Basics, in order); nothing else.
 //    A member is a Practitioner reference, optionally with a member-role extension (lead).
 //  - Questionnaire (forms): a create is stamped with the form-owner extension and publisher
 //    (the acting user). Only the owner may change or delete a form; its url and version never
@@ -160,7 +175,7 @@ async function upstream(method: string, path: string, body?: any) {
 //      - the fill-form Task it answers (form-request extension) moves to Done, with the
 //        response as its output;
 //      - if the form has the form-creates-issue mapping, a new issue is created in the mapped
-//        space (counter bump on the Group under If-Match + Task POST), linked to the response,
+//        space, in its first tracker (counter bump on the tracker under If-Match + Task POST), linked to the response,
 //        and the response gets a response-issue extension pointing at it.
 //  - Connectathon participation forms (Questionnaires with the connectathon-form extension) are
 //    generated from the track page (its Roles and Scenarios) by scripts/import-connectathon.ts, and
@@ -217,8 +232,8 @@ interface Write {
    */
   editing?: string;
 }
-/** A write the proxy adds to the caller's transaction (closing a form request, creating an issue). */
-interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" }
+/** A write the proxy adds to the caller's transaction (closing a form request, creating an issue, a tracker's counter: `counter` = its id). */
+interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE"; counter?: string }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -268,15 +283,50 @@ async function current(w: Write, fresh = false) {
   return readCached(`${w.type}/${w.id}`, fresh);
 }
 
-/** A space Group minus its issue counter and members, with keys sorted, so two versions can be compared. */
+const sortKeys = (v: any): any => (Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])])) : v);
+/** A space Group minus its members and trackers, with keys sorted, so two versions can be compared. */
 function groupSettings(g: any): string {
   const { meta: _m, text: _t, id: _i, member: _mem, quantity: _q, ...rest } = g;
-  rest.extension = (rest.extension || []).filter((e: any) => e.url !== EXT.issueCounter);
-  const sort = (v: any): any => (Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
-  return JSON.stringify(sort(rest));
+  rest.extension = (rest.extension || []).filter((e: any) => e.url !== EXT.spaceTracker);
+  return JSON.stringify(sortKeys(rest));
 }
-const counterOf = (g: any) => g?.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
-const membersOf = (g: any) => JSON.stringify((g?.member || []).map((m: any) => m.entity?.reference ?? "").sort());
+const counterOf = (b: any) => b?.extension?.find((e: any) => e.url === EXT.trackerCounter)?.valueInteger ?? 0;
+const withCounter = (b: any, n: number) => ({ ...b, extension: (b.extension || []).filter((e: any) => e.url !== EXT.trackerCounter).concat({ url: EXT.trackerCounter, valueInteger: n }) });
+const isTracker = (b: any) => kindOf(b) === "tracker";
+const keyOfTask = (t: any) => t?.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value as string | undefined;
+
+/**
+ * The next key of a tracker, for a new issue in this transaction: its counter + 1, written back by a
+ * PUT of the tracker under If-Match that the proxy adds (a second create in the same transaction takes
+ * the number after). Read from HAPI itself, so a retry after a lost race sees the winner's number.
+ */
+async function mintKey(trackerId: string, extra: Extra[]): Promise<string> {
+  const prev = extra.find((x) => x.counter === trackerId);
+  const b = prev?.resource ?? await read(`Basic/${trackerId}`);
+  if (!isTracker(b)) throw new Denied(422, `Basic/${trackerId} is not a tracker`, "invalid");
+  const tr = basicToTracker(b);
+  if (tr.readOnly) throw new Denied(403, `${tr.name} is mirrored from ${tr.source ?? "elsewhere"}; its issues are created and changed there`);
+  const n = counterOf(b) + 1;
+  if (prev) prev.resource = withCounter(prev.resource, n);
+  else extra.push({ resource: withCounter(b, n), request: { method: "PUT", url: `Basic/${trackerId}`, ifMatch: `W/"${b.meta.versionId}"` }, activity: "UPDATE", counter: trackerId });
+  return `${tr.key}-${n}`;
+}
+/** The tracker an issue names, checked: an existing tracker Basic (through the read cache). */
+async function trackerFor(t: any) {
+  const id = taskTrackerId(t);
+  if (!id) throw new Denied(422, "An issue names its tracker: extension issue-tracker -> Basic/<tracker id>", "invalid");
+  const b = await readCached(`Basic/${id}`);
+  if (!isTracker(b)) throw new Denied(422, `issue-tracker must point at a tracker; Basic/${id} is not one`, "invalid");
+  return basicToTracker(b);
+}
+/** Is the resource a comment is on an issue of a read-only tracker? */
+async function mirroredIssue(ref: string | undefined) {
+  const id = refId(ref, "Task");
+  const t = id ? await readCached(`Task/${id}`) : undefined;
+  const tid = t && taskTrackerId(t);
+  const b = tid ? await readCached(`Basic/${tid}`) : undefined;
+  return b && isTracker(b) && basicToTracker(b).readOnly ? { key: keyOfTask(t), tracker: basicToTracker(b) } : undefined;
+}
 
 type Rule = (w: Write, who: string | undefined, all: Write[], extra: Extra[]) => void | Promise<void>;
 
@@ -310,7 +360,7 @@ async function closeRequests(qr: any, qrRef: string, form: any, who: string | un
     if (qr.status !== "completed") continue;
     if (t.status === "completed" || t.status === "cancelled") continue;
     if (all.some((w) => w.type === "Task" && w.id === id) || extra.some((x) => x.request.url === `Task/${id}`)) continue;
-    extra.push({ resource: completeRequest(t, qrRef, who), request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${t.meta.versionId}"` }, activity: "UPDATE" });
+    extra.push({ resource: completeRequest(t, await trackerFor(t), qrRef, who), request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${t.meta.versionId}"` }, activity: "UPDATE" });
   }
 }
 
@@ -325,22 +375,26 @@ async function createIssueFrom(qr: any, qrRef: string, form: any, who: string | 
     : groupId ? await read(`Group/${groupId}`) : undefined;
   const key = g?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
   if (!g || !key) throw new Denied(422, `The form creates issues in space ${x.space ?? groupId ?? "(none)"}, which does not exist`, "invalid");
-  const n = counterOf(g) + 1;
-  const group = { ...g, extension: (g.extension || []).filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n }) };
+  // The issue goes in the space's first tracker (its Create default).
+  const trackerId = groupToSpace(g).trackers[0];
+  const trB = trackerId ? await read(`Basic/${trackerId}`) : undefined;
+  if (!isTracker(trB)) throw new Denied(422, `The form creates issues in space ${key}, which uses no tracker`, "invalid");
+  const tr = basicToTracker(trB);
+  const issueKey = await mintKey(trackerId, extra);
   // New issues go to the bottom of the backlog.
-  const top = (await read(`Task?group-identifier=${encodeURIComponent(key)}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
+  const top = (await read(`Task?space=Group/${g.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
   const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
   const now = new Date().toISOString();
+  const type = typeFromAnswer(x.type, tr.types) ?? tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code;
   const issue: Issue = {
-    id: "", key: `${key}-${n}`, space: key, summary: x.summary, description: x.description, type: x.type ?? "task", column: "backlog",
-    priority: x.priority ?? "urgent", labels: x.labels, links: [], rank, created: now, updated: now, reporter: who, modifiedBy: who,
+    id: "", key: issueKey, tracker: tr.id, space: g.id, summary: x.summary, description: x.description, type, status: tr.states.find((s) => s.category === "new")?.code ?? startState(tr),
+    done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], rank, created: now, updated: now, reporter: who, modifiedBy: who,
   };
-  const task = issueToTask(issue);
+  const task = issueToTask(issue, tr);
   delete task.id;
   // The link's target is the response; for a new response that is its urn:uuid in this transaction.
   task.extension.push({ url: EXT.link, extension: [{ url: "type", valueCode: "relates to" }, { url: "target", valueReference: { reference: qrRef } }] });
   const taskUrl = `urn:uuid:${crypto.randomUUID()}`;
-  extra.push({ resource: group, request: { method: "PUT", url: `Group/${g.id}`, ifMatch: `W/"${g.meta.versionId}"` }, activity: "UPDATE" });
   extra.push({ resource: task, fullUrl: taskUrl, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${encodeURIComponent(`${SYS_ISSUE_KEY}|${issue.key}`)}` }, activity: "CREATE" });
   qr.extension = [...(qr.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue), { url: EXT_FORM.responseIssue, valueReference: { reference: taskUrl } }];
 }
@@ -353,7 +407,36 @@ const MEMBER_ROLES = ["lead"];
 /** The write rule for each writable resource type (see the list above). */
 const RULES: Record<string, Rule> = {
   async Task(w, who, all, extra) {
-    const r = w.resource;
+    const r = w.resource, cur = w.current;
+    // The tracker: a mirror's issues are its import's alone; the tracker and the key never change.
+    const tr = await trackerFor(cur ?? r);
+    if (tr.readOnly) throw new Denied(403, `${keyOfTask(cur) ?? "Issues of"} ${tr.name} ${cur ? "is" : "are"} mirrored from ${tr.source ?? "elsewhere"} and read-only here; discuss and change ${cur ? "it" : "them"} there`);
+    if (r) {
+      if (cur && taskTrackerId(r) !== tr.id) throw new Denied(403, `An issue's tracker never changes (${keyOfTask(cur)} is in ${tr.key})`);
+      if (cur && keyOfTask(r) !== keyOfTask(cur)) throw new Denied(403, `An issue's key never changes (${keyOfTask(cur)})`);
+      if (!cur) {
+        if (keyOfTask(r)) throw new Denied(422, `Leave the issue key out of a new issue: the proxy assigns ${tr.key}-<n> from the tracker's counter`, "invalid");
+        r.identifier = [{ system: SYS_ISSUE_KEY, value: await mintKey(tr.id, extra) }, ...(r.identifier || [])];
+      }
+      // The space that owns it: an existing space (it may change: the issue moves).
+      const sid = taskSpaceId(r);
+      const g = sid ? await readCached(`Group/${sid}`) : undefined;
+      if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `An issue names the space that owns it: extension issue-space -> an existing space Group (got ${sid ? `Group/${sid}` : "none"})`, "invalid");
+      // Workflow, resolution, type and fields are the tracker's.
+      const code = (cc: any, sys: string) => cc?.coding?.find((c: any) => c.system === sys)?.code as string | undefined;
+      const state = code(r.businessStatus, CS_STATE);
+      if (!state || !tr.states.some((s) => s.code === state)) throw new Denied(422, `Status ${state ?? "(none)"} is not a state of ${tr.key} (${tr.states.map((s) => s.code).join(", ")}); businessStatus is a ${CS_STATE} code`, "invalid");
+      const resolution = code(r.statusReason, CS_RESOLUTION);
+      if (resolution && !tr.resolutions.some((x) => x.code === resolution)) throw new Denied(422, `Resolution ${resolution} is not one of ${tr.key}'s (${tr.resolutions.map((x) => x.code).join(", ")})`, "invalid");
+      const type = code(r.code, CS_ISSUE_TYPE);
+      if (!type || !tr.types.some((x) => x.code === type)) throw new Denied(422, `Type ${type ?? "(none)"} is not one of ${tr.key}'s (${tr.types.map((x) => x.code).join(", ")})`, "invalid");
+      const want = taskStatusOf({ status: state, resolution }, tr);
+      if (r.status !== want) throw new Denied(422, `Task.status must be ${want} for ${tr.key} state ${state}${resolution ? ` resolved ${resolution}` : ""} (got ${r.status})`, "invalid");
+      for (const e of (r.extension || []).filter((e: any) => e.url === EXT.issueField)) {
+        const k = e.extension?.find((x: any) => x.url === "key")?.valueCode;
+        if (!tr.fields.some((f) => f.key === k)) throw new Denied(422, `${tr.key} has no field ${k ?? "(no key)"}${tr.fields.length ? ` (fields: ${tr.fields.map((f) => f.key).join(", ")})` : ""}`, "invalid");
+      }
+    }
     // Deleting an issue that a form response created: drop the response's response-issue
     // reference in the same transaction, or HAPI would refuse the delete.
     if (w.method === "DELETE") {
@@ -386,8 +469,14 @@ const RULES: Record<string, Rule> = {
       if (!(await resolveForm(requestedForm(r)))) throw new Denied(422, `A form request (fill-form) needs input.valueCanonical = an existing form (got ${requestedForm(r) ?? "none"})`, "invalid");
     }
   },
-  Communication(w, who, all) {
+  async Communication(w, who, all) {
     const r = w.resource, cur = w.current;
+    // Issues of a mirrored tracker are discussed where they live.
+    const targetDeleting = w.method === "DELETE" && all.some((x) => x.method === "DELETE" && `${x.type}/${x.id}` === cur?.partOf?.[0]?.reference);
+    if (!targetDeleting) {
+      const m = await mirroredIssue((r ?? cur)?.partOf?.[0]?.reference);
+      if (m) throw new Denied(403, `${m.key} is mirrored from ${m.tracker.source ?? "elsewhere"}; comment on it there`);
+    }
     const sender = refId(cur?.sender?.reference, "Practitioner");
     if (cur && sender !== who) {
       // Deleting a resource takes its comments with it, whoever wrote them.
@@ -400,26 +489,59 @@ const RULES: Record<string, Rule> = {
     if (r && w.method === "POST") r.sent = new Date().toISOString();
     if (r && w.method === "PUT" && cur?.sent) r.sent = cur.sent;
   },
-  Basic(w, who) {
+  async Basic(w, who) {
     const r = w.resource, cur = w.current;
-    // Every version involved must be a sprint or a filter: a Basic of no kind (the stored
+    // Every version involved must be a sprint, a filter or a tracker: a Basic of no kind (the stored
     // SubscriptionTopic Basics, say) can't be overwritten by a sprint.
     const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
+    if (kinds.has("tracker")) {
+      if (kinds.size > 1) throw new Denied(403, "A tracker cannot become another kind of Basic");
+      const old = cur && basicToTracker(cur);
+      if (old?.readOnly) throw new Denied(403, `${old.name} is mirrored from ${old.source ?? "elsewhere"} and read-only here`);
+      if (w.method === "DELETE") {
+        const n = (await read(`Task?tracker=Basic/${w.id}&_summary=count`))?.total ?? 0;
+        if (n) throw new Denied(409, `Tracker ${old?.key} has ${n} issue${n === 1 ? "" : "s"}; it can't be deleted`, "conflict");
+        return;
+      }
+      const tr = basicToTracker(r);
+      if (old) {
+        if (tr.key !== old.key) throw new Denied(403, `A tracker's key never changes (${old.key}): issue keys are made from it`);
+        if (tr.counter !== old.counter) throw new Denied(403, "A tracker's counter is the proxy's: it moves only when an issue is created");
+        if (tr.readOnly || tr.source !== old.source) throw new Denied(403, "A tracker's source and read-only flag are set by its mirror's import, not here");
+      } else {
+        if (!/^[A-Z][A-Z0-9]{1,9}$/.test(tr.key)) throw new Denied(422, `A tracker key is 2-10 capital letters or digits, starting with a letter (got ${tr.key})`, "invalid");
+        if ((r.identifier || []).filter((i: any) => i.system === SYS_TRACKER_KEY).length !== 1) throw new Denied(422, `A tracker has one identifier ${SYS_TRACKER_KEY}|<KEY>`, "invalid");
+        if ((await read(`Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|${tr.key}`)}&_summary=count`))?.total) throw new Denied(409, `A tracker with key ${tr.key} already exists`, "duplicate");
+        if (tr.counter !== 0) throw new Denied(422, "A new tracker starts at counter 0", "invalid");
+        if (tr.readOnly || tr.source) throw new Denied(403, "Mirrored (read-only) trackers are created by their import, not here");
+      }
+      const TASK_STATUS = ["draft", "requested", "received", "accepted", "rejected", "ready", "cancelled", "in-progress", "on-hold", "failed", "completed", "entered-in-error"];
+      const dup = (xs: string[]) => xs.find((x, k) => xs.indexOf(x) !== k);
+      if (!tr.states.length || !tr.types.length || !tr.resolutions.length) throw new Denied(422, "A tracker needs at least one state, one resolution and one issue type", "invalid");
+      if (tr.states.some((s) => !s.code || !s.name || !["new", "indeterminate", "done"].includes(s.category) || !TASK_STATUS.includes(s.taskStatus))) throw new Denied(422, "Each state has a code, a name, a category (new, indeterminate, done) and a Task.status", "invalid");
+      if (tr.resolutions.some((x) => !x.code || !x.name || !["completed", "cancelled"].includes(x.taskStatus))) throw new Denied(422, "Each resolution has a code, a name and a Task.status (completed or cancelled)", "invalid");
+      if (tr.fields.some((f) => !/^[a-z][a-z0-9]{0,63}$/.test(f.key ?? "") || !f.name || !["text", "markdown", "choice", "date", "number", "link"].includes(f.type))) throw new Denied(422, "Each field has a key (lower-case letters and digits), a name and a type (text, markdown, choice, date, number, link)", "invalid");
+      const d = dup(tr.states.map((s) => s.code)) ?? dup(tr.resolutions.map((x) => x.code)) ?? dup(tr.types.map((x) => x.code)) ?? dup(tr.fields.map((f) => f.key));
+      if (d) throw new Denied(422, `${d} appears twice in the tracker`, "invalid");
+      return;
+    }
     if (kinds.has("filter")) {
       if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
       const author = refId(cur?.author?.reference, "Practitioner");
       if (cur && author !== who) throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
       if (r) r.author = { reference: `Practitioner/${who}` };
     } else if (!(kinds.size === 1 && kinds.has("sprint"))) {
-      throw new Denied(403, `Basic resources must be a sprint or a saved filter (code ${CS_KIND}|sprint or |filter)`);
+      throw new Denied(403, `Basic resources must be a sprint, a saved filter or a tracker (code ${CS_KIND}|sprint, |filter or |tracker)`);
     }
   },
-  Group(w) {
+  async Group(w) {
     const r = w.resource, cur = w.current;
     const same = w.method === "PUT" && cur && r.type === cur.type && groupSettings(r) === groupSettings(cur);
-    const bump = same && counterOf(r) === counterOf(cur) + 1 && membersOf(r) === membersOf(cur);
-    const members = same && counterOf(r) === counterOf(cur);
-    if (!bump && !members) throw new Denied(403, "Spaces are read-only, apart from bumping the issue counter by one or changing the members");
+    if (!same) throw new Denied(403, "Spaces are read-only, apart from their members and the trackers they use");
+    // The trackers it uses: existing trackers, each once.
+    const ids = groupToSpace(r).trackers;
+    if ((r.extension || []).filter((e: any) => e.url === EXT.spaceTracker).length !== ids.length || new Set(ids).size !== ids.length) throw new Denied(422, "space-tracker entries are distinct references to trackers (Basic/<id>)", "invalid");
+    for (const id of ids) if (!groupToSpace(cur).trackers.includes(id) && !isTracker(await readCached(`Basic/${id}`))) throw new Denied(422, `space-tracker Basic/${id} is not a tracker`, "invalid");
     const badMember = (m: any) => !/^Practitioner\/[^/]+$/.test(m.entity?.reference ?? "") || Object.keys(m).some((k) => k !== "entity" && k !== "extension")
       || (m.extension || []).some((e: any) => e.url !== CAT_EXT_GROUP.memberRole || !MEMBER_ROLES.includes(e.valueCode) || Object.keys(e).some((k) => k !== "url" && k !== "valueCode"));
     if ((r.member || []).some(badMember)) throw new Denied(403, `A space's members are Practitioner references, optionally with a member-role extension (${MEMBER_ROLES.join(", ")}), nothing else`);
@@ -765,7 +887,7 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
     entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
-  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.request.url.startsWith("Group/")) };
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter) };
 }
 
 /**
@@ -821,8 +943,8 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
 
 /** Check the writes, send them to HAPI as one transaction, and answer like the request would be answered. */
 async function send(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
-  // An issue created from a form response bumps a space's counter under If-Match. If someone
-  // else took that number first (409), build the transaction again from fresh reads.
+  // A new issue bumps its tracker's counter under If-Match. If someone else took that number
+  // first (409), build the transaction again from fresh reads.
   let r: Response, res: any, sent: any, checked: Write[] = [];
   for (let tries = 0; ; tries++) {
     const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
@@ -1001,13 +1123,14 @@ const renderIO: IO = {
 async function renderPage(pageId: string, draft: boolean, p: Principal): Promise<Response> {
   const c = await renderIO.get(`Composition/${draft ? draftIdOf(pageId) : pageId}`).catch(() => undefined);
   if (!c || !isPageResource(c)) throw new Denied(404, `Composition/${pageId}${draft ? " has no draft" : " is not a wiki page"}`, "not-found");
-  const [groups, practs] = await Promise.all([
+  const [groups, practs, trackers] = await Promise.all([
     renderIO.get(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
     renderIO.get(`Practitioner?_elements=id,name,extension&_count=2000`),
+    renderIO.get(`Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`),
   ]);
   const users = (practs.entry || []).map((e: any) => ({ id: e.resource.id, name: e.resource.name?.[0]?.text ?? e.resource.id, login: (e.resource.extension || []).find((x: any) => x.url === EXT.githubLogin)?.valueString }));
   const page = compositionToPage(c);
-  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), users, me: p.practitioner };
+  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: (trackers.entry || []).map((e: any) => basicToTracker(e.resource)), users, me: p.practitioner };
   const out = await renderBlocks(compositionMarkdown(c), c, ctx, renderIO);
   const str = (name: string, v?: string) => (v == null ? [] : [{ name, valueString: v }]);
   return fhirResponse({

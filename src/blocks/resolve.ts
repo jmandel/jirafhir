@@ -17,7 +17,8 @@
 // Issues are the one exception: the issue query language compiles to Task searches as it always
 // has (src/query.ts), sorted by the server; `in this space` works there too.
 import { CS_WIKI } from "../wiki/model";
-import { EXT, SYS_SPACE_KEY, COLUMNS, ISSUE_TYPES, PRIORITIES, CS_KIND, resolutionName, taskToIssue, type Issue } from "../model";
+import { EXT, SYS_SPACE_KEY, PRIORITIES, CS_KIND, fieldKey, resolutionName, stateOf, statusLabel, taskSpaceId, taskToIssue, typeName, type Issue, type Tracker } from "../model";
+import { findField } from "../query";
 import { compileQuery, parseQuery, pushNot, runCompiled, type Clause, type Node } from "../query";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { propKey, propSystem, propsOf, propSortKey, propToken, type PropValue } from "./properties";
@@ -32,6 +33,8 @@ export interface ResolveCtx {
   /** The page the list is on: its id, its space (Group id) and its stored resolutions. */
   page?: { id: string; space?: string; links?: PageLink[] };
   spaces: ResolveSpace[];
+  /** Every tracker (issue lists: `tracker = FHIR`, workflow names, custom fields). */
+  trackers: Tracker[];
   users: ResolveUser[];
   /** Who is looking (`me`, currentUser()). */
   me?: string;
@@ -90,7 +93,7 @@ export interface KindDef {
   /** In a count column, `row` is the row itself (`self`) and `row.<name>` one of `refs`. */
   row: { self: RefType; refs: { name: string; type: RefType; hint: string }[] };
   /** What other field and column names mean: a page property (pages), a question's text (responses). */
-  free?: "property" | "answer";
+  free?: "property" | "answer" | "field";
   /** Two fields that narrow together with one parameter when both are given (= or IN) at the top level. */
   pair?: { fields: [string, string]; param: (a: string[], b: string[]) => string };
 }
@@ -111,11 +114,11 @@ const PAGE_SCOPES: FieldDef[] = [
 
 export const LIST_KINDS: Record<EmbedKind, KindDef> = {
   issues: {
-    kind: "issues", resourceType: "Task", noun: "issue", plural: "issues",
-    fields: [], // the issue query language's own fields (src/querySuggest.ts FIELDS)
+    kind: "issues", resourceType: "Task", noun: "issue", plural: "issues", free: "field",
+    fields: [], // the issue query language's own fields (src/querySuggest.ts FIELDS), plus the trackers' fields
     columns: [
       { id: "key", label: "Key", hint: "Issue key" }, { id: "summary", label: "Summary", hint: "Task.description" },
-      { id: "status", label: "Status", hint: "Workflow column" }, { id: "assignee", label: "Assignee", hint: "Task.owner" },
+      { id: "status", label: "Status", hint: "Workflow state" }, { id: "tracker", label: "Tracker", hint: "Its tracker's key" }, { id: "assignee", label: "Assignee", hint: "Task.owner" },
       { id: "reporter", label: "Reporter", hint: "Task.requester" }, { id: "priority", label: "Priority", hint: "Task.priority" },
       { id: "type", label: "Type", hint: "Issue type" }, { id: "due", label: "Due", hint: "Due date" },
       { id: "updated", label: "Updated", hint: "Last change" }, { id: "created", label: "Created", hint: "Task.authoredOn" },
@@ -352,6 +355,7 @@ function columnsFor(e: Embed, def: KindDef): { columns: Column[]; notes: string[
     } else if (known) columns.push({ id: known.id, label: known.label });
     else if (def.free === "property") columns.push({ id: `property:${propKey(n)}`, label: n });
     else if (def.free === "answer") columns.push({ id: `answer:${n.toLowerCase()}`, label: n });
+    else if (def.free === "field") columns.push({ id: `field:${fieldKey(n)}`, label: n });
     else notes.push(`Unknown column “${n}”; try ${def.columns.map((c) => c.id).join(", ")}`);
   }
   return { columns, notes };
@@ -705,7 +709,7 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
 // the elements the check needs, and the items are grouped by row here.
 
 /** The issue fields a count can compare with the row, and what they take. */
-const ISSUE_JOIN: Record<string, RefType> = { space: "space", project: "space", assignee: "person", reporter: "person" };
+const ISSUE_JOIN: Record<string, RefType> = { space: "space", assignee: "person", reporter: "person" };
 const ROW_VALUE = /^row(?:\.(.+))?$/i;
 const NOUN_OF: Record<RefType, string> = { space: "a space", person: "a person", page: "a page", form: "a form", response: "a response", issue: "an issue" };
 
@@ -799,10 +803,11 @@ async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: strin
     const swap = new Map<Clause, Node | null>(joins.map((j, i) => [j.clause, { kind: "clause", field: j.clause.field, op: "in", values: union[i] }]));
     const text = nodeText(replaceClauses(root, swap)!);
     const compiled = compileQuery(text, await issueQueryCtx(text, ctx, io));
-    const paths = (compiled.branches ?? [compiled.query]).map((p) => `${p}&_elements=groupIdentifier,owner,requester&_count=${MAX_ROWS}`);
+    const paths = (compiled.branches ?? [compiled.query]).map((p) => `${p}&_elements=extension,owner,requester&_count=${MAX_ROWS}`);
     const got = await Promise.all(paths.map((p) => fetchAll(io, p, MAX_COUNTED)));
     const tasks = [...new Map(got.flatMap((g) => g.resources).map((t) => [t.id, t])).values()];
-    const val = (t: any, f: string) => (ISSUE_JOIN[f] === "space" ? t.groupIdentifier?.value : (f === "assignee" ? t.owner : t.requester)?.reference?.replace(/^Practitioner\//, ""))?.toLowerCase();
+    const spaceKey = (t: any) => ctx.spaces.find((s) => s.id === taskSpaceId(t))?.key;
+    const val = (t: any, f: string) => (ISSUE_JOIN[f] === "space" ? spaceKey(t) : (f === "assignee" ? t.owner : t.requester)?.reference?.replace(/^Practitioner\//, ""))?.toLowerCase();
     const counts = rows.map((_, k) => tasks.filter((t) => joins.every((j, i) => perRow[i][k].some((v) => v.toLowerCase() === val(t, j.clause.field)))).length);
     return { counts, search: paths[0], truncated: got.some((g) => g.more) };
   }
@@ -878,6 +883,8 @@ async function issueQueryCtx(src: string, ctx: ResolveCtx, io: IO) {
     me: ctx.me ?? "", thisSpace: ctx.spaces.find((s) => s.id === ctx.page?.space)?.key, userByName: (s: string) => person(s),
     sprintByName: (s: string) => sprints.find((x) => x.name.toLowerCase() === s.toLowerCase())?.id,
     issueIdByKey: () => undefined,
+    trackers: ctx.trackers,
+    spaceIdByKey: (k: string) => ctx.spaces.find((s) => s.key.toLowerCase() === k.toLowerCase())?.id,
   };
 }
 
@@ -887,34 +894,48 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
   const compiled = compileQuery(src, await issueQueryCtx(e.query, ctx, io));
   const run = await runCompiled(compiled, { get: (p) => io.get(p), all: async (p) => (await fetchAll(io, p, 1000)).resources }, MAX_ROWS);
   const issues: Issue[] = (run.bundle?.entry || []).map((x: any) => taskToIssue(x.resource));
-  const { columns, notes } = columnsFor(e, def);
+  const cf = columnsFor(e, def);
+  const notes = [...cf.notes];
+  // A column that is no issue field is a tracker's custom field (by key or name), or a mistake.
+  const columns = cf.columns.filter((c) => {
+    if (!c.id.startsWith("field:")) return true;
+    const f = findField(ctx.trackers, c.label);
+    if (f) { c.id = `field:${f.key}`; return true; }
+    notes.push(`Unknown column “${c.label}”; try ${def.columns.map((x) => x.id).join(", ")}, or a tracker's field`);
+    return false;
+  });
+  const trackerOf = (i: Issue) => ctx.trackers.find((t) => t.id === i.tracker);
+  const spaceOfIssue = (i: Issue) => ctx.spaces.find((s) => s.id === i.space);
   const counted = await countColumns("issues", columns, issues.map((i) => (f?: string) => {
     switch (f?.toLowerCase()) {
       case undefined: return refs("issue", [i.id]);
-      case "space": return refs("space", [ctx.spaces.find((s) => s.key.toLowerCase() === i.space.toLowerCase())?.id]);
+      case "space": return refs("space", [i.space]);
       case "assignee": return refs("person", [i.assignee]);
       case "reporter": return refs("person", [i.reporter]);
       default: return [];
     }
   }), ctx, io);
   const rows: Row[] = issues.map((i, k) => {
-    const done = i.column === "done";
+    const done = i.done;
+    const tr = trackerOf(i);
     const c = (col: Column): Cell => {
       if (col.count) return counted.cell(col, k);
+      if (col.id.startsWith("field:")) { const vs = i.fields[col.id.slice(6)] ?? []; return vs.length ? cell(vs.join(", ")) : none; }
       switch (col.id) {
-        case "key": return cell(i.key, { kind: "key", href: `/browse/${i.key}`, done, sort: `${i.space}-${String(i.key.split("-").pop()).padStart(8, "0")}` });
+        case "key": return cell(i.key, { kind: "key", href: `/browse/${i.key}`, done, sort: `${i.key.split("-")[0]}-${String(i.key.split("-").pop()).padStart(8, "0")}` });
         case "summary": return cell(i.summary, { kind: "title", href: `/browse/${i.key}` });
-        case "status": return cell(done && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution)! : COLUMNS.find((x) => x.id === i.column)?.name ?? i.column, { kind: "status", done, sort: COLUMNS.findIndex((x) => x.id === i.column) });
+        case "status": return cell(statusLabel(tr, i), { kind: "status", done, sort: `${["new", "indeterminate", "done"].indexOf(stateOf(tr, i.status)?.category ?? "new")}${String(tr?.states.findIndex((s) => s.code === i.status) ?? 0).padStart(3, "0")}` });
+        case "tracker": return tr ? cell(tr.key, { href: `/t/${tr.key}` }) : none;
         case "assignee": return peopleCell(ctx, i.assignee ? [i.assignee] : []);
         case "reporter": return peopleCell(ctx, i.reporter ? [i.reporter] : []);
         case "priority": return cell(PRIORITIES.find((p) => p.id === i.priority)?.name ?? i.priority, { sort: PRIORITIES.findIndex((p) => p.id === i.priority) });
-        case "type": return cell(ISSUE_TYPES.find((x) => x.id === i.type)?.name ?? i.type);
+        case "type": return cell(typeName(tr, i.type));
         case "due": return dateCell(i.due);
         case "updated": return dateCell(i.updated);
         case "created": return dateCell(i.created);
         case "labels": return i.labels.length ? cell(i.labels.join(", ")) : none;
-        case "resolution": return i.resolution ? cell(resolutionName(i.resolution) ?? i.resolution) : none;
-        case "space": return cell(i.space, { href: `/s/${i.space}` });
+        case "resolution": return i.resolution ? cell(resolutionName(tr, i.resolution) ?? i.resolution) : none;
+        case "space": { const s = spaceOfIssue(i); return s ? cell(s.key, { href: `/s/${s.key}` }) : none; }
         default: return none;
       }
     };

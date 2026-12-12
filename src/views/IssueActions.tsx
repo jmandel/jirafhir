@@ -1,8 +1,8 @@
 // Keyboard and touch alternatives to drag and drop: a "…" actions menu on cards and rows,
 // j/k navigation, and the bulk-edit bar for multi-selected issues.
 import React, { useEffect, useRef, useState } from "react";
-import { COLUMNS, PRIORITIES, type ColumnId, type Issue } from "../model";
-import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, useStore } from "../store";
+import { PRIORITIES, backlogState, startState, stateOf, type Issue } from "../model";
+import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, trackerById, trackerOf, useStore } from "../store";
 import { Avatar, Icon, Picker, Popover, PriorityIcon, StatusLozenge, useUserOptions } from "../ui";
 import { FhirOnly, showFhir } from "../settings";
 // Generic list helpers live in the kit; re-exported for the issue views that already use them.
@@ -96,7 +96,20 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const me = useStore((s) => s.me);
   const userOptions = useUserOptions();
   const [busy, setBusy] = useState<string | null>(null);
+  const trackers = useStore((s) => s.trackers);
   if (!issues.length) return null;
+  const mirrored = issues.filter((i) => trackers.find((t) => t.id === i.tracker)?.readOnly);
+  if (mirrored.length) {
+    return (
+      <div className="bulk-bar" role="region" aria-label="Bulk change">
+        <b className="nowrap">{issues.length} selected</b>
+        <span className="muted small">{mirrored.length === issues.length ? "These are" : `${mirrored.length} of them are`} mirrored and read-only here.</span>
+        <div className="grow" /><button className="btn btn-sm" onClick={onClear}>Clear</button>
+      </div>
+    );
+  }
+  // Statuses are a tracker's own: the status change is offered when every selected issue is in the same tracker.
+  const oneTracker = new Set(issues.map((i) => i.tracker)).size === 1 ? trackerById(issues[0].tracker) : undefined;
   const spaces = [...new Set(issues.map((i) => i.space))];
   const oneSpace = spaces.length === 1 ? data[spaces[0]] : undefined;
   const sprints = (oneSpace?.sprints ?? []).filter((s) => s.state !== "closed");
@@ -116,12 +129,16 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   return (
     <div className="bulk-bar" role="region" aria-label="Bulk change">
       <b className="nowrap">{n} selected</b>
-      <Picker options={COLUMNS.map((c) => ({ value: c.id, label: c.name, icon: <StatusLozenge column={c.id} /> }))} onPick={(c: ColumnId) => run(`status → ${COLUMNS.find((x) => x.id === c)!.name}`, () => ({ column: c }))} search={false} className="btn btn-sm" title="Change status of the selected issues">Status <Icon name="chevron" size={12} /></Picker>
+      {oneTracker ? <Picker options={oneTracker.states.map((c) => ({ value: c.code, label: c.name, icon: <StatusLozenge issue={{ tracker: oneTracker.id, status: c.code, done: c.category === "done", resolution: c.category === "done" ? oneTracker.resolutions[0]?.code : undefined }} /> }))} onPick={(c: string) => run(`status → ${stateOf(oneTracker, c)!.name}`, () => ({ status: c }))} search={false} className="btn btn-sm" title="Change status of the selected issues">Status <Icon name="chevron" size={12} /></Picker>
+        : <button className="btn btn-sm" disabled title="Each tracker has its own statuses; select issues from one tracker">Status</button>}
       <Picker options={userOptions} onPick={(v) => run(`assignee → ${v ? getState().users.get(v)?.name ?? v : "Unassigned"}`, () => ({ assignee: v }))} className="btn btn-sm" width={300} title="Assign the selected issues">Assignee <Icon name="chevron" size={12} /></Picker>
       <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} onPick={(p) => run(`priority → ${PRIORITIES.find((x) => x.id === p)!.name}`, () => ({ priority: p }))} search={false} className="btn btn-sm">Priority <Icon name="chevron" size={12} /></Picker>
       {oneSpace ? (
         <Picker options={[{ value: undefined as string | undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]}
-          onPick={(v) => run(`sprint → ${sprints.find((s) => s.id === v)?.name ?? "backlog"}`, (i) => ({ sprint: v, ...(v && i.column === "backlog" ? { column: "todo" as ColumnId } : !v && i.column === "todo" ? { column: "backlog" as ColumnId } : {}) }))}
+          onPick={(v) => run(`sprint → ${sprints.find((s) => s.id === v)?.name ?? "backlog"}`, (i) => {
+            const tr = trackerOf(i), backlog = backlogState(tr), start = startState(tr);
+            return { sprint: v, ...(backlog && v && i.status === backlog ? { status: start } : backlog && !v && i.status === start ? { status: backlog } : {}) };
+          })}
           className="btn btn-sm">Sprint <Icon name="chevron" size={12} /></Picker>
       ) : <button className="btn btn-sm" disabled title="Sprints belong to one space; select issues from a single space">Sprint</button>}
       <Picker options={allLabels.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] }))}

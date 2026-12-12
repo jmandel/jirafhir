@@ -48,7 +48,7 @@ export function LinkedItems({ target, self, writable, title = "Linked issues" }:
           return (
             <div key={`${r.owner.id}-${r.type}-${r.other}`} className="child-row" onClick={() => t && setQuery("selectedIssue", t.key, false)}>
               <span className="muted small link-type" title={own ? `Stored on ${label}` : `Stored on ${r.owner.key} as “${r.link.type} ${label}”`}>{r.type}</span>
-              {t ? <><TypeIcon type={t.type} /> <span className={`mono small ${t.column === "done" ? "struck" : ""}`}>{t.key}</span><span className="ellipsis grow">{t.summary}</span><StatusLozenge column={t.column} /></>
+              {t ? <><TypeIcon type={t.type} tracker={t.tracker} /> <span className={`mono small ${t.done ? "struck" : ""}`}>{t.key}</span><span className="ellipsis grow">{t.summary}</span><StatusLozenge issue={t} /></>
                 : r.other.includes("/") ? <OtherResource reference={r.other} />
                 : <span className="muted grow">{r.other}</span>}
               {writable && <button className="icon-btn" title={own ? "Remove link" : `Remove link (edits ${r.owner.key})`} onClick={(e) => { e.stopPropagation(); remove(r); }}><Icon name="close" size={12} /></button>}

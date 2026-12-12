@@ -5,8 +5,8 @@
 // Safe to re-run: everything is a PUT with a fixed id.
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
 import {
-  COLUMNS, CS_COLUMN, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_SPRINT_STATE, EXT, ISSUE_TYPES, NS,
-  PROFILE_ISSUE, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_SOURCE,
+  CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_SPRINT_STATE, CS_STATE, EXT, FIELD_TYPES, NS,
+  PROFILE_ISSUE, PROFILE_TRACKER, SYS_ISSUE_KEY, SYS_SOURCE, SYS_TRACKER_KEY, basicToTracker, type Tracker,
 } from "../src/model";
 import { CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
 import { CAT_EXT } from "../src/connectathon/questionnaires";
@@ -74,21 +74,35 @@ const LINK_TYPES: Code[] = [
   { code: "names", display: "names", definition: "On a page: a live list names the target template or form by its title (text); the id keeps the list working after a rename." },
 ];
 
+// Workflow states, resolutions and issue types belong to each tracker (a Basic with code tracker), so
+// their code systems are fragments: they list the codes of the trackers on the server when this
+// script last ran; a tracker may add more.
+const trackersOnServer: Tracker[] = [];
+for (let url: string | undefined = `Basic?code=${encodeURIComponent(`${CS_KIND}|tracker`)}&_count=200`; url;) {
+  const b: any = await fhir("GET", url.replace(/^.*?\/fhir\/?/, ""));
+  for (const e of b.entry || []) trackersOnServer.push(basicToTracker(e.resource));
+  url = b.link?.find((l: any) => l.relation === "next")?.url;
+}
+/** Each code once, with its display and which trackers use it. */
+function trackerCodes<T extends { code: string; name: string }>(pick: (t: Tracker) => T[], extra: (x: T) => Partial<Code> = () => ({})): Code[] {
+  const by = new Map<string, { x: T; keys: string[] }>();
+  for (const t of trackersOnServer) for (const x of pick(t)) { const e = by.get(x.code); if (e) e.keys.push(t.key); else by.set(x.code, { x, keys: [t.key] }); }
+  return [...by.values()].map(({ x, keys }) => ({ code: x.code, display: x.name, definition: `${x.name} (trackers: ${keys.join(", ")})`, ...extra(x) }));
+}
+const fragment = (cs: any) => ({ ...cs, content: "fragment" });
+
 const codeSystems = [
   // Spaces were Basic resources with code "project" until Dec 2026; they are Groups now.
   codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in Stoke, in Basic.code.", [
     { code: "sprint", display: "Sprint", definition: "A sprint: subject is the space's Group; extensions hold its state, period and goal." },
     { code: "filter", display: "Saved filter", definition: "A saved search: code.text is its name, author its owner, and the query extension its query text." },
+    { code: "tracker", display: "Tracker", definition: "A tracker (what Jira calls a project): identifier is its key prefix (issue keys are <prefix>-<n>), code.text its name; extensions hold the key counter, the workflow states, resolutions, issue types, custom fields, and for a mirror its source and read-only flag. Issues name it with issue-tracker; spaces list the ones they use with space-tracker." },
   ]),
-  codeSystem(CS_ISSUE_TYPE, "Issue type", "Issue types, carried in Task.code.",
-    ISSUE_TYPES.map((t) => ({
-      code: t.id, display: t.name,
-      ...(t.id === "decision" ? { definition: "An open question to settle (a connectathon decision item): the question in Task.description, options, decision, rationale and source evidence in the note. Done means decided." } : {}),
-      ...(t.id === "fill-form" ? { definition: "A request for someone to fill in a form (SDC's Task-based form request): Task.input (type questionnaire) holds the form's canonical url|version, Task.owner the person asked. A submitted QuestionnaireResponse whose form-request extension points at the Task moves it to Done and is added as Task.output." } : {}),
-    }))),
-  codeSystem(CS_RESOLUTION, "Resolution", "How a Done issue ended, in Task.statusReason. done goes with Task.status = completed, the others with cancelled.",
-    RESOLUTIONS.map((r) => ({ code: r.id, display: r.name, property: [{ code: "task-status", valueCode: r.taskStatus }] })),
-    { property: [{ code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written with this resolution", type: "code" }] }),
+  fragment(codeSystem(CS_ISSUE_TYPE, "Issue type", "Issue types, in Task.code. Each tracker lists the types it takes (tracker-type); this fragment lists those of the trackers on the server. Stoke's own trackers have epic, story, task, bug, improvement, subtask, decision (an open question to settle; Done means decided) and fill-form (a form request: Task.input holds the form's canonical, Task.owner the person asked).",
+    trackerCodes((t) => t.types))),
+  fragment(codeSystem(CS_RESOLUTION, "Resolution", "How an issue was resolved, in Task.statusReason. Each tracker lists its resolutions and the Task.status a done issue with each is written as (tracker-resolution).",
+    trackerCodes((t) => t.resolutions, (r) => ({ property: [{ code: "task-status", valueCode: r.taskStatus }] })),
+    { property: [{ code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written with this resolution", type: "code" }] })),
   // Connectathon (docs/connectathon-design.md).
   codeSystem(CS_SPACE_KIND, "Space kind", "What kind of space a Group is, in Group.code. A space without this code is an ordinary project space.", [
     { code: "event", display: "Connectathon event", definition: "A connectathon event: its landing page is a response to the Event page form (subject = the Group); its tracks point at it with part-of-event." },
@@ -108,12 +122,12 @@ const codeSystems = [
   ]),
   codeSystem(CS_ISSUE_FIELD, "Issue field", "Issue fields a form's answers can fill (the target part of the form-creates-issue extension).",
     ISSUE_FIELDS.map((f) => ({ code: f.id, display: f.name }))),
-  codeSystem(CS_COLUMN, "Workflow column", "The board column an issue is in, carried in Task.businessStatus. The task-status property is the Task.status it is mirrored into.",
-    COLUMNS.map((c) => ({ code: c.id, display: c.name, property: [{ code: "task-status", valueCode: c.taskStatus }, { code: "category", valueCode: c.category }] })),
+  fragment(codeSystem(CS_STATE, "Workflow state", "An issue's workflow state, in Task.businessStatus. Each tracker defines its states (tracker-state: code, name, category, the Task.status it is written as, its board column); this fragment lists those of the trackers on the server.",
+    trackerCodes((t) => t.states, (s) => ({ property: [{ code: "task-status", valueCode: s.taskStatus }, { code: "category", valueCode: s.category }] })),
     { property: [
-      { code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written alongside this column", type: "code" },
+      { code: "task-status", uri: "http://hl7.org/fhir/task-status", description: "Task.status written with this state (a done state: its resolution's)", type: "code" },
       { code: "category", description: "Status category: new, indeterminate or done", type: "code" },
-    ] }),
+    ] })),
   codeSystem(CS_LINK_TYPE, "Issue link type", "How two issues are linked, in the type part of the issue-link extension.", LINK_TYPES),
   codeSystem(CS_SPRINT_STATE, "Sprint state", "Where a sprint is in its life cycle, in the sprint-state extension.", [
     { code: "future", display: "Future", definition: "Planned, not started." },
@@ -149,7 +163,14 @@ const defs: ExtDef[] = [
   { url: EXT.projectLead, title: "Space lead", description: "The space's lead.", context: "Group", max: "1", type: "Reference", targets: ["Practitioner"] },
   { url: EXT.projectColor, title: "Space colour", description: "CSS colour used for the space's avatar, e.g. #6E5DC6.", context: "Group", max: "1", type: "string" },
   { url: EXT.projectSource, title: "Space source", description: "Where the space's issues came from, e.g. a GitHub repository.", context: "Group", max: "1", type: "url" },
-  { url: EXT.issueCounter, title: "Issue counter", description: "Number of the last issue key handed out in the space; the next issue is KEY-(counter+1). Bumped under If-Match in the same transaction that creates the Task.", context: "Group", max: "1", type: "integer" },
+  // Trackers and spaces are separate: a tracker owns the key prefix and numbering, a space owns the issue.
+  { url: EXT.issueTracker, title: "Issue tracker", description: "The tracker (a Basic with code tracker) the issue belongs to: its key prefix, workflow, resolutions, types and fields apply. Never changes. Searchable as Task?tracker=Basic/<id>.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
+  { url: EXT.issueSpace, title: "Issue space", description: "The space (Group) that owns the issue. Changes when the issue moves to another space. Searchable as Task?space=Group/<id>.", context: "Task", max: "1", type: "Reference", targets: ["Group"] },
+  { url: EXT.spaceTracker, title: "Space tracker", description: "A tracker the space uses, in order: the first is where new issues in the space go by default. A space's key is not an issue key prefix. Searchable as Group?tracker=Basic/<id>.", context: "Group", max: "*", type: "Reference", targets: ["Basic"] },
+  { url: EXT.trackerCounter, title: "Tracker counter", description: "Number of the last issue key handed out; the next issue is <prefix>-(counter+1). Written only by the Stoke proxy, under If-Match, in the same transaction that creates the Task (or by a mirror's import).", context: "Basic", max: "1", type: "integer" },
+  { url: EXT.trackerSource, title: "Tracker source", description: "Where a mirrored tracker comes from, e.g. https://jira.hl7.org/projects/FHIR.", context: "Basic", max: "1", type: "url" },
+  { url: EXT.trackerReadOnly, title: "Tracker read-only", description: "true: a mirror. Its issues and their comments are written only by its import; the proxy refuses every other write to them.", context: "Basic", max: "1", type: "boolean" },
+  { url: EXT.trackerDescription, title: "Tracker description", description: "What the tracker is for, in Markdown.", context: "Basic", max: "1", type: "markdown" },
   { url: EXT.sprintGoal, title: "Sprint goal", description: "What the sprint aims to achieve.", context: "Basic", max: "1", type: "string" },
   { url: EXT.sprintState, title: "Sprint state", description: "future, active or closed. Searchable as Basic?sprint-state=.", context: "Basic", max: "1", type: "code", binding: CS_SPRINT_STATE },
   { url: EXT.sprintPeriod, title: "Sprint period", description: "Start and end dates of the sprint.", context: "Basic", max: "1", type: "Period" },
@@ -246,11 +267,11 @@ const linkSD = sd(EXT.link, "Issue link", "A link from this issue to another iss
   ]);
 
 // form-creates-issue: how a submitted response becomes an issue (src/forms/extract.ts reads it).
-const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The Stoke proxy applies it in the same transaction as the response (issue counter bump on the space's Group, Task create, response-issue link back).",
+const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The Stoke proxy applies it in the same transaction as the response (the issue goes in the space's first tracker: counter bump on the tracker, Task create, response-issue link back).",
   [{ type: "element", expression: "Questionnaire" }], [
     { id: "Extension", path: "Extension", short: "Form creates an issue", definition: "How a submitted response becomes an issue.", min: 0, max: "1" },
     ...partsElements("Extension", "Extension", [
-      { name: "space", short: "Space key the issue is created in (Task.groupIdentifier); default: the form's own space", min: 0, max: "1", type: "Identifier" },
+      { name: "space", short: "Key of the space the issue is created in (in its first tracker); default: the form's own space", min: 0, max: "1", type: "Identifier" },
       { name: "field", short: "One issue field and where its value comes from", min: 0, max: "*", parts: [
         { name: "target", short: "The issue field", min: 1, max: "1", type: "code", binding: CS_ISSUE_FIELD },
         { name: "linkId", short: "The question whose answer fills it", min: 0, max: "1", type: "string" },
@@ -318,34 +339,97 @@ const actionSD = sd(EXT_ACTION, "Action item", "An action item: a checklist line
     { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
   ]);
 
+// ---- trackers: the complex parts of a tracker Basic, and an issue's custom field values ----
+const complexSD = (url: string, title: string, description: string, context: string, max: "1" | "*", parts: Part[]) => sd(url, title, description, [{ type: "element", expression: context }], [
+  { id: "Extension", path: "Extension", short: title, definition: description, min: 0, max },
+  ...partsElements("Extension", "Extension", parts),
+  { id: "Extension.url", path: "Extension.url", fixedUri: url },
+  { id: "Extension.value[x]", path: "Extension.value[x]", max: "0" },
+]);
+const trackerSDs = [
+  complexSD(EXT.trackerState, "Tracker state", "A workflow state of the tracker, in order. An issue's Task.businessStatus is one of these codes (system workflow-state).", "Basic", "*", [
+    { name: "code", short: "The state's code (Task.businessStatus)", min: 1, max: "1", type: "code" },
+    { name: "name", short: "What people call it", min: 1, max: "1", type: "string" },
+    { name: "category", short: "new, indeterminate or done", min: 1, max: "1", type: "code" },
+    { name: "taskStatus", short: "The Task.status it is written as (a done state: its resolution's, when it has one)", min: 1, max: "1", type: "code" },
+    { name: "column", short: "The board column it shows in (several states may share one; none: not on the board)", min: 0, max: "1", type: "string" },
+  ]),
+  complexSD(EXT.trackerResolution, "Tracker resolution", "A way an issue of the tracker can be resolved (Task.statusReason, system resolution), with the Task.status a done issue so resolved is written as.", "Basic", "*", [
+    { name: "code", short: "The resolution's code", min: 1, max: "1", type: "code" },
+    { name: "name", short: "What people call it", min: 1, max: "1", type: "string" },
+    { name: "taskStatus", short: "completed or cancelled", min: 1, max: "1", type: "code" },
+  ]),
+  complexSD(EXT.trackerType, "Tracker issue type", "An issue type the tracker takes (Task.code, system issue-type).", "Basic", "*", [
+    { name: "code", short: "The type's code", min: 1, max: "1", type: "code" },
+    { name: "name", short: "What people call it", min: 1, max: "1", type: "string" },
+    { name: "pickable", short: "false: made by the app (a form request), never chosen by hand", min: 0, max: "1", type: "boolean" },
+  ]),
+  complexSD(EXT.trackerField, "Tracker field", "A custom field of the tracker's issues (Work Group, Specification). Values are issue-field extensions on the Task.", "Basic", "*", [
+    { name: "key", short: "Its name in queries (workgroup): lower-case letters and digits", min: 1, max: "1", type: "code" },
+    { name: "name", short: "Its label (Work Group)", min: 1, max: "1", type: "string" },
+    { name: "type", short: FIELD_TYPES.join(", "), min: 1, max: "1", type: "code" },
+    { name: "multiple", short: "true: an issue may have several values", min: 0, max: "1", type: "boolean" },
+    { name: "option", short: "A choice field's allowed values", min: 0, max: "*", type: "string" },
+  ]),
+  complexSD(EXT.issueField, "Issue field", "One value of one of the tracker's custom fields. Repeats: one per value. The proxy checks the key is a field of the issue's tracker; Task?field=<base>/field/<key>|<token> searches it.", "Task", "*", [
+    { name: "key", short: "The field's key (tracker-field key)", min: 1, max: "1", type: "code" },
+    { name: "value", short: "The value, typed by the field (string, markdown, date, decimal or uri)", min: 1, max: "1", type: "string" },
+    { name: "index", short: "Search token: system = <base>/field/<key>, code = the value lower case, words joined by hyphens (dates as YYYY-MM-DD); none for long text", min: 0, max: "1", type: "Coding" },
+  ]),
+];
+for (const el of trackerSDs.at(-1)!.differential.element) if (el.id === "Extension.extension:value.value[x]") el.type = ["string", "markdown", "date", "decimal", "uri"].map((code) => ({ code }));
+
+/** The tracker profile on Basic. */
+const trackerProfile = {
+  resourceType: "StructureDefinition",
+  ...common(PROFILE_TRACKER, "Tracker", "A tracker as a Basic: the key prefix in identifier, the name in code.text, the counter, workflow states, resolutions, issue types and fields in extensions; for a mirror its source and the read-only flag."),
+  fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "Basic",
+  baseDefinition: "http://hl7.org/fhir/StructureDefinition/Basic", derivation: "constraint",
+  differential: { element: [
+    { id: "Basic", path: "Basic" },
+    { id: "Basic.extension", path: "Basic.extension", slicing: { discriminator: [{ type: "value", path: "url" }], rules: "open" } },
+    ...([["counter", EXT.trackerCounter, 1, "1"], ["state", EXT.trackerState, 1, "*"], ["resolution", EXT.trackerResolution, 0, "*"], ["type", EXT.trackerType, 1, "*"], ["field", EXT.trackerField, 0, "*"],
+      ["source", EXT.trackerSource, 0, "1"], ["readOnly", EXT.trackerReadOnly, 0, "1"], ["description", EXT.trackerDescription, 0, "1"]] as const)
+      .map(([name, url, min, max]) => ({ id: `Basic.extension:${name}`, path: "Basic.extension", sliceName: name, min, max, type: [{ code: "Extension", profile: [url] }] })),
+    { id: "Basic.identifier", path: "Basic.identifier", slicing: { discriminator: [{ type: "value", path: "system" }], rules: "open" }, min: 1 },
+    { id: "Basic.identifier:key", path: "Basic.identifier", sliceName: "key", short: "Key prefix, e.g. FHIR (unique among trackers)", min: 1, max: "1" },
+    { id: "Basic.identifier:key.system", path: "Basic.identifier.system", min: 1, fixedUri: SYS_TRACKER_KEY },
+    { id: "Basic.identifier:key.value", path: "Basic.identifier.value", min: 1 },
+    { id: "Basic.code", path: "Basic.code", short: "kind|tracker; text = the tracker's name" },
+    { id: "Basic.code.coding", path: "Basic.code.coding", min: 1, max: "1" },
+    { id: "Basic.code.coding.system", path: "Basic.code.coding.system", min: 1, fixedUri: CS_KIND },
+    { id: "Basic.code.coding.code", path: "Basic.code.coding.code", min: 1, fixedCode: "tracker" },
+    { id: "Basic.code.text", path: "Basic.code.text", min: 1 },
+  ] },
+};
+
 // ---- the issue profile on Task ----
-const taskExts: [string, string, string][] = [
-  ["sprint", EXT.sprint, "1"], ["storyPoints", EXT.points, "1"], ["rank", EXT.rank, "1"], ["label", EXT.label, "*"],
-  ["issueLink", EXT.link, "*"], ["modifiedBy", EXT.modifiedBy, "1"], ["importSource", CAT_EXT_GROUP.importSource, "1"],
+const taskExts: [string, string, number, string][] = [
+  ["tracker", EXT.issueTracker, 1, "1"], ["space", EXT.issueSpace, 1, "1"], ["field", EXT.issueField, 0, "*"],
+  ["sprint", EXT.sprint, 0, "1"], ["storyPoints", EXT.points, 0, "1"], ["rank", EXT.rank, 0, "1"], ["label", EXT.label, 0, "*"],
+  ["issueLink", EXT.link, 0, "*"], ["modifiedBy", EXT.modifiedBy, 0, "1"], ["importSource", CAT_EXT_GROUP.importSource, 0, "1"],
 ];
 const issueProfile = {
   resourceType: "StructureDefinition",
-  ...common(PROFILE_ISSUE, "Issue", "An issue as a Task: the key in identifier, the space key in groupIdentifier, the summary in description, the Markdown description in note, the column in businessStatus and the type in code."),
+  ...common(PROFILE_ISSUE, "Issue", "An issue as a Task: the key in identifier, its tracker and its owning space in extensions, the summary in description, the Markdown description in note, the workflow state in businessStatus and the type in code."),
   fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "Task",
   baseDefinition: "http://hl7.org/fhir/StructureDefinition/Task", derivation: "constraint",
   differential: { element: [
     { id: "Task", path: "Task" },
     { id: "Task.extension", path: "Task.extension", slicing: { discriminator: [{ type: "value", path: "url" }], rules: "open" } },
-    ...taskExts.map(([name, url, max]) => ({ id: `Task.extension:${name}`, path: "Task.extension", sliceName: name, min: 0, max, type: [{ code: "Extension", profile: [url] }] })),
+    ...taskExts.map(([name, url, min, max]) => ({ id: `Task.extension:${name}`, path: "Task.extension", sliceName: name, min, max, type: [{ code: "Extension", profile: [url] }] })),
     { id: "Task.identifier", path: "Task.identifier", slicing: { discriminator: [{ type: "value", path: "system" }], rules: "open" }, min: 1 },
     { id: "Task.identifier:issueKey", path: "Task.identifier", sliceName: "issueKey", short: "Issue key, e.g. SIA-3", min: 1, max: "1" },
     { id: "Task.identifier:issueKey.system", path: "Task.identifier.system", min: 1, fixedUri: SYS_ISSUE_KEY },
     { id: "Task.identifier:issueKey.value", path: "Task.identifier.value", min: 1 },
     { id: "Task.identifier:source", path: "Task.identifier", sliceName: "source", short: "Where the issue was imported from, e.g. a GitHub issue URL", min: 0, max: "1" },
     { id: "Task.identifier:source.system", path: "Task.identifier.system", min: 1, fixedUri: SYS_SOURCE },
-    { id: "Task.groupIdentifier", path: "Task.groupIdentifier", short: "Space key (the space's Group.identifier)", min: 1 },
-    { id: "Task.groupIdentifier.system", path: "Task.groupIdentifier.system", min: 1, fixedUri: SYS_SPACE_KEY },
-    { id: "Task.groupIdentifier.value", path: "Task.groupIdentifier.value", min: 1 },
+    { id: "Task.groupIdentifier", path: "Task.groupIdentifier", short: "Not used: the owning space is the issue-space extension", max: "0" },
     { id: "Task.partOf", path: "Task.partOf", short: "Epic or parent issue", max: "1" },
-    { id: "Task.statusReason", path: "Task.statusReason", short: "Resolution of a Done issue", binding: { strength: "extensible", valueSet: vsOf(CS_RESOLUTION) } },
-    { id: "Task.businessStatus", path: "Task.businessStatus", short: "Board column", min: 1, binding: { strength: "required", valueSet: vsOf(CS_COLUMN) } },
+    { id: "Task.statusReason", path: "Task.statusReason", short: "How it was resolved (one of its tracker's resolutions)", binding: { strength: "extensible", valueSet: vsOf(CS_RESOLUTION) } },
+    { id: "Task.businessStatus", path: "Task.businessStatus", short: "Workflow state (one of its tracker's)", min: 1, binding: { strength: "extensible", valueSet: vsOf(CS_STATE) } },
     { id: "Task.priority", path: "Task.priority", short: "stat, asap, urgent, routine = Highest, High, Medium, Low", min: 1 },
-    { id: "Task.code", path: "Task.code", short: "Issue type", min: 1, binding: { strength: "required", valueSet: vsOf(CS_ISSUE_TYPE) } },
+    { id: "Task.code", path: "Task.code", short: "Issue type (one of its tracker's)", min: 1, binding: { strength: "extensible", valueSet: vsOf(CS_ISSUE_TYPE) } },
     { id: "Task.description", path: "Task.description", short: "Summary", min: 1 },
     { id: "Task.requester", path: "Task.requester", short: "Reporter", type: [{ code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Practitioner"] }] },
     { id: "Task.owner", path: "Task.owner", short: "Assignee", type: [{ code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Practitioner"] }] },
@@ -356,7 +440,7 @@ const issueProfile = {
 const resources: any[] = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
-  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, issueProfile,
+  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, ...trackerSDs, issueProfile, trackerProfile,
 ];
 // ---- agent pivots (docs/agent-pivots.md): agent tokens, agent Devices, "via agent", auth method ----
 // Kept in one block so it merges cleanly with other additions above.

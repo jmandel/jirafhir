@@ -1,10 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, resolutionName, type ColumnId, type IssueType, type Priority, type Resolution } from "./model";
-import { useStore } from "./store";
+import { PRIORITIES, stateOf, statusLabel, typeName, type Issue, type Priority } from "./model";
+import { trackerById, useStore } from "./store";
 
 // ---------- icons ----------
-const TYPE_STYLE: Record<IssueType, { bg: string; path: string }> = {
+// By type code: Stoke's types and the HL7 Jira ones; any other code gets the plain square with its initial.
+const TYPE_STYLE: Record<string, { bg: string; path: string }> = {
   epic: { bg: "#8F7EE7", path: "M9.5 2 4 9h3.5L6.5 14 12 7H8.5z" },
   story: { bg: "#63BA3C", path: "M5 3h6v10l-3-2.2L5 13z" },
   task: { bg: "#4BADE8", path: "M4.5 8.2 7 10.6l4.6-5.2" },
@@ -15,15 +16,23 @@ const TYPE_STYLE: Record<IssueType, { bg: string; path: string }> = {
   decision: { bg: "#A54800", path: "M8 2.6 13.4 8 8 13.4 2.6 8zM8 5.4 5.4 8 8 10.6 10.6 8z" },
   // A form request: a clipboard (dark, so it is told apart from the light-blue task by lightness too).
   "fill-form": { bg: "#5E4DB2", path: "M6 2.5h4v1.5H6zM4.5 3.5h1v1h5v-1h1v10h-7zM6 7h4v1H6zm0 2.5h4v1H6z" },
+  // HL7 Jira: a change request (an up arrow, like improvement but darker), a technical correction
+  // (a pencil), a question (a dot under a hook), a comment (a speech bubble).
+  "change-request": { bg: "#216E4E", path: "M8 3.5 12 8H9.5v4.5h-3V8H4z" },
+  "technical-correction": { bg: "#0C66E4", path: "M10.5 3 13 5.5 6.5 12H4v-2.5z" },
+  question: { bg: "#7F5F01", path: "M6 5.5a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5V9.5h0M8 11.5v1" },
+  comment: { bg: "#626F86", path: "M3.5 4h9v6h-5l-2.5 2v-2h-1.5z" },
 };
-export function TypeIcon({ type, size = 16 }: { type: IssueType; size?: number }) {
-  const s = TYPE_STYLE[type] ?? TYPE_STYLE.task;
-  const stroke = type === "task" || type === "subtask";
+export function TypeIcon({ type, tracker, size = 16 }: { type: string; tracker?: string; size?: number }) {
+  const name = useStore((s) => typeName(trackerById(tracker, s), type));
+  const s = TYPE_STYLE[type];
+  const stroke = type === "task" || type === "subtask" || type === "question";
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" className="type-icon" role="img" aria-label={ISSUE_TYPES.find((t) => t.id === type)?.name}>
-      <title>{ISSUE_TYPES.find((t) => t.id === type)?.name}</title>
-      <rect width="16" height="16" rx="3" fill={s.bg} />
-      <path d={s.path} fillRule="evenodd" fill={stroke ? "none" : "#fff"} stroke={stroke ? "#fff" : "none"} strokeWidth={stroke ? 1.8 : 0} strokeLinecap="round" strokeLinejoin="round" />
+    <svg width={size} height={size} viewBox="0 0 16 16" className="type-icon" role="img" aria-label={name}>
+      <title>{name}</title>
+      <rect width="16" height="16" rx="3" fill={s?.bg ?? "#44546F"} />
+      {s ? <path d={s.path} fillRule="evenodd" fill={stroke ? "none" : "#fff"} stroke={stroke ? "#fff" : "none"} strokeWidth={stroke ? 1.8 : 0} strokeLinecap="round" strokeLinejoin="round" />
+        : <text x="8" y="11.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="#fff">{(name[0] ?? "?").toUpperCase()}</text>}
     </svg>
   );
 }
@@ -119,11 +128,14 @@ export function UserName({ id }: { id?: string }) {
 }
 
 // ---------- lozenges ----------
-export function StatusLozenge({ column, resolution }: { column: ColumnId; resolution?: Resolution }) {
-  const c = COLUMNS.find((x) => x.id === column)!;
-  // Done but not done-done (Won't do, Duplicate…): grey, named by the resolution.
-  if (column === "done" && resolution && resolution !== "done") return <span className="lozenge lozenge-cancelled" title={`Done · resolution ${resolutionName(resolution)}`}>{resolutionName(resolution)}</span>;
-  return <span className={`lozenge lozenge-${c.category}`}>{c.name}</span>;
+/** The status in its tracker's words, coloured by category; a done issue that was cancelled (Won't do, Duplicate…) is grey. */
+export function StatusLozenge({ issue }: { issue: Pick<Issue, "tracker" | "status" | "done" | "resolution"> }) {
+  const tr = useStore((s) => trackerById(issue.tracker, s));
+  const st = stateOf(tr, issue.status);
+  const label = statusLabel(tr, issue);
+  const cancelled = issue.done && tr?.resolutions.find((r) => r.code === issue.resolution)?.taskStatus === "cancelled";
+  const res = issue.resolution ? tr?.resolutions.find((r) => r.code === issue.resolution)?.name : undefined;
+  return <span className={`lozenge lozenge-${cancelled ? "cancelled" : st?.category ?? "new"}`} title={res && res !== label ? `${label} · ${res}` : undefined}>{label}</span>;
 }
 export function Label({ name, onRemove }: { name: string; onRemove?: () => void }) {
   return (

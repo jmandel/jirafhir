@@ -4,14 +4,14 @@
 //   Task.code           issue-type | fill-form ("Form request")
 //   Task.input          type sdc-temp | questionnaire, valueCanonical = the form's url|version
 //   Task.owner          the person asked; Task.requester who asked
-//   Task.groupIdentifier the space; it also gets an issue key (SIA-17) like any issue
+//   issue-space         the form's space; issue-tracker the space's first tracker, whose key it gets (SIA-17) like any issue
 //   Task.output         type sdc-temp | questionnaire-response, valueReference = the response
 //
 // A completed QuestionnaireResponse whose form-request extension names the Task moves the Task
-// to Done (R4 QuestionnaireResponse.basedOn cannot point at a Task). The
+// to its tracker's first done state (R4 QuestionnaireResponse.basedOn cannot point at a Task). The
 // Stoke proxy does that in the same transaction as the response write (server.ts), so it
 // holds for any client. Pure functions: used by the browser and by the proxy.
-import { CS_ISSUE_TYPE, issueToTask, taskToIssue } from "../model";
+import { CS_ISSUE_TYPE, issueToTask, taskToIssue, type Tracker } from "../model";
 
 export const FILL_FORM = "fill-form";
 /** SDC's temporary code system for Task-based form requests (questionnaire, questionnaire-response). */
@@ -29,10 +29,12 @@ export const requestInput = (canonical: string) => [
 export const responseOutput = (reference: string) =>
   ({ type: { coding: [{ system: SDC_TEMP, code: "questionnaire-response", display: "QuestionnaireResponse" }], text: "Response" }, valueReference: { reference } });
 
-/** The request Task moved to Done, with the response as its output. */
-export function completeRequest(task: any, responseRef: string, who: string | undefined, now = new Date().toISOString()) {
+/** The request Task moved to its tracker's first done state (first resolution), with the response as its output. */
+export function completeRequest(task: any, tracker: Tracker, responseRef: string, who: string | undefined, now = new Date().toISOString()) {
   const i = taskToIssue(task);
-  const t = issueToTask({ ...i, column: "done", resolution: "done", resolved: now, updated: now, modifiedBy: who });
+  const done = tracker.states.find((s) => s.category === "done");
+  if (!done) throw new Error(`Tracker ${tracker.key} has no done state`);
+  const t = issueToTask({ ...i, status: done.code, done: true, resolution: tracker.resolutions[0]?.code, resolved: now, updated: now, modifiedBy: who }, tracker);
   t.meta = task.meta;
   t.output = [...(task.output || []).filter((o: any) => o.valueReference?.reference !== responseRef), responseOutput(responseRef)];
   return t;

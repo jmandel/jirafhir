@@ -161,7 +161,7 @@ export function Markdown({ text, className = "", space, pageRef, onRendered }: {
       if (a.classList.contains("issue-ref")) {
         const issue = findIssueByKey(a.dataset.key!);
         a.title = issue ? `${issue.key}: ${issue.summary}` : a.dataset.key!;
-        a.classList.toggle("is-done", issue?.column === "done");
+        a.classList.toggle("is-done", issue?.done);
       }
     }
     if (onRendered) onRendered(root);

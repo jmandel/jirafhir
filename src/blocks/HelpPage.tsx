@@ -9,7 +9,9 @@ import { PageBody, PropertyRows } from "./PageBody";
 import { stampPage } from "./stamp";
 import { readProps } from "./properties";
 import { CS_WIKI, markdownToSections, pageComposition } from "../wiki/model";
-import { SYS_ISSUE_KEY, SYS_SPACE_KEY, CS_COLUMN, CS_ISSUE_TYPE } from "../model";
+import { SYS_ISSUE_KEY, CS_STATE, CS_ISSUE_TYPE, EXT, STOKE_WORKFLOW, type Tracker } from "../model";
+// The sample tracker: Stoke's own workflow under the key SIA.
+const SAMPLE_TRACKER: Tracker = { id: "sample-tr", key: "SIA", name: "SMART Imaging Access", counter: 16, readOnly: false, ...STOKE_WORKFLOW };
 import type { IO, ResolveCtx } from "./resolve";
 
 // ---------- sample data ----------
@@ -18,7 +20,7 @@ const person = (h: string) => USERS.find((u) => u.login === h.replace(/^@/, "").
 const sampleCtx: ResolveCtx = {
   page: { id: "sample-here", space: "sample-sia" },
   spaces: [{ id: "sample-sia", key: "SIA", name: "SMART Imaging Access" }, { id: "sample-ev", key: "EV", name: "Sample event" }],
-  users: USERS, me: "sample-anne",
+  trackers: [SAMPLE_TRACKER], users: USERS, me: "sample-anne",
 };
 function samplePage(id: string, title: string, space: string, md: string, extra: any = {}) {
   const c = pageComposition({ id, title, space, author: "sample-anne", sections: markdownToSections(md), date: "2026-12-10T12:00:00Z", ...extra });
@@ -42,8 +44,9 @@ const TASKS = [
   { id: "s3", key: "SIA-16", summary: "Who attests FMM evidence", owner: "sample-bob", col: "todo" },
 ].map((t) => ({
   resourceType: "Task", id: t.id, status: "ready", intent: "order", priority: "urgent", description: t.summary,
-  identifier: [{ system: SYS_ISSUE_KEY, value: t.key }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
-  businessStatus: { coding: [{ system: CS_COLUMN, code: t.col }] }, code: { coding: [{ system: CS_ISSUE_TYPE, code: "decision" }] },
+  identifier: [{ system: SYS_ISSUE_KEY, value: t.key }],
+  extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/sample-tr" } }, { url: EXT.issueSpace, valueReference: { reference: "Group/sample-sia" } }],
+  businessStatus: { coding: [{ system: CS_STATE, code: t.col }] }, code: { coding: [{ system: CS_ISSUE_TYPE, code: "decision" }] },
   ...(t.owner ? { owner: { reference: `Practitioner/${t.owner}` } } : {}),
 }));
 /** Sign-ups: responses whose subject is a track's space. */

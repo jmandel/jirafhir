@@ -10,6 +10,8 @@ import { renderBlocks } from "./render";
 import { checkPage, pageCompletion, type EditorVocab } from "./editor";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
+import { CS_STATE, EXT, STOKE_WORKFLOW, type Tracker } from "../model";
+const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 2, readOnly: false, ...STOKE_WORKFLOW };
 
 const users = [{ id: "u-anne", name: "Anne Example", login: "anne" }, { id: "u-bob", name: "Bob Builder", login: "bob" }];
 const person = (h: string) => users.find((u) => u.login === h.replace(/^@/, "") || u.name.toLowerCase() === h.toLowerCase())?.id;
@@ -75,8 +77,8 @@ describe("the query language: page scopes", () => {
     ] });
   });
   test("issues: `in this space` is the page's space; page scopes are refused", () => {
-    const ctx = { me: "u-me", thisSpace: "sia", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: () => undefined };
-    expect(compileQuery("in this space AND status != Done", ctx).query).toContain("group-identifier=SIA");
+    const ctx = { me: "u-me", thisSpace: "sia", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: () => undefined, trackers: [TR], spaceIdByKey: (k: string) => (k.toUpperCase() === "SIA" ? "g-sia" : undefined) };
+    expect(compileQuery("in this space AND status != Done", ctx).query).toContain("space=Group/g-sia");
     expect(() => compileQuery("under this page", ctx)).toThrow(/pages list/);
     expect(() => compileQuery("in this space", { ...ctx, thisSpace: undefined })).toThrow(/page in a space/);
   });
@@ -201,7 +203,7 @@ function fakeIO(log: string[]): IO {
     },
   };
 }
-const ctx: ResolveCtx = { page: { id: "ev", space: "g-ev" }, spaces: [{ id: "g-sia", key: "SIA", name: "SMART Imaging" }, { id: "g-fc", key: "FC", name: "FHIRcast" }, { id: "g-ev", key: "EV", name: "Event" }], users, me: "u-anne" };
+const ctx: ResolveCtx = { page: { id: "ev", space: "g-ev" }, spaces: [{ id: "g-sia", key: "SIA", name: "SMART Imaging" }, { id: "g-fc", key: "FC", name: "FHIRcast" }, { id: "g-ev", key: "EV", name: "Event" }], trackers: [TR], users, me: "u-anne" };
 const embed = (md: string) => embedsOf(md)[0];
 
 describe("live lists: the resolver", () => {
@@ -259,7 +261,7 @@ describe("live lists: count columns", () => {
     { resourceType: "Questionnaire", id: "fc-participation", url: "https://x/Questionnaire/fc-participation", title: "FHIRcast: participation", status: "active", version: "1" },
     { resourceType: "Questionnaire", id: "survey", url: "https://x/Questionnaire/survey", title: "Survey", status: "active", version: "1" },
   ];
-  const tasks = [["SIA-1", "SIA", "todo"], ["SIA-2", "SIA", "done"], ["FC-1", "FC", "todo"], ["PCT-1", "PCT", "todo"]].map(([key, space, col], n) => ({ resourceType: "Task", id: `t${n}`, identifier: [{ system: "x", value: key }], groupIdentifier: { value: space }, owner: { reference: "Practitioner/u-anne" }, businessStatus: { coding: [{ code: col }] } }));
+  const tasks = [["SIA-1", "SIA", "todo"], ["SIA-2", "SIA", "done"], ["FC-1", "FC", "todo"], ["PCT-1", "PCT", "todo"]].map(([key, space, col], n) => ({ resourceType: "Task", id: `t${n}`, identifier: [{ system: "x", value: key }], extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/tr-sia" } }, { url: EXT.issueSpace, valueReference: { reference: `Group/g-${space.toLowerCase()}` } }], owner: { reference: "Practitioner/u-anne" }, businessStatus: { coding: [{ system: CS_STATE, code: col }] } }));
   const linker = page("lk", "Notes", "g-sia", "Notes");
   const io = (log: string[]): IO => ({
     async get(path: string) {
@@ -273,8 +275,8 @@ describe("live lists: count columns", () => {
       }
       if (path.startsWith("Questionnaire?")) return { entry: forms.map((resource) => ({ resource })) };
       if (path.startsWith("Task?")) {
-        const g = q.get("group-identifier")?.split(",") ?? [];
-        return { entry: tasks.filter((t) => !g.length || g.includes(t.groupIdentifier.value)).map((resource) => ({ resource })) };
+        const g = q.get("space")?.split(",") ?? [];
+        return { entry: tasks.filter((t) => !g.length || g.includes(t.extension[1].valueReference.reference)).map((resource) => ({ resource })) };
       }
       if (path.startsWith("Composition?") && q.get("link-target")) {
         const want = q.get("link-target")!.split(",");
@@ -329,8 +331,8 @@ describe("live lists: count columns", () => {
     expect(Object.fromEntries(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]))).toEqual({ "SMART Imaging": "2", FHIRcast: "1" });
     const t = log.filter((l) => l.startsWith("Task?"));
     expect(t.length).toBe(1);
-    expect(decodeURIComponent(t[0])).toMatch(/group-identifier=(FC,SIA|SIA,FC)/);
-    expect(t[0]).toContain("_elements=groupIdentifier,owner,requester");
+    expect(decodeURIComponent(t[0])).toMatch(/space=(Group\/g-fc,Group\/g-sia|Group\/g-sia,Group\/g-fc)/);
+    expect(t[0]).toContain("_elements=extension,owner,requester");
   });
   test("pages that link to each row; responses per form", async () => {
     const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nshow title, count(pages where links = row) as Linked from\n```'), ctx, io([]));
@@ -350,7 +352,7 @@ describe("live lists: count columns", () => {
     expect(r.rows[0].cells["count:1"].text).toBe("—");
   });
   const vocab: EditorVocab = {
-    spaces: [{ key: "SIA", name: "SMART Imaging" }], users: users.map((u) => ({ ...u })), forms: [], pages: [], helpHref: "/help/pages",
+    spaces: [{ key: "SIA", name: "SMART Imaging" }], trackers: [TR], users: users.map((u) => ({ ...u })), forms: [], pages: [], helpHref: "/help/pages",
     templates: [{ id: "tpl", title: "Track page", schema: [{ label: "Leads", key: "leads", type: "people" }] }],
   };
   test("the editor checks count columns as you type", () => {

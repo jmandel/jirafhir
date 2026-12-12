@@ -2,20 +2,31 @@ import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
-  COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
-  sprintToBasic, taskToIssue, type ColumnId, type Comment, type Issue, type Space, type Sprint, type User,
+  CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, backlogState, basicToTracker, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
+  sprintToBasic, startState, statusLabel, taskSpaceId, taskToIssue, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type User,
 } from "./model";
 import { FIELD_LABEL, applyEdit, bulkPatch, changedFields, fieldPatch, hasSetChanges, seenValue, setChanges, setOps, touchOps, unlinkPatch, type IssueField } from "./issuePatch";
 import { JSON_PATCH_TYPE, fhirPathPatch } from "./patch";
+import type { QueryContext } from "./query";
 
-/** What the Issues app has loaded for one space, by space key. */
-interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string }
+/**
+ * What the Issues app has loaded for one space, by its Group id: every open issue the space owns
+ * (across trackers) and its most recently changed done ones (at most DONE_LOADED; `doneMore` when
+ * there are more), and its sprints.
+ */
+interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean }
+/** Done issues a space keeps in memory (the newest first); older ones are found by search. */
+export const DONE_LOADED = 200;
 interface Toast { id: number; text: string; kind: "info" | "error" | "success"; action?: { label: string; run: () => void } }
 
 interface State {
   users: Map<string, User>;
   spaces: Space[];
   spacesLoaded: boolean;
+  /** Every tracker (few: Stoke's own and the mirrors), loaded with the spaces. */
+  trackers: Tracker[];
+  /** Every sprint's id, name and space, for resolving names in queries. */
+  sprintNames: { id: string; name: string; space: string }[];
   data: Record<string, SpaceData>;
   me: string;
   toasts: Toast[];
@@ -30,6 +41,8 @@ let state: State = {
   users: new Map(),
   spaces: [],
   spacesLoaded: false,
+  trackers: [],
+  sprintNames: [],
   data: {},
   me: localStorage.getItem("stoke.me") || "",
   toasts: [],
@@ -104,15 +117,55 @@ export async function createAccount(name: string, githubLogin?: string): Promise
 }
 
 export async function loadBase() {
-  const [practs, groups] = await Promise.all([
+  const [practs, groups, trackers, sprints] = await Promise.all([
     searchAll("Practitioner?_count=1000&_elements=name,photo,extension,telecom"),
     searchAll(spacesQuery),
+    searchAll(trackersQuery),
+    searchAll(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&_count=1000&_elements=code,subject`),
   ]);
   set({
     users: new Map(practs.map((p) => [p.id, practitionerToUser(p)])),
     spaces: groups.map(groupToSpace).sort((a, b) => a.name.localeCompare(b.name)),
+    trackers: trackers.map(basicToTracker).sort((a, b) => a.key.localeCompare(b.key)),
+    sprintNames: sprints.map(basicToSprint).map((s) => ({ id: s.id, name: s.name, space: s.space })),
     spacesLoaded: true,
   });
+}
+const trackersQuery = `Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`;
+
+// ---------- lookups ----------
+export const trackerById = (id: string | undefined, s: State = state) => s.trackers.find((t) => t.id === id);
+export const trackerByKey = (key: string, s: State = state) => s.trackers.find((t) => t.key.toUpperCase() === key.toUpperCase());
+export const spaceById = (id: string | undefined, s: State = state) => s.spaces.find((p) => p.id === id);
+export const spaceByKey = (key: string | undefined, s: State = state) => s.spaces.find((p) => p.key === key);
+/** An issue's tracker (every issue has one; the migration gave the old ones theirs). */
+export const trackerOf = (i: Pick<Issue, "tracker">) => {
+  const t = trackerById(i.tracker);
+  if (!t) throw new Error(`Unknown tracker Basic/${i.tracker}`);
+  return t;
+};
+export function useTracker(id: string | undefined) { return useStore((s) => trackerById(id, s)); }
+/** A space's loaded issue data, by space key. */
+export const spaceDataOf = (s: State, key: string | undefined) => { const sp = spaceByKey(key, s); return sp ? s.data[sp.id] : undefined; };
+/** The trackers a space uses, in its order (the first is Create's default). */
+export const spaceTrackers = (sp: Space | undefined, s: State = state) => (sp?.trackers ?? []).map((id) => trackerById(id, s)).filter((t): t is Tracker => Boolean(t));
+
+/** Names the query language resolves (people, sprints, trackers, spaces, workflow names, fields). */
+export function queryContext(extra: Partial<QueryContext> = {}): QueryContext {
+  const s = state;
+  const users = [...s.users.values()];
+  return {
+    me: s.me,
+    userByName: (v: string) => {
+      const n = v.toLowerCase().replace(/^@/, "");
+      return (users.find((u) => u.id.toLowerCase() === n || u.login?.toLowerCase() === n || u.name.toLowerCase() === n) ?? users.find((u) => u.name.toLowerCase().includes(n)))?.id;
+    },
+    sprintByName: (v: string) => s.sprintNames.find((sp) => sp.name.toLowerCase() === v.toLowerCase() || sp.id === v)?.id,
+    issueIdByKey: (k: string) => findIssueByKey(k)?.id,
+    trackers: s.trackers,
+    spaceIdByKey: (k: string) => spaceByKey(k.toUpperCase(), s)?.id ?? s.spaces.find((p) => p.key.toLowerCase() === k.toLowerCase())?.id,
+    ...extra,
+  };
 }
 
 export function setMe(id: string) {
@@ -125,33 +178,42 @@ export function setMe(id: string) {
 /** Every space: a Group with a space key (`identifier=system|` matches any value in that system). */
 const spacesQuery = `Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=100`;
 
-const pd = (key: string): SpaceData => state.data[key] ?? { issues: new Map(), sprints: [], loaded: false };
-function setPD(key: string, patch: Partial<SpaceData>) {
-  set((s) => ({ data: { ...s.data, [key]: { ...pd(key), ...patch } } }));
+/** A space's data, by Group id. */
+const pd = (id: string): SpaceData => state.data[id] ?? { issues: new Map(), sprints: [], loaded: false };
+function setPD(id: string, patch: Partial<SpaceData>) {
+  set((s) => ({ data: { ...s.data, [id]: { ...pd(id), ...patch } } }));
 }
 const maxUpdated = (rs: any[], prev?: string) =>
   rs.reduce((m, r) => (r.meta?.lastUpdated && (!m || r.meta.lastUpdated > m) ? r.meta.lastUpdated : m), prev);
 
 const inflight = new Map<string, Promise<void>>();
-/** Load a space's issues and sprints (the Issues app's data for that space). */
+/**
+ * Load a space's issues and sprints (the Issues app's data for that space), by space key: every open
+ * issue it owns, across its trackers, and its DONE_LOADED most recently changed done ones.
+ */
 export function loadSpace(key: string, force = false): Promise<void> {
-  if (!force && (pd(key).loaded || inflight.has(key))) return inflight.get(key) ?? Promise.resolve();
-  const space = state.spaces.find((p) => p.key === key);
+  const space = spaceByKey(key);
   if (!space) return Promise.resolve();
+  const id = space.id;
+  if (!force && (pd(id).loaded || inflight.has(id))) return inflight.get(id) ?? Promise.resolve();
   const p = (async () => {
-    setPD(key, { error: undefined });
-    const [tasks, sprints] = await Promise.all([
-      searchAll(`Task?group-identifier=${encodeURIComponent(key)}&_count=1000`),
-      searchAll(sprintsQuery(space.id)),
+    setPD(id, { error: undefined });
+    const [open, done, sprints] = await Promise.all([
+      searchAll(`Task?space=Group/${id}&status:not=completed,cancelled&_count=1000`),
+      fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}`),
+      searchAll(sprintsQuery(id)),
     ]);
-    setPD(key, {
+    const doneTasks = (done.entry || []).map((e: any) => e.resource);
+    const tasks = [...open, ...doneTasks];
+    setPD(id, {
       issues: new Map(tasks.map((t) => [t.id, taskToIssue(t)])),
       sprints: sprints.map(basicToSprint).sort(sprintOrder),
       loaded: true,
       since: maxUpdated(tasks),
+      doneMore: Boolean(done.link?.some((l: any) => l.relation === "next")),
     });
-  })().catch((e) => setPD(key, { error: e.message })).finally(() => inflight.delete(key));
-  inflight.set(key, p);
+  })().catch((e) => setPD(id, { error: e.message })).finally(() => inflight.delete(id));
+  inflight.set(id, p);
   return p;
 }
 const sprintsQuery = (groupId: string) => `Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Group/${groupId}&_count=200`;
@@ -166,11 +228,13 @@ const sprintOrder = (a: Sprint, b: Sprint) => {
  * sprints are few, so they are simply re-read.
  */
 export async function pollSpace(key: string) {
-  const d = pd(key);
-  const space = state.spaces.find((p) => p.key === key);
-  if (!d.loaded || !d.since || !state.live || !space) return;
-  const [entries, sprintRes] = await Promise.all([historySince(d.since), searchAll(sprintsQuery(space.id), true)]);
-  const issues = new Map(pd(key).issues);
+  const space = spaceByKey(key);
+  if (!space) return;
+  const id = space.id;
+  const d = pd(id);
+  if (!d.loaded || !d.since || !state.live) return;
+  const [entries, sprintRes] = await Promise.all([historySince(d.since), searchAll(sprintsQuery(id), true)]);
+  const issues = new Map(pd(id).issues);
   const seen = new Set<string>();
   const notes: string[] = [];
   const live: any[] = [];
@@ -184,7 +248,12 @@ export async function pollSpace(key: string) {
       continue;
     }
     const t = e.resource;
-    if (!t || t.groupIdentifier?.value !== key) continue;
+    if (!t) continue;
+    if (taskSpaceId(t) !== id) {
+      // Moved to another space: it leaves this one.
+      if (prev) { issues.delete(t.id); notes.push(`${prev.key} moved to ${spaceById(taskSpaceId(t))?.name ?? "another space"}`); }
+      continue;
+    }
     live.push(t);
     if (prev && prev.versionId === t.meta?.versionId) continue;
     const next = taskToIssue(t);
@@ -193,8 +262,8 @@ export async function pollSpace(key: string) {
     if (next.modifiedBy !== state.me || viaOf(t)) notes.push(describeChange(prev, next));
   }
   const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
-  const sprintNote = sprintChange(pd(key).sprints, sprints);
-  setPD(key, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
+  const sprintNote = sprintChange(pd(id).sprints, sprints);
+  setPD(id, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
   if (sprintNote) notes.push(sprintNote);
   if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
 }
@@ -215,10 +284,7 @@ function describeChange(prev: Issue | undefined, next: Issue) {
   const via = viaOf(next.raw);
   const who = (next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone") + (via ? ` via agent (${via.label})` : "");
   if (!prev) return `${who} created ${next.key}`;
-  if (prev.column !== next.column || prev.resolution !== next.resolution) {
-    const to = next.resolution && next.resolution !== "done" ? resolutionName(next.resolution) : COLUMNS.find((c) => c.id === next.column)?.name;
-    return `${who} moved ${next.key} to ${to}`;
-  }
+  if (prev.status !== next.status || prev.resolution !== next.resolution) return `${who} moved ${next.key} to ${statusLabel(trackerById(next.tracker), next)}`;
   if (prev.assignee !== next.assignee) return `${who} assigned ${next.key} to ${next.assignee ? state.users.get(next.assignee)?.name ?? next.assignee : "nobody"}`;
   return `${who} updated ${next.key}`;
 }
@@ -249,6 +315,8 @@ export async function fetchIssueByKey(issueKey: string): Promise<Issue | undefin
 }
 
 function putLocal(i: Issue) {
+  // Moved to another space: it leaves the one it was in.
+  for (const [sid, d] of Object.entries(state.data)) if (sid !== i.space && d.issues.has(i.id)) { const m = new Map(d.issues); m.delete(i.id); setPD(sid, { issues: m }); }
   const d = pd(i.space);
   const issues = new Map(d.issues);
   issues.set(i.id, i);
@@ -267,21 +335,22 @@ const patchTask = (id: string, body: any) => fhir("PATCH", `Task/${id}`, body, A
  */
 export async function saveIssue(i: Issue, patch: Partial<Issue>, _opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
   const now = new Date().toISOString();
-  const next = applyEdit(i, patch, state.me, now);
+  const tr = trackerOf(i);
+  const next = applyEdit(i, patch, state.me, now, tr);
   const fields = changedFields(i, next);
   const sets = setChanges(i, next);
   if (!fields.length && !hasSetChanges(sets)) return i;
   putLocal(next); // optimistic
   try {
     let raw = i.raw;
-    if (hasSetChanges(sets)) raw = await patchTask(i.id, fhirPathPatch([...setOps(sets), ...touchOps(now)]));
+    if (hasSetChanges(sets)) raw = await patchTask(i.id, fhirPathPatch([...setOps(sets, tr), ...touchOps(now)]));
     for (let tries = 0; fields.length; tries++) {
       // Did someone change a field this edit sets since the user looked? Then it's not ours to overwrite.
       const fresh = taskToIssue(raw);
       const lost = fields.filter((f) => seenValue(f, fresh) !== seenValue(f, i));
       if (lost.length) { conflict(i, fresh, lost, patch); return; }
       try {
-        raw = await patchTask(i.id, fieldPatch(raw, applyEdit(fresh, patch, state.me, now), fields, now));
+        raw = await patchTask(i.id, fieldPatch(raw, applyEdit(fresh, patch, state.me, now, tr), fields, now, tr));
         break;
       } catch (e) {
         if (!(e instanceof FhirError) || e.status !== 409 || tries >= 3) throw e;
@@ -310,11 +379,12 @@ function describeField(f: IssueField, i: Issue): string {
   const label = FIELD_LABEL[f];
   const to = (v: string | undefined) => `${label} to ${v ?? "None"}`;
   const issueKey = (id?: string) => (id ? pd(i.space).issues.get(id)?.key ?? id : undefined);
+  const tr = trackerById(i.tracker);
   switch (f) {
-    case "status": return to(i.column === "done" && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution) : COLUMNS.find((c) => c.id === i.column)?.name);
+    case "status": return to(statusLabel(tr, i));
     case "assignee": return to(i.assignee ? state.users.get(i.assignee)?.name ?? i.assignee : undefined);
     case "priority": return to(PRIORITIES.find((p) => p.id === i.priority)?.name);
-    case "type": return to(ISSUE_TYPES.find((t) => t.id === i.type)?.name);
+    case "type": return to(typeName(tr, i.type));
     case "summary": return to(`“${i.summary.length > 60 ? i.summary.slice(0, 57) + "…" : i.summary}”`);
     case "sprint": return to(i.sprint ? pd(i.space).sprints.find((s) => s.id === i.sprint)?.name ?? i.sprint : undefined);
     case "points": return to(i.points != null ? String(i.points) : undefined);
@@ -322,49 +392,37 @@ function describeField(f: IssueField, i: Issue): string {
     case "due": return to(i.due?.slice(0, 10));
     case "description": return "the Description";
     case "rank": return "its position (Rank)";
+    case "space": return to(spaceById(i.space)?.name);
   }
 }
 
-export function createIssue(spaceKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
-  return attempt("Could not create the issue", () => createIssueOrThrow(spaceKey, fields));
+/**
+ * Create an issue owned by a space (key) in a tracker (Basic id; default the space's first). The Task
+ * goes up without a key: the proxy takes the next number from the tracker's counter (bumped under
+ * If-Match in the same transaction, so a failed create uses up no number) and stamps the key.
+ */
+export function createIssue(spaceKey: string, fields: Partial<Issue>, trackerId?: string): Promise<Issue | undefined> {
+  return attempt("Could not create the issue", () => createIssueOrThrow(spaceKey, fields, trackerId));
 }
 
-async function createIssueOrThrow(spaceKey: string, fields: Partial<Issue>): Promise<Issue | undefined> {
-  // One transaction bumps the counter on the space's Group (If-Match guards races) and
-  // creates the Task, so they succeed or fail together and a failed create burns no key.
-  for (let tries = 0; tries < 5; tries++) {
-    const b = await fhir("GET", `Group/${state.spaces.find((p) => p.key === spaceKey)!.id}`);
-    const n = groupToSpace(b).counter + 1;
-    b.extension = (b.extension || []).filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n });
-    const now = new Date().toISOString();
-    const ranks = [...pd(spaceKey).issues.values()].map((x) => x.rank);
-    const issue: Issue = {
-      id: "", key: `${spaceKey}-${n}`, space: spaceKey, summary: "", description: "", type: "task", column: "todo",
-      priority: "urgent", labels: [], links: [], rank: (ranks.length ? Math.max(...ranks) : 0) + 1, created: now, updated: now,
-      reporter: state.me, modifiedBy: state.me, ...fields,
-    };
-    const t = issueToTask(issue);
-    delete t.id;
-    let res: any;
-    try {
-      res = await fhir("POST", "", {
-        resourceType: "Bundle", type: "transaction",
-        entry: [
-          { resource: b, request: { method: "PUT", url: `Group/${b.id}`, ifMatch: `W/"${b.meta.versionId}"` } },
-          { fullUrl: `urn:uuid:${crypto.randomUUID()}`, resource: t, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${encodeURIComponent(SYS_ISSUE_KEY + "|" + issue.key)}` } },
-        ],
-      }, { prefer: "return=representation" });
-    } catch (e) {
-      // HAPI answers a stale If-Match with 409 (412 in the spec): someone else took this number.
-      if (e instanceof FhirError && (e.status === 409 || e.status === 412)) continue;
-      throw e;
-    }
-    set((s) => ({ spaces: s.spaces.map((p) => (p.key === spaceKey ? { ...p, counter: n } : p)) }));
-    const out = taskToIssue(res.entry[1].resource);
-    putLocal(out);
-    return out;
-  }
-  throw new Error("could not allocate an issue key, try again");
+async function createIssueOrThrow(spaceKey: string, fields: Partial<Issue>, trackerId?: string): Promise<Issue | undefined> {
+  const space = spaceByKey(spaceKey);
+  if (!space) throw new Error(`No space ${spaceKey}`);
+  const tr = trackerById(trackerId ?? space.trackers[0]);
+  if (!tr) throw new Error(`${space.name} uses no tracker; choose one`);
+  if (tr.readOnly) throw new Error(`${tr.name} is mirrored from ${tr.source ?? "elsewhere"}; issues are created there`);
+  const now = new Date().toISOString();
+  const ranks = [...pd(space.id).issues.values()].map((x) => x.rank);
+  const issue: Issue = {
+    id: "", key: "", tracker: tr.id, space: space.id, summary: "", description: "", type: tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code,
+    status: startState(tr), done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: (ranks.length ? Math.max(...ranks) : 0) + 1,
+    created: now, updated: now, reporter: state.me, modifiedBy: state.me, ...fields,
+  };
+  const t = issueToTask(issue, tr);
+  delete t.id;
+  const out = taskToIssue(await fhir("POST", "Task", t));
+  putLocal(out);
+  return out;
 }
 
 /**
@@ -405,11 +463,11 @@ export function rankBetween(before?: Issue, after?: Issue) {
   return 0;
 }
 
-/** Move to a column and between two issues; `extra` carries other fields a drop changes (a swimlane's assignee or epic). */
-export async function moveIssue(i: Issue, column: ColumnId, before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
+/** Move to a workflow state and between two issues; `extra` carries other fields a drop changes (a swimlane's assignee or epic). */
+export async function moveIssue(i: Issue, status: string, before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
   const rank = rankBetween(before, after);
-  if (i.column === column && i.rank === rank && !Object.keys(extra).length) return;
-  return saveIssue(i, { ...extra, column, rank });
+  if (i.status === status && i.rank === rank && !Object.keys(extra).length) return;
+  return saveIssue(i, { ...extra, status, rank });
 }
 
 /**
@@ -421,12 +479,12 @@ export async function moveIssue(i: Issue, column: ColumnId, before?: Issue, afte
  */
 export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<Issue>): Promise<Issue[] | undefined> {
   const now = new Date().toISOString();
-  const next = issues.map((i) => applyEdit(i, change(i), state.me, now));
+  const next = issues.map((i) => applyEdit(i, change(i), state.me, now, trackerOf(i)));
   next.forEach(putLocal); // optimistic
   try {
     const res = await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: issues.map((i, k) => ({ resource: bulkPatch(i, next[k], changedFields(i, next[k]), now), request: { method: "PATCH", url: `Task/${i.id}` } })),
+      entry: issues.map((i, k) => ({ resource: bulkPatch(i, next[k], changedFields(i, next[k]), now, trackerOf(i)), request: { method: "PATCH", url: `Task/${i.id}` } })),
     }, { prefer: "return=representation" });
     const out = (res.entry || []).map((e: any, ix: number) =>
       e.resource?.resourceType === "Task" ? taskToIssue(e.resource) : { ...next[ix], versionId: e.response?.location?.split("/_history/")[1] ?? next[ix].versionId });
@@ -442,28 +500,30 @@ export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<
 export async function saveSprint(s: Sprint) {
   const res = s.id ? await update({ ...sprintToBasic(s), meta: { versionId: s.versionId } }) : await fhir("POST", "Basic", sprintToBasic(s));
   const out = basicToSprint(res);
-  const key = state.spaces.find((p) => p.id === out.space)!.key;
-  const sprints = pd(key).sprints.filter((x) => x.id !== out.id).concat(out).sort(sprintOrder);
-  setPD(key, { sprints });
+  const sprints = pd(out.space).sprints.filter((x) => x.id !== out.id).concat(out).sort(sprintOrder);
+  setPD(out.space, { sprints });
+  if (!state.sprintNames.some((x) => x.id === out.id && x.name === out.name)) set((st) => ({ sprintNames: [...st.sprintNames.filter((x) => x.id !== out.id), { id: out.id, name: out.name, space: out.space }] }));
   return out;
 }
 
+/** Close a sprint; its unfinished issues move to `moveTo`, or back to their tracker's backlog state. */
 export async function completeSprint(key: string, s: Sprint, moveTo: string | undefined) {
-  const open = [...pd(key).issues.values()].filter((i) => i.sprint === s.id && i.column !== "done");
+  const id = spaceByKey(key)!.id;
+  const open = [...pd(id).issues.values()].filter((i) => i.sprint === s.id && !i.done);
   // One FHIR transaction moves every unfinished issue atomically.
   if (open.length) {
     const now = new Date().toISOString();
-    const updated = open.map((i) => applyEdit(i, { sprint: moveTo, column: (moveTo ? i.column : "backlog") as ColumnId }, state.me, now));
+    const updated = open.map((i) => { const tr = trackerOf(i); return applyEdit(i, { sprint: moveTo, status: moveTo ? i.status : backlogState(tr) ?? i.status }, state.me, now, tr); });
     const res = await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now), request: { method: "PATCH", url: `Task/${u.id}` } })),
+      entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now, trackerOf(u)), request: { method: "PATCH", url: `Task/${u.id}` } })),
     });
-    const issues = new Map(pd(key).issues);
+    const issues = new Map(pd(id).issues);
     for (const e of res.entry || []) {
       const loc = e.response?.location?.match(/Task\/([^/]+)/)?.[1];
       if (loc) issues.set(loc, { ...updated.find((u) => u.id === loc)!, versionId: e.response.location.split("/_history/")[1] });
     }
-    setPD(key, { issues });
+    setPD(id, { issues });
     await loadSpace(key, true);
   }
   await saveSprint({ ...s, state: "closed", end: localDay() });

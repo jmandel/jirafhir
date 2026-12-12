@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { searchAll } from "./fhir";
-import { PICKABLE_TYPES, PRIORITIES, taskToIssue, type Issue, type IssueType, type Priority } from "./model";
+import { PRIORITIES, backlogState, startState, taskToIssue, typeName, type Issue, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
-  closeAccountPrompt, createAccount, createIssue, dismissToast, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, toast, useStore,
+  closeAccountPrompt, createAccount, createIssue, dismissToast, findIssueByKey, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, spaceDataOf, spaceTrackers, toast, useStore,
 } from "./store";
 import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus } from "./live/client";
 import { setPresenceIdentity, useHere } from "./live/presenceClient";
@@ -14,6 +14,7 @@ import { setShowFhir, showFhir, useShowFhir } from "./settings";
 import { Board } from "./views/Board";
 import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
+import { TrackerPage } from "./views/TrackerPage";
 import { IssueModal, IssuePage } from "./views/Issue";
 import { Reports } from "./views/Reports";
 import { Home, Inbox } from "./views/Home";
@@ -75,7 +76,8 @@ function App() {
   useEffect(() => { if (spaceKey && loaded) loadSpace(spaceKey); }, [spaceKey, loaded]);
   // Live updates for the space on screen; on an issue page or an open issue, that issue's space.
   const issueKey = match("/browse/:key", path)?.key ?? query.get("selectedIssue") ?? undefined;
-  const liveKey = spaceKey ?? issueKey?.replace(/-\d+$/, "");
+  const issueSpaceKey = useStore((s) => { const i = issueKey ? findIssueByKey(issueKey) : undefined; return i ? s.spaces.find((p) => p.id === i.space)?.key : undefined; });
+  const liveKey = spaceKey ?? issueSpaceKey;
   // Refetch on a live notification (src/live/client.ts), polling only while the stream is down.
   const me = useStore((s) => s.me);
   const liveOn = useStore((s) => s.live);
@@ -90,7 +92,7 @@ function App() {
   const pageSpace = useStore((s) => s.pageSpace);
   const sideKey = spaceKey ?? pageSpace;
   const spaceMissing = useStore((s) => Boolean(spaceKey && s.spacesLoaded && !s.spaces.some((p) => p.key === spaceKey)));
-  const spaceError = useStore((s) => (spaceKey ? s.data[spaceKey]?.error : undefined));
+  const spaceError = useStore((s) => spaceDataOf(s, spaceKey)?.error);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -120,6 +122,7 @@ function App() {
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
+  else if (match("/t/:key", path)) page = <TrackerPage trackerKey={match("/t/:key", path)!.key} />;
   else if (path === "/fhir") page = <FhirPage />;
   else if (path === "/about") page = <About />;
   else if (path === "/help/pages") page = <HelpPages />;
@@ -485,8 +488,16 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
   const spaces = useStore((s) => s.spaces);
   const me = useStore((s) => s.me);
   const [space, setSpace] = useState(defaultSpace ?? spaces[0]?.key);
-  const data = useStore((s) => s.data[space]);
-  const [type, setType] = useState<IssueType>("task");
+  const data = useStore((s) => spaceDataOf(s, space));
+  // The tracker: the space's first writable one by default; any writable tracker may be chosen (mirrors take no new issues).
+  const trackers = useStore((s) => s.trackers);
+  const pr0 = spaces.find((p) => p.key === space);
+  const writableTrackers = [...spaceTrackers(pr0), ...trackers.filter((t) => !pr0?.trackers.includes(t.id))].filter((t) => !t.readOnly);
+  const [trackerId, setTrackerId] = useState<string | undefined>();
+  const tr = writableTrackers.find((t) => t.id === trackerId) ?? writableTrackers[0];
+  const pickable = tr?.types.filter((t) => t.pickable) ?? [];
+  const [type0, setType] = useState<string>("task");
+  const type = pickable.some((t) => t.code === type0) ? type0 : pickable[0]?.code ?? "";
   const [summary, setSummary] = useState("");
   const [description, setDescription] = useState("");
   const [assignee, setAssignee] = useState<string | undefined>();
@@ -499,20 +510,20 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
   const [busy, setBusy] = useState(false);
   const userOptions = useUserOptions();
   useEffect(() => { loadSpace(space); }, [space]);
-  const issues = data ? [...data.issues.values()] : [];
+  const issues = data && tr ? [...data.issues.values()].filter((i) => i.tracker === tr.id) : [];
   const allLabels = [...new Set(issues.flatMap((i) => i.labels))].sort();
   // Sub-tasks hang off a standard issue; everything else (but epics) off an epic.
   const parents = issues.filter((i) => (type === "subtask" ? i.type !== "epic" && i.type !== "subtask" : i.type === "epic")).sort((a, b) => b.rank - a.rank);
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
 
   const submit = async () => {
-    if (!summary.trim()) return;
+    if (!summary.trim() || !tr) return;
     setBusy(true);
     try {
       const i = await createIssue(space, {
         type, summary: summary.trim(), description, assignee, priority, labels, sprint, parent,
-        points: points ? Number(points) : undefined, column: sprint ? "todo" : "backlog",
-      });
+        points: points ? Number(points) : undefined, status: sprint ? startState(tr) : backlogState(tr) ?? startState(tr),
+      }, tr.id);
       if (i) {
         toast(`Created ${i.key}`, "success", { label: "View", run: () => navigate(`/browse/${i.key}`) });
         if (another) { setSummary(""); setDescription(""); } else onClose();
@@ -528,12 +539,16 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
         <div className="modal-body">
           <div className="form-grid">
             <label>Space</label>
-            <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setSprint(undefined); setParent(undefined); }} className="field-btn">
+            <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setTrackerId(undefined); setSprint(undefined); setParent(undefined); }} className="field-btn">
               {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
             </Picker>
+            <label>Tracker</label>
+            {writableTrackers.length ? <Picker options={writableTrackers.map((t) => ({ value: t.id, label: t.name, hint: pr?.trackers.includes(t.id) ? `${t.key} · this space's` : t.key }))} value={tr?.id} onPick={(v: string) => { setTrackerId(v); setParent(undefined); }} search={writableTrackers.length > 8} className="field-btn">
+              {tr?.name} <span className="muted mono small">{tr?.key}-…</span>
+            </Picker> : <span className="muted">No tracker takes new issues here</span>}
             <label>Issue type</label>
-            <Picker options={PICKABLE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={type} onPick={(t: IssueType) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
-              <TypeIcon type={type} /> {PICKABLE_TYPES.find((t) => t.id === type)?.name}
+            <Picker options={pickable.map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr?.id} /> }))} value={type} onPick={(t: string) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
+              <TypeIcon type={type} tracker={tr?.id} /> {typeName(tr, type)}
             </Picker>
             <label htmlFor="c-summary">Summary <span className="req">*</span></label>
             <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
@@ -559,7 +574,7 @@ function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose
             </Picker>
             {type !== "epic" && <>
               <label>{type === "subtask" ? "Parent" : "Epic"}</label>
-              <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} /> }))]} value={parent} onPick={setParent} className="field-btn">
+              <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={parent} onPick={setParent} className="field-btn">
                 {parents.find((e) => e.id === parent)?.summary ?? "None"}
               </Picker>
             </>}

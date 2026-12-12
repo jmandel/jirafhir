@@ -11,10 +11,13 @@ import { suggest, FIELDS as ISSUE_FIELDS, type Suggestion, type Vocab } from "..
 import { EMBED_KINDS, countSpec, isEmbedKind, splitBlocks, splitTop, pageLinksOf, type Embed, type EmbedKind } from "./model";
 import { LIST_KINDS, planCount } from "./resolve";
 import { PROP_TYPES, didYouMean, propKey, propLines, propSchema, typeProp, type PropDef } from "./properties";
+import type { Tracker } from "../model";
 
 /** What the editor knows about the workspace (loaded once per editor; src/blocks/useEditorVocab). */
 export interface EditorVocab {
   spaces: { key: string; name: string }[];
+  /** Trackers: keys, workflow names and fields for `issues` lists. */
+  trackers: Tracker[];
   users: { login?: string; name: string; id: string }[];
   /** Templates by title, with the properties each declares. */
   templates: { id: string; title: string; schema: PropDef[] }[];
@@ -146,7 +149,7 @@ export function checkPage(md: string, v: EditorVocab): Diagnostic[] {
 // ---------- completion ----------
 const quote = (s: string) => (/^[\w.@()-]+$/.test(s) ? s : `"${s.replace(/"/g, '\\"')}"`);
 function vocabFor(v: EditorVocab): Vocab {
-  return { projects: v.spaces, users: v.users.map((u) => ({ login: u.login ?? u.id, name: u.name })), labels: [], sprints: [], epics: [] };
+  return { spaces: v.spaces, trackers: v.trackers, users: v.users.map((u) => ({ login: u.login ?? u.id, name: u.name })), labels: [], sprints: [], epics: [] };
 }
 function helpInfo(v: EditorVocab, anchor: string, text?: string) {
   return () => {

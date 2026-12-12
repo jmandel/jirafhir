@@ -9,7 +9,7 @@ import { PageHeader } from "./kit/PageHeader";
 
 export function useSpaceData(key: string) {
   const space = useStore((s) => s.spaces.find((p) => p.key === key));
-  const data = useStore((s) => s.data[key]);
+  const data = useStore((s) => (space ? s.data[space.id] : undefined));
   return { space, data };
 }
 
@@ -83,7 +83,7 @@ export const ISSUE_VIEWS: { id: SpaceView; name: string }[] = [
 ];
 export function SpaceHeader({ space, view, actions, children }: { space: Space; view: SpaceView; actions?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <SpaceHead space={space} current="issues" actions={actions} fhir={`Task?group-identifier=${space.key}&_sort=-_lastUpdated`}
+    <SpaceHead space={space} current="issues" actions={actions} fhir={`Task?space=Group/${space.id}&_sort=-_lastUpdated`}
       sub={<>
         <nav className="seg issue-views" aria-label="Issue views">
           {ISSUE_VIEWS.map((v) => <Link key={v.id} to={spaceUrl(space.key, v.id)} className={`seg-link ${view === v.id ? "on" : ""}`} aria-current={view === v.id ? "page" : undefined}>{v.name}</Link>)}

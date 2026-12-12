@@ -10,7 +10,7 @@
 //    back, so the writer's next read, and everyone else's, sees the write (read-your-writes).
 //  - What an answer depends on (`depsOf`):
 //      - one resource (`Task/x`, its `_history`, one version): writes of that resource;
-//      - a search of one type with filters this module understands (`Task?group-identifier=SIA`,
+//      - a search of one type with filters this module understands (`Task?space=Group/g-sia`,
 //        `Composition?subject=Group/a,Group/b&category=…|home&status=final,amended`): writes of that
 //        type whose resource matched every filter before or after the write (a resource that matches
 //        neither before nor after can't have entered, left or changed the result). A filter it does
@@ -31,6 +31,8 @@
 //  - `Cache-Control: no-store` on a request bypasses the cache. (The SPA sends no-cache on every
 //    read to get past HAPI's own time-based search cache; this cache is write-invalidated, so it
 //    honours no-cache by being current, not by skipping.)
+
+import { EXT } from "./model";
 
 export interface Cached { status: number; headers: [string, string][]; /** The body (small answers), or */ body?: string; /** the body gzipped (anything of 1 kB or more: kept only compressed). */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
 
@@ -65,9 +67,13 @@ type Extract = (r: any) => any[];
 const codings = (xs: any[]) => xs.flatMap((c) => arr(c?.coding));
 const linkTargets = (r: any) => arr(r.extension).filter((e: any) => /\/link$/.test(e?.url ?? "")).flatMap((e: any) => arr(e.extension).filter((x: any) => x?.url === "target").map((x: any) => x.valueReference));
 /** The search parameters whose filters the cache can judge, per type (as HAPI defines them). */
+const extValues = (r: any, url: string) => arr(r.extension).filter((e: any) => e?.url === url);
 const PARAMS: Record<string, Record<string, [Kind, Extract]>> = {
   Task: {
-    "group-identifier": ["token", (r) => arr(r.groupIdentifier)],
+    // Its tracker and the space that owns it (issue-tracker, issue-space), and custom field tokens (issue-field index).
+    tracker: ["ref", (r) => extValues(r, EXT.issueTracker).map((e: any) => e.valueReference)],
+    space: ["ref", (r) => extValues(r, EXT.issueSpace).map((e: any) => e.valueReference)],
+    field: ["token", (r) => extValues(r, EXT.issueField).flatMap((e: any) => arr(e.extension).filter((x: any) => x?.url === "index").map((x: any) => x.valueCoding))],
     identifier: ["token", (r) => arr(r.identifier)],
     status: ["token", (r) => arr(r.status)],
     owner: ["ref", (r) => arr(r.owner)],

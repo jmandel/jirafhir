@@ -3,7 +3,7 @@
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
 import { MAX_ANON } from "../src/live/server/subscriptions";
-import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../src/model";
+import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, STOKE_WORKFLOW, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, basicToTracker, issueToTask, trackerToBasic, type Issue, type Tracker } from "../src/model";
 import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
 import { requestInput, requestedForm } from "../src/forms/requests";
@@ -51,44 +51,62 @@ const tx = (entry: any[]) => ({ resourceType: "Bundle", type: "transaction", ent
 const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`)).json.entry?.map((e: any) => e.resource) ?? [];
 
 // ---- fixtures ----
-// The checks use the SMART Imaging Access track (SIA, which has issues) and, for "another space", the PCT track;
-// they need one issue in PCT.
-if (!(await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id", undefined, { "cache-control": "no-cache" })).json.entry?.length) {
-  const g = (await req(null, "GET", "Group/cat44-pct")).json;
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-  const res = await req(A, "POST", "", tx([
-    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/cat44-pct", ifMatch: `W/"${g.meta.versionId}"` } },
-    { resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test fixture issue", identifier: [{ system: SYS_ISSUE_KEY, value: `PCT-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "PCT" } }, request: { method: "POST", url: "Task" } },
-  ]));
-  if (res.status !== 200) throw new Error(`could not create the PCT fixture issue: ${JSON.stringify(res.json).slice(0, 500)}`);
+// The checks use the SMART Imaging Access track (space SIA, whose issues are in the SIA tracker) and, for
+// "another space", the PCT track; they need one issue owned by PCT. Trackers and spaces are separate, so
+// that fixture issue may well be in the SIA tracker.
+const trackerOfKey = async (key: string) => basicToTracker((await req(null, "GET", `Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|${key}`)}`, undefined, { "cache-control": "no-cache" })).json.entry[0].resource);
+const SIA_T = await trackerOfKey("SIA");
+/** A new issue as the app writes it: no key (the proxy assigns it), the tracker and the owning space. */
+const newIssue = (f: Partial<Issue> = {}, tr: Tracker = SIA_T) => {
+  const t = issueToTask({
+    id: "", key: "", tracker: tr.id, space: "smart-imaging-2027-01-track", summary: "proxy test issue", description: "", type: "task", status: "todo", done: false,
+    priority: "routine", labels: [], fields: {}, links: [], rank: 0, created: new Date().toISOString(), updated: new Date().toISOString(), ...f,
+  }, tr);
+  delete t.id;
+  return t;
+};
+const keyOfTask = (t: any) => t?.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value as string;
+if (!(await req(null, "GET", "Task?space=Group/cat44-pct&_count=1&_elements=id", undefined, { "cache-control": "no-cache" })).json.entry?.length) {
+  const res = await req(A, "POST", "Task", newIssue({ summary: "proxy test fixture issue", space: "cat44-pct" }));
+  if (res.status !== 201) throw new Error(`could not create the PCT fixture issue: ${JSON.stringify(res.json).slice(0, 500)}`);
 }
 
 // ---- what the app does ----
 console.log("# App writes still work");
-const proj = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
-const n = (proj.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-const bumped = { ...proj, extension: proj.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n }) };
-const task = {
-  resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test issue",
-  identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${n}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
-  extension: [{ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${B}` } }],
-};
+const n = (await trackerOfKey("SIA")).counter + 1;
+const task = { ...newIssue(), extension: [...newIssue().extension, { url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${B}` } }] };
 let r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${proj.meta.versionId}"` } },
-  { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${SYS_ISSUE_KEY}|SIA-${n}` } },
+  { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task" } },
 ]), { prefer: "return=representation" });
-expect("create issue: counter bump + Task POST in one transaction", r.status, 200, r.json);
-assert("transaction response has only the caller's 2 entries", r.json.entry?.length === 2);
-const t1 = r.json.entry[1].resource;
+expect("create issue: a Task POST without a key", r.status, 200, r.json);
+assert("transaction response has only the caller's entry", r.json.entry?.length === 1);
+const t1 = r.json.entry[0].resource;
+assert("the proxy stamped the next key from the tracker's counter", keyOfTask(t1) === `SIA-${n}`, keyOfTask(t1));
+assert("…and the tracker's counter moved to it", (await trackerOfKey("SIA")).counter === n);
 assert("modified-by is stamped with the actor, not the body's value", t1.extension.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference === `Practitioner/${A}`);
 let prov = await provFor(`Task/${t1.id}`);
 assert("Provenance for the create", prov.length === 1 && prov[0].target[0].reference === `Task/${t1.id}/_history/1` && prov[0].agent[0].who.reference === `Practitioner/${A}` && prov[0].activity.coding[0].code === "CREATE",
   JSON.stringify(prov[0]?.target));
-r = await req(A, "POST", "", tx([
-  { resource: bumped, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${proj.meta.versionId}"` } },
-  { resource: { ...task, identifier: [{ system: SYS_ISSUE_KEY, value: "SIA-x" }] }, request: { method: "POST", url: "Task" } },
-]));
-expect("create with a stale counter version is refused as a whole", r.status, 409, r.json);
+assert("…and for the tracker's counter", (await provFor(`Basic/${SIA_T.id}`)).some((p: any) => p.agent[0].who.reference === `Practitioner/${A}` && p.activity.coding[0].code === "UPDATE"));
+{
+  // Two creates in one transaction take consecutive numbers; parallel creates never share one.
+  r = await req(A, "POST", "", tx([{ resource: newIssue({ summary: "pair 1" }), request: { method: "POST", url: "Task" } }, { resource: newIssue({ summary: "pair 2" }), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
+  expect("two creates in one transaction", r.status, 200, r.json);
+  assert("…take consecutive keys", keyOfTask(r.json.entry?.[0]?.resource) === `SIA-${n + 1}` && keyOfTask(r.json.entry?.[1]?.resource) === `SIA-${n + 2}`, `${keyOfTask(r.json.entry?.[0]?.resource)} ${keyOfTask(r.json.entry?.[1]?.resource)}`);
+  const pair = r.json.entry.map((e: any) => e.resource.id);
+  const par = await Promise.all(Array.from({ length: 4 }, (_, k) => req(A, "POST", "Task", newIssue({ summary: `race ${k}` }))));
+  const keys = par.map((x) => keyOfTask(x.json));
+  assert("4 creates at once: all made, 4 different keys", par.every((x) => x.status === 201) && new Set(keys).size === 4, keys.join(" "));
+  for (const id of [...pair, ...par.map((x) => x.json.id)]) await req(A, "DELETE", `Task/${id}`);
+}
+expect("a create that names its own key is refused", (await req(A, "POST", "Task", { ...newIssue(), identifier: [{ system: SYS_ISSUE_KEY, value: "SIA-99999" }] })).status, 422);
+expect("a create without a tracker is refused", (await req(A, "POST", "Task", { ...newIssue(), extension: newIssue().extension.filter((e: any) => e.url !== EXT.issueTracker) })).status, 422);
+expect("a create without a space is refused", (await req(A, "POST", "Task", { ...newIssue(), extension: newIssue().extension.filter((e: any) => e.url !== EXT.issueSpace) })).status, 422);
+expect("a create in a space that does not exist is refused", (await req(A, "POST", "Task", newIssue({ space: "no-such-group" }))).status, 422);
+expect("a state the tracker does not have is refused", (await req(A, "POST", "Task", { ...newIssue(), businessStatus: { coding: [{ system: `${NS}/CodeSystem/workflow-state`, code: "nowhere" }] } })).status, 422);
+expect("a Task.status that does not match the state is refused", (await req(A, "POST", "Task", { ...newIssue(), status: "completed" })).status, 422);
+expect("a type the tracker does not have is refused", (await req(A, "POST", "Task", newIssue({ type: "change-request" }))).status, 422);
+expect("a field the tracker does not have is refused", (await req(A, "POST", "Task", newIssue({ fields: { workgroup: ["x"] } }))).status, 422);
 
 r = await req(B, "PUT", `Task/${t1.id}`, { ...t1, description: "edited by B" }, { "if-match": `W/"1"` });
 expect("edit Task (If-Match)", r.status, 200, r.json);
@@ -112,14 +130,33 @@ const sprint = r.json;
 r = await req(A, "PUT", `Basic/${sprint.id}`, { ...sprint, extension: [{ url: EXT.sprintState, valueCode: "active" }] });
 expect("anyone may edit a sprint", r.status, 200, r.json);
 
-r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "project = SIA" }] });
+r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "tracker = SIA" }] });
 expect("save filter", r.status, 201, r.json);
 const filter = r.json;
 assert("filter author is stamped with the actor", filter.author?.reference === `Practitioner/${A}`);
 
-const cur = (await req(null, "GET", `Task/${t1.id}`)).json;
-r = await req(B, "POST", "", tx([{ resource: { ...cur, status: "draft" }, request: { method: "PUT", url: `Task/${t1.id}`, ifMatch: `W/"${cur.meta.versionId}"` } }]));
+const cur0 = (await req(null, "GET", `Task/${t1.id}`)).json;
+r = await req(B, "POST", "", tx([{ resource: { ...cur0, status: "draft", businessStatus: { coding: [{ system: `${NS}/CodeSystem/workflow-state`, code: "backlog" }] } }, request: { method: "PUT", url: `Task/${t1.id}`, ifMatch: `W/"${cur0.meta.versionId}"` } }]));
 expect("complete-sprint style transaction of Task PUTs", r.status, 200, r.json);
+const cur = (await req(null, "GET", `Task/${t1.id}`)).json;
+// An issue moves to another space; its key and tracker stay.
+{
+  const moved = { ...cur, extension: cur.extension.map((e: any) => (e.url === EXT.issueSpace ? { ...e, valueReference: { reference: "Group/cat44-pct" } } : e)) };
+  r = await req(B, "PUT", `Task/${t1.id}`, moved, { "if-match": `W/"${cur.meta.versionId}"` });
+  expect("move an issue to another space", r.status, 200, r.json);
+  assert("…it keeps its key", keyOfTask(r.json) === keyOfTask(cur));
+  const back = r.json;
+  r = await req(B, "PUT", `Task/${t1.id}`, { ...back, identifier: [{ system: SYS_ISSUE_KEY, value: "SIA-77777" }] }, { "if-match": `W/"${back.meta.versionId}"` });
+  expect("change an issue's key", r.status, 403, r.json);
+  const pctT = await req(null, "GET", `Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|PCT`)}`);
+  const other = pctT.json.entry?.[0]?.resource;
+  if (other) {
+    r = await req(B, "PUT", `Task/${t1.id}`, { ...back, extension: back.extension.map((e: any) => (e.url === EXT.issueTracker ? { ...e, valueReference: { reference: `Basic/${other.id}` } } : e)) }, { "if-match": `W/"${back.meta.versionId}"` });
+    expect("change an issue's tracker", r.status, 403, r.json);
+  }
+  r = await req(B, "PATCH", `Task/${t1.id}`, [{ op: "replace", path: `/extension/${back.extension.findIndex((e: any) => e.url === EXT.issueSpace)}/valueReference/reference`, value: "Group/smart-imaging-2027-01-track" }], { "content-type": "application/json-patch+json" });
+  expect("move it back with a PATCH", r.status, 200, r.json);
+}
 
 // Spaces: anyone may add or remove members; each change leaves a Provenance.
 const g0 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
@@ -192,9 +229,54 @@ const proj2 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json
 const ext2 = (p: any, url: string, v: any) => ({ ...p, extension: p.extension.map((e: any) => (e.url === url ? { url, ...v } : e)) });
 expect("rename a space", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...proj2, name: "pwned" })).status, 403);
 expect("change a space's colour", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.projectColor, { valueString: "#000000" }))).status, 403);
-expect("bump the counter by 2", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.issueCounter, { valueInteger: n + 2 }))).status, 403);
-expect("reset the counter", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", ext2(proj2, EXT.issueCounter, { valueInteger: 1 }))).status, 403);
-expect("bump the counter and add a member at once", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...ext2(proj2, EXT.issueCounter, { valueInteger: n + 1 }), member: [...(proj2.member || []), { entity: { reference: "Practitioner/u-you" } }] })).status, 403);
+// Trackers: the counter is the proxy's; the key never changes; a space lists only trackers.
+{
+  const trB = (await req(null, "GET", `Basic/${SIA_T.id}`, undefined, { "cache-control": "no-cache" })).json;
+  const withCounter = (k: number) => ({ ...trB, extension: trB.extension.map((e: any) => (e.url === EXT.trackerCounter ? { ...e, valueInteger: k } : e)) });
+  expect("bump a tracker's counter by hand", (await req(B, "PUT", `Basic/${SIA_T.id}`, withCounter(SIA_T.counter + 50))).status, 403);
+  expect("reset a tracker's counter", (await req(B, "PUT", `Basic/${SIA_T.id}`, withCounter(1))).status, 403);
+  expect("change a tracker's key", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, identifier: [{ system: SYS_TRACKER_KEY, value: "PWN" }] })).status, 403);
+  expect("make a tracker read-only", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, extension: [...trB.extension, { url: EXT.trackerReadOnly, valueBoolean: true }] })).status, 403);
+  r = await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, code: { ...trB.code, text: `${trB.code.text} (renamed)` } }, { "if-match": `W/"${trB.meta.versionId}"` });
+  expect("rename a tracker", r.status, 200, r.json);
+  await req(B, "PUT", `Basic/${SIA_T.id}`, { ...r.json, code: trB.code }, { "if-match": `W/"${r.json.meta.versionId}"` });
+  expect("delete a tracker with issues", (await req(B, "DELETE", `Basic/${SIA_T.id}`)).status, 409);
+  const key = `PT${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const fresh: Tracker = { id: "", key, name: "Proxy test tracker", counter: 0, readOnly: false, ...STOKE_WORKFLOW };
+  const { id: _i, ...body } = trackerToBasic(fresh);
+  r = await req(B, "POST", "Basic", body);
+  expect("create a tracker", r.status, 201, r.json);
+  const made = r.json;
+  expect("…the same key twice", (await req(B, "POST", "Basic", body)).status, 409);
+  expect("…starting at a counter other than 0", (await req(B, "POST", "Basic", trackerToBasic({ ...fresh, id: "", key: `${key}X`, counter: 5 }))).status, 422);
+  expect("…a read-only (mirror) tracker", (await req(B, "POST", "Basic", trackerToBasic({ ...fresh, id: "", key: `${key}Y`, readOnly: true, source: "https://example.org" }))).status, 403);
+  // A space may list it, in order; only trackers.
+  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
+  r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g, extension: [...g.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${made.id}` } }] }, { "if-match": `W/"${g.meta.versionId}"` });
+  expect("a space uses another tracker", r.status, 200, r.json);
+  const g2 = r.json;
+  expect("…a space lists a sprint as a tracker", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g2, extension: [...g2.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${sprint.id}` } }] })).status, 422);
+  r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", g, { "if-match": `W/"${g2.meta.versionId}"` });
+  expect("…and stops using it", r.status, 200, r.json);
+  expect("delete a tracker without issues", (await req(B, "DELETE", `Basic/${made.id}`)).status, 200);
+}
+// A mirrored (read-only) tracker: its import writes HAPI directly; the proxy refuses every write to its issues.
+if (process.argv[3]) {
+  const HAPI = process.argv[3];
+  const put = (path: string, body: any) => fetch(`${HAPI}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) }).then((x) => x.json());
+  const mirror: Tracker = { id: "tracker-ptmirror", key: "PTMIRROR", name: "Proxy test mirror", counter: 1, readOnly: true, source: "https://jira.example.org/projects/PTMIRROR", ...STOKE_WORKFLOW };
+  await put(`Basic/${mirror.id}`, trackerToBasic(mirror));
+  const mt = await put("Task/pt-mirror-1", { ...newIssue({ summary: "mirrored issue" }, mirror), id: "pt-mirror-1", identifier: [{ system: SYS_ISSUE_KEY, value: "PTMIRROR-1" }] });
+  expect("edit a mirrored issue", (await req(B, "PUT", "Task/pt-mirror-1", { ...mt, description: "pwned" })).status, 403);
+  expect("patch a mirrored issue", (await req(B, "PATCH", "Task/pt-mirror-1", [{ op: "replace", path: "/description", value: "pwned" }], { "content-type": "application/json-patch+json" })).status, 403);
+  expect("delete a mirrored issue", (await req(B, "DELETE", "Task/pt-mirror-1")).status, 403);
+  expect("create an issue in a mirrored tracker", (await req(B, "POST", "Task", newIssue({}, mirror))).status, 403);
+  expect("comment on a mirrored issue", (await req(B, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/pt-mirror-1" }], payload: [{ contentString: "x" }] })).status, 403);
+  const mB = (await req(null, "GET", `Basic/${mirror.id}`)).json;
+  expect("rename a mirrored tracker", (await req(B, "PUT", `Basic/${mirror.id}`, { ...mB, code: { ...mB.code, text: "x" } })).status, 403);
+  await fetch(`${HAPI}/Task/pt-mirror-1`, { method: "DELETE" });
+  await fetch(`${HAPI}/Basic/${mirror.id}`, { method: "DELETE" });
+} else console.log("skip mirrored-tracker checks (pass the FHIR server's own base as the second argument)");
 expect("add a non-Practitioner member", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sia-1" } }] })).status, 403);
 expect("delete a space", (await req(B, "DELETE", "Group/smart-imaging-2027-01-track")).status, 403);
 expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
@@ -210,7 +292,7 @@ expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "
   // If-None-Exist: HAPI answers a matching conditional create with the existing resource, and the
   // Provenance written for the "create" would credit the caller with it.
   const prov0 = (await provFor(`Task/${t1.id}`)).length;
-  const dup = { resourceType: "Task", status: "draft", intent: "order", identifier: cur.identifier, groupIdentifier: cur.groupIdentifier };
+  const dup = { ...newIssue(), identifier: cur.identifier };
   r = await req(B, "POST", "", tx([{ fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0ff", resource: dup, request: { method: "POST", url: "Task", ifNoneExist: `identifier=${cur.identifier[0].system}|${cur.identifier[0].value}` } }]));
   expect("a conditional create matching an existing issue key", r.status, 409, r.json);
   expect("a conditional create on any other search", (await req(B, "POST", "Task", dup, { "if-none-exist": `_id=${t1.id}` })).status, 403);
@@ -306,25 +388,17 @@ r = await req(A, "POST", "QuestionnaireResponse", qrBody({ status: "completed" }
 expect("no new responses to a retired version", r.status, 403, r.json);
 
 // Form requests: a fill-form Task closed by the response that answers it (form-request extension).
-const bump = async () => {
-  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-  return { k, entry: { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } } };
-};
-const fillTask = (k: number, extra: any = {}) => ({
-  resourceType: "Task", status: "ready", intent: "order", priority: "urgent", description: "Fill in: proxy test form",
-  identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
-  code: { coding: [{ system: CS_ISSUE_TYPE, code: "fill-form" }] }, owner: { reference: `Practitioner/${B}` }, requester: { reference: `Practitioner/${A}` },
+const fillTask = (extra: any = {}) => ({
+  ...newIssue({ summary: "Fill in: proxy test form", type: "fill-form", priority: "urgent", assignee: B, reporter: A }),
   input: requestInput(`${furl}|2`), ...extra,
 });
-let b0 = await bump();
-r = await req(A, "POST", "", tx([b0.entry, { resource: fillTask(b0.k, { owner: undefined }), request: { method: "POST", url: "Task" } }]));
+r = await req(A, "POST", "", tx([{ resource: fillTask({ owner: undefined }), request: { method: "POST", url: "Task" } }]));
 expect("form request without an owner is refused", r.status, 422, r.json);
-r = await req(A, "POST", "", tx([b0.entry, { resource: fillTask(b0.k, { input: requestInput(`${NS}/Questionnaire/nope-${rnd}`) }), request: { method: "POST", url: "Task" } }]));
+r = await req(A, "POST", "", tx([{ resource: fillTask({ input: requestInput(`${NS}/Questionnaire/nope-${rnd}`) }), request: { method: "POST", url: "Task" } }]));
 expect("form request for a form that does not exist is refused", r.status, 422, r.json);
-r = await req(A, "POST", "", tx([b0.entry, { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: fillTask(b0.k), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
+r = await req(A, "POST", "", tx([{ fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: fillTask(), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
 expect("ask someone to fill in a form (fill-form Task)", r.status, 200, r.json);
-const ask = r.json.entry[1].resource;
+const ask = r.json.entry[0].resource;
 const q2body = (extra: any = {}) => qrBody({ questionnaire: `${furl}|2`, status: "completed", extension: [{ url: EXT_FORM.request, valueReference: { reference: `Task/${ask.id}` } }], ...extra });
 expect("anonymous answer to a request is refused", (await req(null, "POST", "QuestionnaireResponse", q2body())).status, 403);
 // another form, same request -> refused
@@ -355,7 +429,7 @@ const mapped = {
 };
 r = await req(A, "PUT", `Questionnaire/${mid}`, mapped);
 expect("create a form that creates issues", r.status, 201, r.json);
-const counter = async () => (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger;
+const counter = async () => (await trackerOfKey("SIA")).counter;
 const c0 = await counter();
 r = await req(null, "POST", "QuestionnaireResponse", { resourceType: "QuestionnaireResponse", questionnaire: `${murl}|1`, status: "completed", item: [{ linkId: "summary", answer: [{ valueString: "Anonymous bug from proxy test" }] }, { linkId: "notes", answer: [{ valueString: "details" }] }] });
 expect("anonymous bug report", r.status, 201, r.json);
@@ -363,7 +437,8 @@ const qBug = r.json;
 const issueRef = qBug.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
 assert("the response links to the new issue (response-issue)", /^Task\/[^/]+$/.test(issueRef ?? ""), issueRef);
 const made = issueRef ? (await req(null, "GET", issueRef)).json : {};
-assert("the issue is in the mapped space with the next key", made.groupIdentifier?.value === "SIA" && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIA-${c0 + 1}` && (await counter()) === c0 + 1,
+assert("the issue is in the mapped space, in its first tracker, with the next key", made.extension?.find((e: any) => e.url === EXT.issueSpace)?.valueReference?.reference === "Group/smart-imaging-2027-01-track"
+  && made.extension?.find((e: any) => e.url === EXT.issueTracker)?.valueReference?.reference === `Basic/${SIA_T.id}` && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIA-${c0 + 1}` && (await counter()) === c0 + 1,
   `${made.identifier?.[0]?.value} counter ${c0}`);
 assert("summary, type and labels come from the mapping", made.description === "Anonymous bug from proxy test" && made.code?.coding?.[0]?.code === "bug" && made.extension?.some((e: any) => e.url === EXT.label && e.valueCoding?.code === "from-form"));
 assert("the issue links back to the response", made.extension?.some((e: any) => e.url === EXT.link && e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference === `QuestionnaireResponse/${qBug.id}`));
@@ -423,22 +498,14 @@ const SIA = "smart-imaging-2027-01-track";
   expect("remove the lead member again", r.status, 200, r.json);
 }
 {
-  // A decision issue in the track space, created as the app does (counter bump + Task POST).
-  const g = (await req(null, "GET", `Group/${SIA}`)).json;
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-  const gb = { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) };
-  const dec = {
-    resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "proxy test decision",
-    code: { coding: [{ system: CS_ISSUE_TYPE, code: "decision", display: "Decision" }] },
-    identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" },
-  };
+  // A decision issue in the track space, created as the app does (a Task POST; the proxy assigns the key).
+  const dec = newIssue({ summary: "proxy test decision", type: "decision", space: SIA });
   r = await req(A, "POST", "", tx([
-    { resource: gb, request: { method: "PUT", url: `Group/${SIA}`, ifMatch: `W/"${g.meta.versionId}"` } },
     { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0d1", resource: dec, request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("create a decision issue in a track space", r.status, 200, r.json);
-  const d = r.json.entry?.[1]?.resource;
-  const found = (await req(null, "GET", `Task?code=${encodeURIComponent(`${CS_ISSUE_TYPE}|decision`)}&group-identifier=SIA&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
+  const d = r.json.entry?.[0]?.resource;
+  const found = (await req(null, "GET", `Task?code=${encodeURIComponent(`${CS_ISSUE_TYPE}|decision`)}&space=Group/smart-imaging-2027-01-track&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
   assert("Task?code=…|decision finds it", (found.entry || []).some((e: any) => e.resource.id === d?.id));
   if (d) expect("delete the decision issue", (await req(A, "DELETE", `Task/${d.id}`)).status, 200);
 }
@@ -790,16 +857,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   let rt: { status: number; json: any };
   const rnd2 = Math.random().toString(36).slice(2, 7);
   // Fixtures, as A: an issue in SIA and an active form in SIA.
-  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
-  const bumpG = (grp: any, n2: number) => ({ ...grp, extension: grp.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: n2 }) });
-  const issueBody = (key: string, space = "SIA") => ({ resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "agent test issue", identifier: [{ system: SYS_ISSUE_KEY, value: key }], groupIdentifier: { system: SYS_SPACE_KEY, value: space } });
+  const issueBody = (space = "smart-imaging-2027-01-track") => newIssue({ summary: "agent test issue", space });
   r = await req(A, "POST", "", tx([
-    { resource: bumpG(g, k), request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a1", resource: issueBody(`SIA-${k}`), request: { method: "POST", url: "Task" } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a1", resource: issueBody(), request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("fixture: an issue", r.status, 200, r.json);
-  const ti = r.json.entry[1].resource;
+  const ti = r.json.entry[0].resource;
   const fid2 = `pt-agent-form-${rnd2}`, furl2 = `${NS}/Questionnaire/${fid2}`;
   r = await req(A, "PUT", `Questionnaire/${fid2}`, {
     resourceType: "Questionnaire", id: fid2, url: furl2, version: "1", name: "AgentTestForm", title: "Agent test form", status: "active",
@@ -808,7 +871,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   });
   expect("fixture: an active form", r.status, 201, r.json);
   const others = (await req(null, "GET", "Questionnaire?status=active&_count=50&_elements=url")).json.entry.map((e: any) => e.resource.url).filter((u: string) => u && u !== furl2);
-  const otherTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1")).json.entry[0].resource;
+  const otherTask = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1")).json.entry[0].resource;
 
   // Minting
   console.log("## Minting");
@@ -910,15 +973,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // space: scope
   console.log("## space: scope");
-  const g2 = (await req(null, "GET", "Group/smart-imaging-2027-01-track")).json;
-  const k2 = (g2.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   r = await req(null, "POST", "", tx([
-    { resource: bumpG(g2, k2), request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g2.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a2", resource: issueBody(`SIA-${k2}`), request: { method: "POST", url: "Task" } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a2", resource: issueBody(), request: { method: "POST", url: "Task" } },
   ]), { ...bearer(tSpace.token), prefer: "return=representation" });
-  expect("create an issue in its space (counter bump + Task)", r.status, 200, r.json);
-  const ts = r.json.entry?.[1]?.resource;
-  expect("create an issue in another space", (await req(null, "POST", "Task", issueBody(`PCT-x${rnd2}`, "PCT"), bearer(tSpace.token))).status, 403);
+  expect("create an issue in its space (the proxy bumps the tracker's counter)", r.status, 200, r.json);
+  const ts = r.json.entry?.[0]?.resource;
+  expect("create an issue in another space", (await req(null, "POST", "Task", issueBody("cat44-pct"), bearer(tSpace.token))).status, 403);
   expect("comment on an issue in its space", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], payload: [{ contentString: "space agent" }] }, bearer(tSpace.token))).status, 201);
   expect("comment on an issue elsewhere", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${otherTask.id}` }], payload: [{ contentString: "x" }] }, bearer(tSpace.token))).status, 403);
   {
@@ -993,15 +1053,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
   // HAPI caches identical searches for a minute; these must see the latest Provenance.
   const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
-  const g = await get("Group/smart-imaging-2027-01-track");
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   r = await req(A, "POST", "", tx([
-    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "patch test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" }, extension: [{ url: EXT.rank, valueDecimal: 1 }] }, request: { method: "POST", url: "Task" } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: newIssue({ summary: "patch test issue", rank: 1 }), request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("fixture: an issue", r.status, 200, r.json);
-  const tp = r.json.entry[1].resource;
-  r = await req(A, "POST", "Task", { resourceType: "Task", status: "draft", intent: "order", priority: "routine", description: "patch test issue 2", groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" } });
+  const tp = r.json.entry[0].resource;
+  r = await req(A, "POST", "Task", newIssue({ summary: "patch test issue 2", status: "backlog" }));
   expect("fixture: a second Task", r.status, 201, r.json);
   const tq = r.json;
 
@@ -1026,7 +1083,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   expect("a whole resource as the PATCH body", (await req(A, "PATCH", `Task/${tp.id}`, tp)).status, 415);
   expect("without an account", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 401);
   expect("PATCH a resource that doesn't exist", (await jp(A, "Task/no-such-task-xyz", [{ op: "replace", path: "/priority", value: "routine" }])).status, 404);
-  expect("conditional PATCH", (await jp(A, `Task?identifier=${SYS_ISSUE_KEY}|SIA-${k}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
+  expect("conditional PATCH", (await jp(A, `Task?identifier=${SYS_ISSUE_KEY}|${keyOfTask(tp)}`, [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
   expect("PATCH without an id (bulk)", (await jp(A, "Task", [{ op: "replace", path: "/priority", value: "routine" }])).status, 403);
   expect("PATCH an operation", (await jp(A, `Task/${tp.id}/$meta-add`, [])).status, 403);
 
@@ -1075,7 +1132,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   ]));
   expect("a transaction where one entry's test fails", r.status, 409, r.json);
   assert("…writes nothing", (await get(`Task/${tp.id}`)).meta.versionId === v0 && (await get(`Task/${tq.id}`)).description === "patch test issue 2");
-  expect("conditional PATCH inside a transaction", (await req(A, "POST", "", tx([{ resource: bin([]), request: { method: "PATCH", url: `Task?identifier=${SYS_ISSUE_KEY}|SIA-${k}` } }]))).status, 403);
+  expect("conditional PATCH inside a transaction", (await req(A, "POST", "", tx([{ resource: bin([]), request: { method: "PATCH", url: `Task?identifier=${SYS_ISSUE_KEY}|${keyOfTask(tp)}` } }]))).status, 403);
 
   console.log("## Rules run on the computed result");
   r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${tp.id}` }], payload: [{ contentString: "A's comment" }] });
@@ -1088,7 +1145,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("the author can't re-attribute or backdate it either (sender and sent are stamped)", r.status === 200 && r.json.sender.reference === `Practitioner/${A}` && r.json.sent === cA.sent, `${r.status} ${r.json?.sender?.reference} ${r.json?.sent}`);
   const gp = await get("Group/smart-imaging-2027-01-track");
   expect("patch a space's name", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("replace", "Group.name", { value: ["String", "pwned"] })])).status, 403);
-  expect("patch a space's counter up by 2", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("replace", `Group.extension.where(url = '${EXT.issueCounter}').value`, { value: ["Integer", (gp.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 2] })])).status, 403);
+  expect("patch a tracker's counter up by 2", (await fp(B, `Basic/${SIA_T.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.trackerCounter}').value`, { value: ["Integer", (await trackerOfKey("SIA")).counter + 2] })])).status, 403);
+  expect("patch a space's colour", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("replace", `Group.extension.where(url = '${EXT.projectColor}').value`, { value: ["String", gp.extension.find((e: any) => e.url === EXT.projectColor)?.valueString === "#000000" ? "#111111" : "#000000"] })])).status, 403);
   expect("patch a space's member to a non-Practitioner", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Task/sia-1" } }] })])).status, 403);
   r = await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Practitioner/u-importer" } }] })]);
   expect("patch a space: add a member (allowed)", r.status, 200, r.json);
@@ -1120,11 +1178,15 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   assert("…stamped via agent", r.json?.extension?.some((e: any) => e.url.endsWith("/agent-via") && e.valueReference?.reference === `Device/${tI.device}`));
   prov = await provFor(`Task/${tp.id}`);
   assert("…and its Provenance names the agent's Device as performer", prov[0]?.agent?.[1]?.who?.reference === `Device/${tI.device}`);
-  const otherSia = (await req(null, "GET", `Task?group-identifier=SIA&_count=2&_elements=id`)).json.entry.map((e: any) => e.resource.id).find((id: string) => id !== tp.id);
+  const otherSia = (await req(null, "GET", `Task?space=Group/smart-imaging-2027-01-track&_count=2&_elements=id`)).json.entry.map((e: any) => e.resource.id).find((id: string) => id !== tp.id);
   expect("issue token patches another issue", (await jp(null, `Task/${otherSia}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tI.token))).status, 403);
   expect("space token patches an issue in its space", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "routine" }], bearer(tS.token))).status, 200);
-  expect("space token patches an issue out of its space (judged on the result)", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/groupIdentifier/value", value: "PCT" }], bearer(tS.token))).status, 403);
-  const pct = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource.id;
+  {
+    const t = await get(`Task/${tp.id}`);
+    const ix = t.extension.findIndex((e: any) => e.url === EXT.issueSpace);
+    expect("space token patches an issue out of its space (judged on the result)", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: `/extension/${ix}/valueReference/reference`, value: "Group/cat44-pct" }], bearer(tS.token))).status, 403);
+  }
+  const pct = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1&_elements=id")).json.entry[0].resource.id;
   expect("space token patches an issue in another space", (await jp(null, `Task/${pct}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tS.token))).status, 403);
   if (tF?.token) expect("form token patches an issue", (await jp(null, `Task/${tp.id}`, [{ op: "replace", path: "/priority", value: "stat" }], bearer(tF.token))).status, 403);
 
@@ -1259,8 +1321,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   // Token scopes
   console.log("## Subscriptions with agent tokens");
   const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Subscription test", expiresInDays: 1 }) })).json());
-  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
-  const pctTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource;
+  const siaTask = (await req(null, "GET", "Task?space=Group/smart-imaging-2027-01-track&_count=1&_elements=id")).json.entry[0].resource;
+  const pctTask = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1&_elements=id")).json.entry[0].resource;
   const anyForm = (await req(null, "GET", "Questionnaire?status=active&_count=2&_elements=url")).json.entry.map((e: any) => e.resource.url);
   const tI = await mint(`issue:${siaTask.id}`), tS = await mint("space:smart-imaging-2027-01-track"), tF = await mint(`form:${anyForm[0]}`);
   r = await create(null, sub("object-activity", [`focus=Task/${siaTask.id}`]), bearer(tI.token));
@@ -1335,8 +1397,8 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
   const pm = (as: string | null, body: any, headers: Record<string, string> = {}) => req(as, "POST", "$process-message", body, headers);
   const msg = (subject: string, x: any = {}) => presenceBundle({ subject, session: "test-proxy-session", state: "viewing", ...x });
-  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
-  const pctTask = (await req(null, "GET", "Task?group-identifier=PCT&_count=1&_elements=id")).json.entry[0].resource;
+  const siaTask = (await req(null, "GET", "Task?space=Group/smart-imaging-2027-01-track&_count=1&_elements=id")).json.entry[0].resource;
+  const pctTask = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1&_elements=id")).json.entry[0].resource;
   // What changed in HAPI since the start, by type (Subscriptions excluded: tabs and the sweeper
   // change those). HAPI caches type-level _history counts, so this searches _lastUpdated instead.
   const TYPES = ["Task", "Communication", "Basic", "Group", "Questionnaire", "QuestionnaireResponse", "Practitioner", "Device", "Provenance", "MessageHeader", "Bundle"];
@@ -1520,7 +1582,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // Token scope: a token must cover the page (same rules as writing its draft).
   const mint = async (scope: string) => (await (await fetch(`${ORIGIN}/auth/agent-tokens`, { method: "POST", headers: { "content-type": "application/json", "x-stoke-acting-as": A }, body: JSON.stringify({ scope, label: "Doc test", expiresInDays: 1 }) })).json());
-  const siaTask = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  const siaTask = (await req(null, "GET", "Task?space=Group/smart-imaging-2027-01-track&_count=1&_elements=id")).json.entry[0].resource;
   const tS = await mint("space:smart-imaging-2027-01-track"), tO = await mint("space:cat44-pct"), tI = await mint(`issue:${siaTask.id}`);
   expect("space token of the page's space: may co-edit", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tS.token))).status, 200);
   expect("space token of another space: refused", (await pm(null, dm("update", { update: typed("."), session: "test-proxy-agent" }), bearer(tO.token))).status, 403);
@@ -1533,7 +1595,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   let limited = 0;
   for (let i = 0; i < 260 && !limited; i++) { const x = await pm(X, dm("awareness", { session: "test-proxy-rate", update: awareness("x") })); if (x.status === 429) limited = i + 1; else if (x.status !== 200) break; }
   assert("doc messages are rate limited per account (a burst of 200 for typing)", limited > 150 && limited <= 202, `number ${limited} in a burst was refused`);
-  const siaT = (await req(null, "GET", "Task?group-identifier=SIA&_count=1&_elements=id")).json.entry[0].resource;
+  const siaT = (await req(null, "GET", "Task?space=Group/smart-imaging-2027-01-track&_count=1&_elements=id")).json.entry[0].resource;
   expect("…while presence from the same account still goes through (its own allowance)", (await pm(X, presenceBundle({ subject: `Task/${siaT.id}`, session: "test-proxy-rate", state: "viewing" }))).status, 200);
   let pLimited = 0;
   for (let i = 0; i < 45 && !pLimited; i++) { const x = await pm(X, presenceBundle({ subject: `Task/${siaT.id}`, session: "test-proxy-rate", state: "viewing" })); if (x.status === 429) pLimited = i + 1; }
@@ -1592,15 +1654,12 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const img = (contentType: string, data: string, ctx: string) => ({ resourceType: "Binary", contentType, securityContext: { reference: ctx }, data });
 
   // Fixtures, as A: an issue in SIA; a PCT issue for "another space".
-  const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
-  const k = (g.extension.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0) + 1;
   r = await req(A, "POST", "", tx([
-    { resource: { ...g, extension: g.extension.filter((e: any) => e.url !== EXT.issueCounter).concat({ url: EXT.issueCounter, valueInteger: k }) }, request: { method: "PUT", url: "Group/smart-imaging-2027-01-track", ifMatch: `W/"${g.meta.versionId}"` } },
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8b001", resource: { resourceType: "Task", status: "ready", intent: "order", priority: "routine", description: "image test issue", identifier: [{ system: SYS_ISSUE_KEY, value: `SIA-${k}` }], groupIdentifier: { system: SYS_SPACE_KEY, value: "SIA" } }, request: { method: "POST", url: "Task" } },
+    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8b001", resource: newIssue({ summary: "image test issue" }), request: { method: "POST", url: "Task" } },
   ]), { prefer: "return=representation" });
   expect("fixture: an issue", r.status, 200, r.json);
-  const it = r.json.entry[1].resource;
-  const pct = (await req(null, "GET", "Task?group-identifier=PCT&_count=1")).json.entry[0].resource;
+  const it = r.json.entry[0].resource;
+  const pct = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1")).json.entry[0].resource;
   const ctx = `Task/${it.id}`;
 
   console.log("## Uploads");

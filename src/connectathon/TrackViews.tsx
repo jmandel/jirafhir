@@ -76,11 +76,11 @@ const names = (ids: string[]) => {
 };
 
 function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle; reload: () => void }) {
-  const issues = useStore((s) => s.data[space.key]?.issues);
+  const issues = useStore((s) => s.data[space.id]?.issues);
   const [signup, setSignup] = useState(false);
   const page = t.page;
   const v = page ? trackPageView(page) : undefined;
-  const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && i.column !== "done").length;
+  const openDecisions = [...(issues?.values() ?? [])].filter((i) => i.type === "decision" && !i.done).length;
   const signedUp = participantCount(t.participants);
   const signUp = async () => { if (await requireAccount()) setSignup(true); };
   const leads = t.leads;

@@ -5,7 +5,7 @@
 //   real resource)  4. Rules that apply  5. Auth  6. How to verify.
 // No invented example values: every value is from the object, or an <angle-bracket> slot that
 // names what goes there.
-import { COLUMNS, CS_COLUMN, CS_LABEL, CS_RESOLUTION, EXT, PRIORITIES, RESOLUTIONS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
+import { CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
 import type { Compiled } from "../query";
@@ -300,17 +300,21 @@ export interface IssuePromptInput {
   summary: string;
   /** Extra lines for the goal, e.g. for a form request or a decision. */
   goalExtra?: string;
+  /** Its tracker (workflow states, resolutions) and the key of the space that owns it. */
+  tracker?: Tracker;
+  spaceKey?: string;
 }
 export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const t = x.task, f = fhirBase(c), v = t.meta?.versionId;
   const column = t.businessStatus?.coding?.[0]?.code;
-  const statusMap = COLUMNS.map((col) => `${col.id} (${col.name}) → status ${col.taskStatus}`).join("; ");
+  const tr = x.tracker;
+  const statusMap = (tr?.states ?? []).map((s) => `${s.code} (${s.name}) → status ${s.taskStatus}${s.category === "done" ? " (or the resolution's)" : ""}`).join("; ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
-    section: "issues", writes: true,
-    about: `The issue ${x.key}, “${x.summary}”${t.groupIdentifier?.value ? ` in the space ${t.groupIdentifier.value}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task.`,
+    section: "issues", writes: !tr?.readOnly,
+    about: `The issue ${x.key}, “${x.summary}”${tr ? ` in the tracker ${tr.name} (${tr.key})` : ""}${x.spaceKey ? `, owned by the space ${x.spaceKey}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task.${tr?.readOnly ? ` ${tr.key} is mirrored from ${tr.source ?? "elsewhere"}: read it here, but change it and comment on it there.` : ""}`,
     state: [
-      `Column ${column ?? "?"} (Task.status ${t.status ?? "?"}), priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"}, version ${v}`,
+      `State ${column ?? "?"} (Task.status ${t.status ?? "?"}), priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"}, version ${v}`,
       `Assignee ${t.owner?.reference ?? "none"}; reporter ${t.requester?.reference ?? "unknown"}`,
       ...(t.lastModified ? [`Last changed ${t.lastModified}`] : []),
     ],
@@ -318,7 +322,8 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
     here: `Task/${t.id}`,
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
-      `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, column ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
+      `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
+      ...(tr ? [`Its tracker (workflow, types, fields): ${f}/Basic/${tr.id}`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
     ],
@@ -328,12 +333,12 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
       request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" }),
       patchRequest(c, `${f}/Task/${t.id}`, [
-        { op: "test", path: "/businessStatus/coding/0/code", value: column ?? "<column as read>" },
+        { op: "test", path: "/businessStatus/coding/0/code", value: column ?? "<state as read>" },
         { op: "test", path: "/status", value: t.status ?? "<status as read>" },
-        { op: "replace", path: "/businessStatus", value: { coding: [{ system: CS_COLUMN, code: "<column>" }] } },
-        { op: "replace", path: "/status", value: "<the status for that column>" },
+        { op: "replace", path: "/businessStatus", value: { coding: [{ system: CS_STATE, code: "<state>" }] } },
+        { op: "replace", path: "/status", value: "<the Task.status for that state>" },
       ], "5. Change the status (one PATCH; the tests hold the values you read):"),
-      `Columns and their status: ${statusMap}. Won't do / Duplicate / Cannot reproduce: column done, status cancelled, and add /statusReason {"coding": [{"system": "${CS_RESOLUTION}", "code": ${RESOLUTIONS.filter((r) => r.id !== "done").map((r) => `"${r.id}"`).join(" | ")}}]}.`,
+      `States and their Task.status: ${statusMap || "see the tracker"}.${tr?.resolutions.length ? ` A done state also takes /statusReason {"coding": [{"system": "${CS_RESOLUTION}", "code": ${tr.resolutions.map((r) => `"${r.code}"`).join(" | ")}}]}, and its Task.status is that resolution's (${tr.resolutions.map((r) => `${r.code} → ${r.taskStatus}`).join(", ")}).` : ""}`,
       patchRequest(c, `${f}/Task/${t.id}`, [
         { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
         { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
@@ -357,7 +362,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
       "Only a comment's author may edit or delete it.",
       `To show an image in the description or a comment: POST it as a Binary with securityContext Task/${t.id}, then write ![<alt>](/fhir/Binary/<id>) (${sectionUrl(c.origin, "images")}).`,
-      `Keep identifier (${x.key}) and groupIdentifier (${t.groupIdentifier?.value ?? "the space key"}) as they are.`,
+      `Keep the identifier (${x.key}) and the tracker extension as they are; the space (${EXT.issueSpace}) changes only to move the issue to another space.`,
     ],
     verify: [
       `GET ${f}/Task/${t.id}: the version went up and has your changes.`,
@@ -393,7 +398,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: cat ? "connectathon" : "spaces", writes: true,
-    about: `The ${kind} “${x.name}” (${x.key}). A space is a Group; its issues are Tasks whose groupIdentifier is ${x.key}.`,
+    about: `The ${kind} “${x.name}” (${x.key}). A space is a Group; its issues are Tasks whose ${EXT.issueSpace} extension points at Group/${g.id}, in whichever trackers they belong to.`,
     state: x.state,
     subscribe: { topic: "space-activity", filters: [`space=${x.key}`], what: `anything in the ${kind} ${x.key}` },
     here: `Group/${g.id}`,
@@ -405,9 +410,9 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     ],
     requests: [
       ...(x.page ? pageRequests(c, { page: x.page }) : []),
-      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
-      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_summary=count`, { note: "How many issues in all:" }),
-      request(c, "GET", `${f}/Task?group-identifier=${encodeURIComponent(x.key)}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
+      request(c, "GET", `${f}/Task?space=Group/${g.id}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
+      request(c, "GET", `${f}/Task?space=Group/${g.id}&_summary=count`, { note: "How many issues in all:" }),
+      request(c, "GET", `${f}/Task?space=Group/${g.id}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
       request(c, "GET", `${f}/Basic?subject=Group/${g.id}&sprint-state=active`, { note: "Its active sprint:" }),
       ...(x.forms?.length
         ? [`Its forms:\n${x.forms.map((fm) => `   - “${fm.title}”${fm.purpose ? ` (${fm.purpose})` : ""}: ${f}/Questionnaire/${fm.id}${fm.url ? `; responses: ${f}/QuestionnaireResponse?questionnaire=${encodeURIComponent(fm.url)}` : ""}`).join("\n")}`]

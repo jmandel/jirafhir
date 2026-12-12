@@ -8,10 +8,10 @@
 // history, Provenance, the FHIR view, and to be linkable from issues.
 import React from "react";
 import {
-  COLUMNS, ISSUE_TYPES, PRIORITIES, PROFILE_ISSUE, resolutionName, taskToIssue, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
-  type Issue, type IssueLink, type Space,
+  CS_KIND, PRIORITIES, PROFILE_ISSUE, PROFILE_TRACKER, basicToTracker, resolutionName, stateName, statusLabel, taskToIssue, typeName, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
+  type Issue, type IssueLink, type Space, type Tracker,
 } from "./model";
-import { getState } from "./store";
+import { getState, spaceById, trackerById } from "./store";
 import { StatusLozenge, TypeIcon, fmtDate } from "./ui";
 
 /** Ids of the kinds this round knows about. Forms and form responses are built by stream F/I. */
@@ -95,13 +95,15 @@ export function fallbackKind(resourceType: string): Kind<any> {
 }
 
 // ---------- issues: Task with the issue profile ----------
-const statusName = (i: Issue) => (i.column === "done" && i.resolution && i.resolution !== "done" ? resolutionName(i.resolution)! : COLUMNS.find((c) => c.id === i.column)!.name);
+const statusName = (i: Issue) => statusLabel(trackerById(i.tracker), i);
 
 /** Changes between consecutive Task versions, as "X changed the Status". */
 function issueDiff(a: Issue, b: Issue): Change[] {
   const s = getState();
+  const tr = trackerById(b.tracker, s);
   const user = (id?: string) => (id ? s.users.get(id)?.name ?? id : undefined);
   const data = s.data[b.space];
+  const spaceName = (id?: string) => (id ? s.spaces.find((x) => x.id === id)?.name ?? id : undefined);
   const sprint = (id?: string) => (id ? data?.sprints.find((x) => x.id === id)?.name ?? id : undefined);
   const issue = (id?: string) => (id ? data?.issues.get(id)?.key ?? id : undefined);
   const out: Change[] = [];
@@ -111,11 +113,14 @@ function issueDiff(a: Issue, b: Issue): Change[] {
     const added = ys.filter((y) => !xs.includes(y)), removed = xs.filter((x) => !ys.includes(x));
     if (added.length || removed.length) out.push({ field, added, removed });
   };
-  add(a.column === "done" && b.column === "done" ? "Resolution" : "Status", statusName(a), statusName(b));
+  add("Status", stateName(tr, a.status), stateName(tr, b.status));
+  add("Resolution", resolutionName(tr, a.resolution), resolutionName(tr, b.resolution));
+  add("Space", spaceName(a.space), spaceName(b.space));
   add("Summary", a.summary, b.summary);
   add("Assignee", user(a.assignee), user(b.assignee));
   add("Priority", PRIORITIES.find((p) => p.id === a.priority)?.name, PRIORITIES.find((p) => p.id === b.priority)?.name);
-  add("Type", ISSUE_TYPES.find((t) => t.id === a.type)?.name, ISSUE_TYPES.find((t) => t.id === b.type)?.name);
+  add("Type", typeName(tr, a.type), typeName(tr, b.type));
+  for (const f of tr?.fields ?? []) add(f.name, (a.fields[f.key] ?? []).join(", "), (b.fields[f.key] ?? []).join(", "));
   add("Sprint", sprint(a.sprint), sprint(b.sprint));
   add("Story points", a.points, b.points);
   list("Labels", a.labels, b.labels);
@@ -134,7 +139,9 @@ function issueRows(i: Issue, t: any): FieldRow[] {
   const show = (v: any) => (v == null || v === "" || (Array.isArray(v) && !v.length) ? "—" : typeof v === "string" ? v : JSON.stringify(v));
   const rows: [string, string, string][] = [
     ["Key", "Task.identifier (issue-key)", show(t.identifier?.find((x: any) => x.system?.endsWith("issue-key"))?.value)],
-    ["Space", "Task.groupIdentifier", show(t.groupIdentifier?.value)],
+    ["Tracker", "extension: issue-tracker", show(ext("/issue-tracker")[0]?.valueReference?.reference)],
+    ["Space", "extension: issue-space", show(ext("/issue-space")[0]?.valueReference?.reference)],
+    ["Fields", "extension: issue-field (×n: key, value, index)", show(Object.entries(i.fields).map(([k, v]) => `${k}: ${v.join(", ")}`).join("; "))],
     ["Summary", "Task.description", show(t.description)],
     ["Description", "Task.note[0].text", t.note?.[0]?.text ? `${t.note[0].text.length} characters of Markdown` : "—"],
     ["Status", "Task.businessStatus + Task.status", `${show(t.businessStatus?.coding?.[0]?.code)} / ${show(t.status)}`],
@@ -166,9 +173,9 @@ export const ISSUE_KIND: Kind<Issue> = {
   key: (i) => i.key,
   title: (i) => i.summary,
   href: (i) => `/browse/${i.key}`,
-  space: (i) => i.space,
-  icon: (i) => <TypeIcon type={i.type} />,
-  status: { name: statusName, badge: (i) => <StatusLozenge column={i.column} resolution={i.resolution} />, done: (i) => i.column === "done" },
+  space: (i) => spaceById(i.space)?.key,
+  icon: (i) => <TypeIcon type={i.type} tracker={i.tracker} />,
+  status: { name: statusName, badge: (i) => <StatusLozenge issue={i} />, done: (i) => i.done },
   people: [
     { label: "Assignee", element: "Task.owner", of: (i) => i.assignee },
     { label: "Reporter", element: "Task.requester", of: (i) => i.reporter },
@@ -218,11 +225,39 @@ export const SPACE_KIND: Kind<Space> = {
       { field: "Lead", element: "extension: project-lead", value: s.lead ? `Practitioner/${s.lead}` : "—" },
       { field: "Description", element: "extension: project-description", value: s.description ? `${s.description.length} characters of Markdown` : "—" },
       { field: "Colour", element: "extension: project-color", value: s.color },
-      { field: "Issue counter", element: "extension: issue-counter", value: String(s.counter) },
+      { field: "Trackers", element: "extension: space-tracker (×n, in order)", value: s.trackers.length ? s.trackers.map((t) => `Basic/${t}`).join(", ") : "—" },
     ],
-    queries: (s) => [{ label: "Issues", query: `Task?group-identifier=${s.key}` }, { label: "Sprints", query: `Basic?subject=Group/${s.id}` }],
+    queries: (s) => [{ label: "Issues", query: `Task?space=Group/${s.id}` }, { label: "Sprints", query: `Basic?subject=Group/${s.id}` }],
   },
   activity: { comments: true, who: () => undefined, created: (s) => s.raw?.meta?.lastUpdated },
   views: [],
 };
 registerKind(SPACE_KIND);
+
+// ---------- trackers: Basic with code tracker ----------
+export const TRACKER_KIND: Kind<Tracker> = {
+  id: "tracker", name: "Tracker", plural: "Trackers", resourceType: "Basic", profile: PROFILE_TRACKER,
+  matches: (r) => r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "tracker"),
+  parse: basicToTracker,
+  key: (t) => t.key,
+  title: (t) => t.name,
+  href: (t) => `/t/${t.key}`,
+  space: () => undefined,
+  fhir: {
+    rows: (t) => [
+      { field: "Key prefix", element: "Basic.identifier (tracker-key)", value: t.key },
+      { field: "Name", element: "Basic.code.text", value: t.name },
+      { field: "Counter", element: "extension: tracker-counter", value: String(t.counter) },
+      { field: "States", element: "extension: tracker-state (×n: code, name, category, taskStatus, column)", value: t.states.map((s) => s.name).join(", ") },
+      { field: "Resolutions", element: "extension: tracker-resolution (×n)", value: t.resolutions.map((r) => r.name).join(", ") || "—" },
+      { field: "Types", element: "extension: tracker-type (×n)", value: t.types.map((x) => x.name).join(", ") },
+      { field: "Fields", element: "extension: tracker-field (×n: key, name, type, multiple, option)", value: t.fields.map((f) => f.name).join(", ") || "—" },
+      { field: "Source", element: "extension: tracker-source", value: t.source ?? "—" },
+      { field: "Read-only", element: "extension: tracker-read-only", value: t.readOnly ? "yes" : "no" },
+    ],
+    queries: (t) => [{ label: "Issues", query: `Task?tracker=Basic/${t.id}&_sort=-_lastUpdated` }, { label: "Spaces using it", query: `Group?tracker=Basic/${t.id}` }],
+  },
+  activity: { comments: false, who: () => undefined, created: (t) => t.raw?.meta?.lastUpdated },
+  views: [],
+};
+registerKind(TRACKER_KIND);

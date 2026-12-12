@@ -9,7 +9,7 @@ import design from "../../docs/fhir-design.md" with { type: "text" };
 import { SEARCH_PARAMS } from "../../scripts/search-params";
 import { FIELDS } from "../querySuggest";
 import { compileQuery } from "../query";
-import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../model";
+import { CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, STOKE_WORKFLOW, SYS_ISSUE_KEY, SYS_SOURCE, SYS_SPACE_KEY, SYS_TRACKER_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
 import { CS_SPACE_KIND } from "../connectathon/model";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
@@ -90,12 +90,17 @@ async function connectathonSpaces(ctx: LlmsContext): Promise<string> {
 }
 
 function queryExamples(): string {
-  const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase() };
+  // Example names only: the compiled URLs show the shape (ids stand in for the real tracker and space ids).
+  const sia = { ...STOKE_WORKFLOW, id: "<SIA tracker id>", key: "SIA", name: "SMART Imaging Access", counter: 0, readOnly: false };
+  const fhirT = { id: "<FHIR tracker id>", key: "FHIR", name: "FHIR", counter: 0, readOnly: true, states: [{ code: "triaged", name: "Triaged", category: "indeterminate" as const, taskStatus: "in-progress" }, { code: "applied", name: "Applied", category: "done" as const, taskStatus: "completed" }],
+    resolutions: [], types: [], fields: [{ key: "workgroup", name: "Work Group", type: "choice" as const, multiple: false }] };
+  const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase(), trackers: [sia, fhirT], spaceIdByKey: (k: string) => `<${k} space id>` };
   const examples = [
-    `type = Bug AND status != Done ORDER BY priority, updated DESC`,
-    `project = SIA AND type = Decision AND status != Done ORDER BY key`,
-    `status in ("In Progress", "In Review") ORDER BY updated DESC`,
-    `(project = SIA AND status = "In Review") OR text ~ "DICOMweb"`,
+    `type = Bug AND done = false ORDER BY priority, updated DESC`,
+    `tracker = SIA AND type = Decision AND done = false ORDER BY key`,
+    `space = FHIRI AND status in ("In Progress", "In Review") ORDER BY updated DESC`,
+    `tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied`,
+    `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"`,
   ];
   return examples.map((q) => {
     try {
@@ -123,7 +128,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
-- Issue = Task (identifier = key like SIA-3, groupIdentifier = space key). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
+- Issue = Task (identifier = key like SIA-3; extension issue-tracker → its tracker, a Basic that owns the key prefix, workflow and fields; extension issue-space → the space that owns it). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
 - Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIA-3
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
@@ -170,13 +175,16 @@ PATCH (JSON Patch or FHIRPath Patch) is applied by the proxy to the current vers
 
 Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not allowed), 409 (stale If-Match, or a PATCH whose \`test\` failed: issue[0].expression names the path; re-read and decide), 415 (a PATCH body that is neither a JSON Patch nor a FHIRPath Patch), 422 (invalid reference, or a patch path that doesn't resolve), 428 (an agent PUT without If-Match).`,
 
-    issues: `An issue is a Task with the issue profile (${f}/StructureDefinition/issue).
+    issues: `An issue is a Task with the issue profile (${f}/StructureDefinition/issue). It belongs to a tracker and is owned by a space:
+- Its tracker (extension ${EXT.issueTracker} → Basic/<id>, never changes) is a Basic with code ${CS_KIND}|tracker and identifier ${SYS_TRACKER_KEY}|<PREFIX>: the key prefix (issue keys are <PREFIX>-<n>), the workflow (${EXT.trackerState}: code, name, category new/indeterminate/done, the Task.status it is written as, board column), resolutions, issue types and custom fields. All trackers: GET ${f}/Basic?code=${CS_KIND}|tracker. A tracker with ${EXT.trackerReadOnly} = true is a mirror (HL7 Jira): its issues and their comments are read-only here; discuss them at the URL in the issue's ${SYS_SOURCE} identifier.
+- Its space (extension ${EXT.issueSpace} → Group/<id>) may change: moving an issue to another space is a PATCH of that extension.
 - Read one: GET ${f}/Task?identifier=${SYS_ISSUE_KEY}|<KEY-n> (or GET ${f}/Task/<id>). Note the \`meta.versionId\`.
-- A space's issues: GET ${f}/Task?group-identifier=<space key>
-- Change status: set \`businessStatus.coding[0].code\` (system ${NS}/CodeSystem/workflow-column) to backlog, todo, inprogress, review or done, and mirror it into \`status\` (draft, ready, in-progress, in-progress, completed). A Done issue that was not done is \`status\` cancelled with the reason in \`statusReason\` (system ${NS}/CodeSystem/resolution: wontdo, duplicate, cannotreproduce).
+- A space's issues: GET ${f}/Task?space=Group/<id>; a tracker's: GET ${f}/Task?tracker=Basic/<id>; a custom field: GET ${f}/Task?field=${NS}/field/<field key>|<value, lower case, words joined by hyphens>
+- Change status: set \`businessStatus.coding[0]\` (system ${CS_STATE}) to one of the tracker's state codes, and \`status\` to the Task.status that state is written as (for a done state: the resolution's, with the resolution in \`statusReason\`, system ${CS_RESOLUTION}). The proxy refuses a state, resolution, type or field the tracker does not have, and a Task.status that does not match.
+- Custom fields: one ${EXT.issueField} extension per value, with parts key (valueCode), value (typed) and index (valueCoding ${NS}/field/<key>|<token>, what the \`field\` search parameter finds).
 - Change fields: PATCH ${f}/Task/<id> with \`Content-Type: application/json-patch+json\` and a JSON Patch: first a \`test\` of each field you change, with the value you read, then the change. Example (priority from Medium to High):
   [{"op": "test", "path": "/priority", "value": "urgent"}, {"op": "replace", "path": "/priority", "value": "asap"}]
-  Status: [{"op": "test", "path": "/businessStatus/coding/0/code", "value": "<column you read>"}, {"op": "test", "path": "/status", "value": "<status you read>"}, {"op": "replace", "path": "/businessStatus", "value": {"coding": [{"system": "${NS}/CodeSystem/workflow-column", "code": "<column>"}]}}, {"op": "replace", "path": "/status", "value": "<its status>"}]
+  Status: [{"op": "test", "path": "/businessStatus/coding/0/code", "value": "<state you read>"}, {"op": "test", "path": "/status", "value": "<status you read>"}, {"op": "replace", "path": "/businessStatus", "value": {"coding": [{"system": "${CS_STATE}", "code": "<state>"}]}}, {"op": "replace", "path": "/status", "value": "<its Task.status>"}]
   Description: test and replace /note/0/text. Assignee: /owner ({"reference": "Practitioner/<id>"}; \`add\` it when the issue has none).
   No If-Match is needed: the proxy reads the current version, applies your patch, runs the write rules on the result and saves it with If-Match on that version (re-reading and re-applying by itself if someone saves at the same moment). If you send If-Match anyway, it must be the current version.
   409 means a \`test\` failed: someone changed that field since you read it. OperationOutcome.issue[0].expression is the path (e.g. /priority) and the diagnostics say what it is now. Nothing was saved. Re-read, tell the person who changed what, and re-send only if your change should still apply. Other people's edits to other fields never cause a 409.
@@ -185,9 +193,9 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - Whole-resource PUT ${f}/Task/<id> with \`If-Match: W/"<versionId>"\` still works, but a 409 then means anyone saved anything first; prefer PATCH.
 - Several issues at once: a transaction Bundle with PATCH entries (request.method PATCH, resource = a Parameters FHIRPath Patch, or a Binary with contentType application/json-patch+json and data = the base64 JSON Patch). All or nothing.
 - Restore an earlier version: PUT ${f}/Task/<id> with header \`X-Stoke-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
-- Create (needs a space or account scope): one transaction that PUTs the space's Group with the \`${EXT.issueCounter}\` extension bumped by one (ifMatch its version) and POSTs the Task with identifier <KEY>-<new counter> (ifNoneExist on that identifier).
+- Create (needs a space or account scope): POST ${f}/Task with the tracker and space extensions, a state, type and priority, and no key: the proxy takes the next number from the tracker's counter (in the same transaction, under If-Match) and stamps the identifier <PREFIX>-<n>. A read-only tracker takes no new issues.
 - History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id>
-- Issue types (Task.code, ${CS_ISSUE_TYPE}): epic, story, task, bug, improvement, sub-task, fill-form (a form request), decision (Connectathon decision items).`,
+- Issue types (Task.code, ${CS_ISSUE_TYPE}) are the tracker's: Stoke's own trackers have epic, story, task, bug, improvement, subtask, fill-form (a form request) and decision (Connectathon decision items).`,
 
     comments: `A comment is a Communication: \`status\` completed, \`partOf\` [{reference: "Task/<id>"}] (or any other resource), \`payload\` [{contentString: "<Markdown>"}], \`recipient\` = each @-mentioned Practitioner.
 - List: GET ${f}/Communication?part-of=Task/<id>&_sort=sent&_include=Communication:sender
@@ -240,12 +248,12 @@ curl -s -H 'Accept: application/fhir+json' '${f}/Composition/<id>'
 curl -s -X PUT '${f}/Composition/<id>-draft' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d @draft.json
 curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft versionId>"' -H 'Authorization: Bearer <TOKEN>'`,
 
-    spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners and extensions for description, lead, colour and the issue counter.
+    spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners, extensions for description, lead and colour, and ${EXT.spaceTracker} → each tracker it uses, in order (the first is where its new issues go by default). A space's key is not an issue-key prefix: those belong to trackers.
 - All spaces: GET ${f}/Group?identifier=${SYS_SPACE_KEY}|
-- Its issues: GET ${f}/Task?group-identifier=<KEY>; open ones: &status:not=completed,cancelled
+- Its issues (across trackers): GET ${f}/Task?space=Group/<id>; open ones: &status:not=completed,cancelled
 - Its sprints: GET ${f}/Basic?code=${CS_KIND}|sprint&subject=Group/<id>
 - Its forms: Questionnaires whose useContext.valueReference is Group/<id> (R4 has no search parameter for it: GET ${f}/Questionnaire?_sort=-_lastUpdated&_count=200 and filter).
-- Spaces can't be created or deleted through the API; an update may only bump the issue counter by one or change members.`,
+- Spaces can't be created or deleted through the API; an update may only change members or the trackers it uses.`,
 
     "search-params": `Custom SearchParameters this server defines (scripts/search-params.ts):
 ${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}. Expression: ${p.expression}`).join("\n")}`,

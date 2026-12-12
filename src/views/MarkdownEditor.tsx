@@ -74,7 +74,7 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
       .filter((i) => !trigger.q || i.key.toLowerCase().includes(trigger.q) || i.summary.toLowerCase().includes(trigger.q))
       .sort((a, b) => Number(a.space !== space) - Number(b.space !== space) || Number(!a.key.toLowerCase().startsWith(trigger.q)) - Number(!b.key.toLowerCase().startsWith(trigger.q)) || b.rank - a.rank)
       .slice(0, 8)
-      .map((i) => ({ insert: `${i.key} `, node: <><TypeIcon type={i.type} /> <b className="mono">{i.key}</b> <span className="ellipsis">{i.summary}</span></> }));
+      .map((i) => ({ insert: `${i.key} `, node: <><TypeIcon type={i.type} tracker={i.tracker} /> <b className="mono">{i.key}</b> <span className="ellipsis">{i.summary}</span></> }));
   }, [trigger, dismissed, users, data, space]);
   useEffect(() => setHi(0), [trigger?.from, trigger?.q]);
 

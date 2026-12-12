@@ -10,6 +10,7 @@ import type { EditorVocab } from "./editor";
 
 export function useEditorVocab(fromTemplate?: string): EditorVocab | undefined {
   const spaces = useStore((s) => s.spaces);
+  const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   const [loaded, setLoaded] = useState<Pick<EditorVocab, "templates" | "forms" | "pages">>();
   useEffect(() => {
@@ -36,8 +37,9 @@ export function useEditorVocab(fromTemplate?: string): EditorVocab | undefined {
   return useMemo(() => loaded && {
     ...loaded,
     spaces: spaces.map((s) => ({ key: s.key, name: s.name })),
+    trackers,
     users: [...users.values()].map((u) => ({ id: u.id, name: u.name, login: u.login })),
     ownTemplate: /^Composition\/([^/]+)\//.exec(fromTemplate ?? "")?.[1],
     helpHref: "/help/pages",
-  }, [loaded, spaces, users, fromTemplate]);
+  }, [loaded, spaces, trackers, users, fromTemplate]);
 }

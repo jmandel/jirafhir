@@ -32,7 +32,7 @@ const pageText = (c: any): string => [c.title, ...(c.section || []).flatMap(func
 
 /** An issue as a hit: key and summary, a snippet of its description. */
 export const issueHit = (i: Issue, q: string): Hit => ({
-  kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.column === "done",
+  kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.done,
 });
 
 /** Run every search for `q` (at least 2 characters) in parallel; `per` results per kind. */

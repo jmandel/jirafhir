@@ -1,6 +1,6 @@
 // The custom SearchParameters Stoke relies on, published by conformance.ts.
 // HAPI indexes a resource when it is written, so adding one to a loaded server needs a reindex.
-import { CS_COLUMN, EXT, NS } from "../src/model";
+import { EXT, NS } from "../src/model";
 import { EXT_PAGE } from "../src/wiki/model";
 import { EXT_PROP } from "../src/blocks/properties";
 import { EXT_ACTION } from "../src/blocks/checklist";
@@ -12,14 +12,20 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "task-summary", base: "Task", code: "summary", type: "string", expression: "Task.description", description: "Issue summary text" },
   { id: "task-note", base: "Task", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
   { id: "task-label", base: "Task", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
-  { id: "task-resolution", base: "Task", code: "resolution", type: "token", expression: "Task.statusReason", description: "Resolution of a Done issue (done, wontdo, duplicate, cannotreproduce)" },
+  { id: "task-resolution", base: "Task", code: "resolution", type: "token", expression: "Task.statusReason", description: "How the issue was resolved (a code of its tracker's resolutions)" },
+  // Trackers and spaces are separate (docs/fhir-design.md): an issue's tracker gives its key prefix and workflow, its space owns it.
+  { id: "task-tracker", base: "Task", code: "tracker", type: "reference", expression: `Task.extension('${EXT.issueTracker}').value`, target: ["Basic"], description: "The tracker the issue belongs to (key prefix, workflow, fields)" },
+  { id: "task-space", base: "Task", code: "space", type: "reference", expression: `Task.extension('${EXT.issueSpace}').value`, target: ["Group"], description: "The space that owns the issue" },
+  { id: "task-field", base: "Task", code: "field", type: "token", expression: `Task.extension('${EXT.issueField}').extension('index').value`, description: "A custom field as key|value (value lower case, words joined by hyphens; dates as YYYY-MM-DD), e.g. field=<base>/field/workgroup|fhir-infrastructure, <base> being https://stoke.exe.xyz/fhir" },
+  { id: "group-tracker", base: "Group", code: "tracker", type: "reference", expression: `Group.extension('${EXT.spaceTracker}').value`, target: ["Basic"], description: "A tracker the space uses" },
   { id: "task-link-target", base: "Task", code: "link-target", type: "reference", expression: `Task.extension('${EXT.link}').extension('target').value`, description: "What this issue links to (blocks, relates to, duplicates): another issue or any other resource; search it to find inward links" },
   { id: "task-due", base: "Task", code: "due", type: "date", expression: "Task.restriction.period.end", description: "Due date" },
   { id: "task-rank", base: "Task", code: "rank", type: "number", expression: `Task.extension('${EXT.rank}').value`, description: "Backlog order" },
   // Token sorts are alphabetical (asap < routine < stat < urgent), so ORDER BY priority and
   // status sort on these numbers instead.
   { id: "task-priority-order", base: "Task", code: "priority-order", type: "number", expression: "Task.priority.select(iif($this = 'stat', 1, iif($this = 'asap', 2, iif($this = 'urgent', 3, 4))))", description: "Priority as a number: 1 Highest (stat) to 4 Low (routine)" },
-  { id: "task-status-order", base: "Task", code: "status-order", type: "number", expression: `Task.businessStatus.coding.where(system = '${CS_COLUMN}').code.select(iif($this = 'backlog', 1, iif($this = 'todo', 2, iif($this = 'inprogress', 3, iif($this = 'review', 4, 5)))))`, description: "Workflow column as a number: 1 Backlog to 5 Done" },
+  // Workflows are each tracker's own, so status sorts by what every state is written as: Task.status.
+  { id: "task-status-order", base: "Task", code: "status-order", type: "number", expression: "Task.status.select(iif($this = 'draft', 1, iif($this = 'in-progress' or $this = 'on-hold', 3, iif($this = 'completed' or $this = 'cancelled' or $this = 'failed' or $this = 'rejected' or $this = 'entered-in-error', 5, 2))))", description: "Status as a number from Task.status: 1 draft (backlog), 2 to do, 3 in progress, 5 done" },
   // Wiki pages and what the proxy derives from their Markdown (src/blocks, docs/page-blocks.md).
   { id: "composition-parent-page", base: "Composition", code: "parent-page", type: "reference", expression: `Composition.extension('${EXT_PAGE.parent}').value`, target: ["Composition"], description: "The page this page sits under (child pages of a page)" },
   { id: "composition-from-template", base: "Composition", code: "from-template", type: "uri", expression: `Composition.extension('${EXT_PAGE.fromTemplate}').value`, description: "The template version a page was made from (Composition/<id>/_history/<n>); from-template:below=Composition/<id>/_history/ finds every page made from a template" },

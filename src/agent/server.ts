@@ -10,7 +10,7 @@
 //    learns at once that its token is dead). Tokens cannot create or manage tokens.
 //  - Each write is held to the token's scope (form:, issue:, space:, account); PUTs need If-Match.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { CS_KIND, SYS_SPACE_KEY } from "../model";
+import { CS_KIND, SYS_SPACE_KEY, taskSpaceId } from "../model";
 import { spaceOf } from "../forms/model";
 import {
   authMethodExtension, type AuthMethod, DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, TOKEN_PREFIX, basicToToken, formatScope, isTokenBasic, parseScope,
@@ -96,7 +96,7 @@ export function agentAuth(d: Deps) {
   async function inSpace(type: string, r: any, all: AgentWrite[], groupId: string, key: string, depth = 0): Promise<boolean> {
     if (!r) return false;
     switch (type) {
-      case "Task": return r.groupIdentifier?.value === key;
+      case "Task": return taskSpaceId(r) === groupId;
       case "Group": return r.id === groupId;
       case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
       case "Questionnaire": return spaceOf(r) === groupId;

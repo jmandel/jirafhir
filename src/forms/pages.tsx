@@ -9,7 +9,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { CS_ISSUE_TYPE, taskToIssue, type Issue } from "../model";
 import { Link, navigate, setQuery, useLocation } from "../router";
-import { attempt, canWrite, createIssue, getState, loadSpace, requireAccount, setPageSpace, toast, useStore } from "../store";
+import { attempt, canWrite, createIssue, getState, loadSpace, requireAccount, setPageSpace, spaceDataOf, toast, useStore } from "../store";
 import { Avatar, Icon, Markdown, Modal, Picker, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo, useUserOptions } from "../ui";
 import { Activity } from "../views/kit/Activity";
 import { DetailLayout, Field } from "../views/kit/Detail";
@@ -65,7 +65,7 @@ async function deleteWithComments(ref: string) {
 // ---------- a space's forms ----------
 export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((p) => p.key === spaceKey));
-  const data = useStore((s) => s.data[spaceKey]);
+  const data = useStore((s) => spaceDataOf(s, spaceKey));
   const [forms, setForms] = useState<Questionnaire[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +86,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   if (!space) return null;
   const shown = (forms ?? []).filter((f) => retired || f.status !== "retired");
   const nRetired = (forms ?? []).filter((f) => f.status === "retired").length;
-  const requests = data ? [...data.issues.values()].filter((i) => i.type === "fill-form" && i.column !== "done") : [];
+  const requests = data ? [...data.issues.values()].filter((i) => i.type === "fill-form" && !i.done) : [];
   const formByUrl = new Map((forms ?? []).map((f) => [f.url, f]));
   const columns: Column<Questionnaire>[] = [
     { id: "title", label: "Form", name: "Form", cell: (f) => <td className="ellipsis-cell"><Icon name="form" /> {formTitle(f)}</td> },
@@ -115,9 +115,9 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
             const f = formByUrl.get(requestedForm(i.raw)?.split("|")[0]);
             return (
               <div key={i.id} className="work-row" role="button" tabIndex={0} onClick={() => setQuery("selectedIssue", i.key, false)} onKeyDown={(e) => e.key === "Enter" && setQuery("selectedIssue", i.key, false)}>
-                <TypeIcon type={i.type} />
+                <TypeIcon type={i.type} tracker={i.tracker} />
                 <div className="grow min0"><div className="ellipsis">{f ? formTitle(f) : i.summary}</div><div className="muted small">{i.key} · asked {timeAgo(i.created)}{i.due ? ` · due ${fmtDate(i.due)}` : ""}</div></div>
-                <StatusLozenge column={i.column} />
+                <StatusLozenge issue={i} />
                 <Avatar id={i.assignee} size={24} />
               </div>
             );
@@ -189,7 +189,7 @@ export function FormPage({ id }: { id: string }) {
   const writable = useStore(canWrite);
   const spaces = useStore((s) => s.spaces);
   const spaceKey = q ? formSpaceKey(q) : undefined;
-  const spaceData = useStore((s) => (spaceKey ? s.data[spaceKey] : undefined));
+  const spaceData = useStore((s) => spaceDataOf(s, spaceKey));
   useEffect(() => {
     setMissing(false);
     getForm(id).then(setQ).catch(() => setMissing(true));
@@ -286,8 +286,8 @@ export function FormPage({ id }: { id: string }) {
         <div className="child-list">
           {requests.map((i) => (
             <div key={i.id} className="child-row" onClick={() => setQuery("selectedIssue", i.key, false)}>
-              <Avatar id={i.assignee} size={20} /><span className={`mono small ${i.column === "done" ? "struck" : ""}`}>{i.key}</span>
-              <span className="ellipsis grow"><UserName id={i.assignee} /></span><StatusLozenge column={i.column} resolution={i.resolution} />
+              <Avatar id={i.assignee} size={20} /><span className={`mono small ${i.done ? "struck" : ""}`}>{i.key}</span>
+              <span className="ellipsis grow"><UserName id={i.assignee} /></span><StatusLozenge issue={i} />
             </div>
           ))}
         </div>
@@ -432,7 +432,7 @@ function FillPageBody({ q, request, response, ask, space }: { q: Questionnaire |
         <PageHeader title={<h1 className="ff-title">{formTitle(q)}</h1>} fhir={`Questionnaire/${q.id}`}
           agent={formTarget({ form: q, request: request ? { ref: `Task/${request}`, key: ask?.key } : undefined, space: space ? { key: space.key, name: space.name } : undefined })} />
         {q.description && <Markdown className="ff-desc" text={q.description} />}
-        {ask && <p className="fill-request small"><TypeIcon type="fill-form" /> <UserName id={ask.reporter} /> asked <UserName id={ask.assignee} /> to fill this in ({ask.key}{ask.due ? `, due ${fmtDate(ask.due)}` : ""}).{ask.column === "done" ? " That request is already done." : ""}</p>}
+        {ask && <p className="fill-request small"><TypeIcon type="fill-form" /> <UserName id={ask.reporter} /> asked <UserName id={ask.assignee} /> to fill this in ({ask.key}{ask.due ? `, due ${fmtDate(ask.due)}` : ""}).{ask.done ? " That request is already done." : ""}</p>}
       </header>
       <FillPanel q={q} request={request} response={response} />
     </div>
@@ -490,8 +490,8 @@ export function ResponsePage({ id }: { id: string }) {
     <div className="details">
       <div className="details-head">Details</div>
       <Field label="Form">{form ? <Link to={`/forms/${form.id}`} className="field-static">{formTitle(form)} · v{form.version}</Link> : fhirOn ? <span className="field-static mono small">{qr.questionnaire}</span> : <span className="field-static muted">Not found</span>}</Field>
-      {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge column={request.column} /></> : fhirOn ? requestOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
-      {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge column={issue.column} resolution={issue.resolution} /></> : fhirOn ? issueOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
+      {requestOf(qr) && <Field label="Request"><span className="field-static">{request ? <><TypeIcon type="fill-form" /> <Link to={`/browse/${request.key}`}>{request.key}</Link> <StatusLozenge issue={request} /></> : fhirOn ? requestOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
+      {issueOf(qr) && <Field label="Became issue"><span className="field-static">{issue ? <><TypeIcon type={issue.type} tracker={issue.tracker} /> <Link to={`/browse/${issue.key}`}>{issue.key}</Link> <StatusLozenge issue={issue} /></> : fhirOn ? issueOf(qr) : <span className="muted">Deleted</span>}</span></Field>}
     </div>
   </>;
   return (
@@ -514,9 +514,9 @@ export async function requestFill(q: Questionnaire, opts: { assignee: string; sp
   const space = opts.space ?? formSpaceKey(q);
   if (!space) throw new Error("The form has no space; pass opts.space");
   await loadSpace(space);
-  const active = getState().data[space]?.sprints.find((s) => s.state === "active");
+  const active = spaceDataOf(getState(), space)?.sprints.find((s) => s.state === "active");
   return createIssue(space, {
-    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee, column: "todo", sprint: active?.id,
+    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee, sprint: active?.id,
     description: `${opts.note?.trim() ? `${opts.note.trim()}\n\n` : ""}Form: [${formTitle(q)}](/forms/${q.id}) (version ${q.version}).`,
     ...(opts.due ? { due: opts.due } : {}),
     raw: { input: requestInput(canonicalOf(q)) },
@@ -527,7 +527,7 @@ export async function requestFill(q: Questionnaire, opts: { assignee: string; sp
 export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClose: () => void; onDone?: () => void }) {
   const spaces = useStore((s) => s.spaces);
   const [space, setSpace] = useState(formSpaceKey(q) ?? spaces[0]?.key);
-  const data = useStore((s) => s.data[space]);
+  const data = useStore((s) => spaceDataOf(s, space));
   const people = useUserOptions().filter((o) => o.value);
   const [who, setWho] = useState<string | undefined>();
   const [note, setNote] = useState("");
@@ -588,7 +588,7 @@ export function RequestPanel({ issue }: { issue: Issue }) {
         <div><b>Form request:</b> <UserName id={issue.assignee} /> is asked to fill in {form ? <Link to={`/forms/${form.id}`}>{formTitle(form)}</Link> : form === null ? <span className="mono small">{canonical ?? "no form"}</span> : "…"}{form ? ` (version ${form.version})` : ""}.</div>
         {answers.length > 0 && <div className="small">Answered: {answers.map((r, k) => <React.Fragment key={r}>{k ? ", " : ""}<Link to={`/responses/${r.split("/")[1]}`}>response {r.split("/")[1].slice(0, 8)}</Link></React.Fragment>)}</div>}
       </div>
-      {form && issue.column !== "done" && <Link to={fillUrl(form, { request: issue.id })} className={`btn btn-sm ${issue.assignee === me ? "btn-primary" : ""}`}>Fill out now</Link>}
+      {form && !issue.done && <Link to={fillUrl(form, { request: issue.id })} className={`btn btn-sm ${issue.assignee === me ? "btn-primary" : ""}`}>Fill out now</Link>}
     </div>
   );
 }

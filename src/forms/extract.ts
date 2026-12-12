@@ -15,7 +15,7 @@
 // extractIssue() is pure: it reads the mapping, the form and one response, and returns the
 // issue fields. Creating the Task (and linking it to the response) is up to the caller.
 
-import { ISSUE_TYPES, PRIORITIES, SYS_SPACE_KEY, type IssueType, type Priority } from "../model";
+import { PRIORITIES, SYS_SPACE_KEY, type Priority, type TrackerType } from "../model";
 import { EXT_FORM, answerText, answersByLinkId, findItem, questions, valueOf, type Answer, type Questionnaire, type QuestionnaireResponse } from "./model";
 
 export type IssueField = "summary" | "description" | "type" | "priority" | "labels";
@@ -25,7 +25,8 @@ export const ISSUE_FIELDS: { id: IssueField; name: string }[] = [
 ];
 export interface FieldMap { target: IssueField; linkId?: string; template?: string; value?: string; map?: { from: string; to: string }[] }
 export interface IssueMapping { space?: string; fields: FieldMap[]; labels?: string[]; appendAnswers?: boolean }
-export interface ExtractedIssue { space?: string; summary: string; description: string; type?: IssueType; priority?: Priority; labels: string[] }
+/** `type` is the answer as given (a type's code or name); the proxy matches it against the tracker the issue goes in. */
+export interface ExtractedIssue { space?: string; summary: string; description: string; type?: string; priority?: Priority; labels: string[] }
 
 const sub = (e: any, url: string) => (e?.extension || []).filter((x: any) => x.url === url);
 const one = (e: any, url: string) => sub(e, url)[0];
@@ -84,7 +85,10 @@ function mapped(a: Answer, f: FieldMap): string | undefined {
   }
   return undefined;
 }
-const asType = (v?: string) => (v ? ISSUE_TYPES.find((t) => norm(t.id) === norm(v) || norm(t.name) === norm(v))?.id : undefined);
+/** A type answer: the matching type's code when `types` are known, else the text as given. */
+const asType = (v?: string, types?: TrackerType[]) => (!v?.trim() ? undefined : types ? types.find((t) => norm(t.code) === norm(v) || norm(t.name) === norm(v))?.code : v.trim());
+/** The type an answer names in a tracker: by code or by name. */
+export const typeFromAnswer = (v: string | undefined, types: TrackerType[]) => asType(v, types);
 const asPriority = (v?: string) => (v ? PRIORITIES.find((p) => norm(p.id) === norm(v) || norm(p.name) === norm(v))?.id : undefined);
 const asLabel = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
@@ -133,13 +137,13 @@ export function extractIssue(q: Questionnaire, qr: QuestionnaireResponse, m = re
 }
 
 /** Problems with a mapping against its form: unknown questions, bad fixed values. */
-export function checkMapping(q: Questionnaire, m: IssueMapping): string[] {
+export function checkMapping(q: Questionnaire, m: IssueMapping, types?: TrackerType[]): string[] {
   const out: string[] = [];
   for (const f of m.fields) {
     const name = ISSUE_FIELDS.find((x) => x.id === f.target)?.name ?? f.target;
     if (f.linkId && !findItem(q, f.linkId)) out.push(`${name} uses question “${f.linkId}”, which is not in the form`);
     for (const id of f.template?.match(/\{([^}]+)\}/g) ?? []) if (!findItem(q, id.slice(1, -1))) out.push(`${name} template uses “${id}”, which is not a question in the form`);
-    const check = f.target === "type" ? asType : f.target === "priority" ? asPriority : undefined;
+    const check = f.target === "type" ? (types ? (v: string) => asType(v, types) : undefined) : f.target === "priority" ? asPriority : undefined;
     for (const v of [f.value, ...(f.map || []).map((x) => x.to)]) if (check && v && !check(v)) out.push(`${name} value “${v}” is not a known ${f.target}`);
   }
   if (!m.fields.some((f) => f.target === "summary")) out.push("No question fills the issue summary");

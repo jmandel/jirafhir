@@ -25,7 +25,7 @@
 
 import { existsSync, readFileSync } from "fs";
 import { dirname, join, resolve } from "path";
-import { EXT, issueToTask, SYS_SPACE_KEY, type ColumnId, type Issue, type IssueLink, type IssueType } from "../src/model";
+import { EXT, STOKE_WORKFLOW, issueToTask, trackerToBasic, SYS_SPACE_KEY, type Issue, type IssueLink, type Tracker } from "../src/model";
 import { responseFrom, slug, type Questionnaire, type QuestionnaireResponse } from "../src/forms/model";
 import {
   CAT_EXT_GROUP, importSourceExt, leadMember, spaceKindCode, type ImportSource, type Lead, type Track,
@@ -108,19 +108,19 @@ function eventGroup(id: string, key: string, name: string, description: string, 
     resourceType: "Group", id,
     extension: [
       { url: EXT.projectDesc, valueMarkdown: description }, { url: EXT.projectColor, valueString: COLORS.event },
-      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []), { url: EXT.issueCounter, valueInteger: 0 }, src(s),
+      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []), src(s),
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("event"), name, member: [] as any[],
   };
 }
-function trackGroup(id: string, key: string, name: string, eventId: string, t: Track, leads: string[], counter: number, sourceUrl: string | undefined, s: Partial<ImportSource>) {
+function trackGroup(id: string, key: string, name: string, eventId: string, t: Track, leads: string[], trackers: string[], sourceUrl: string | undefined, s: Partial<ImportSource>) {
   return {
     resourceType: "Group", id,
     extension: [
       ...(t.shortDescription ? [{ url: EXT.projectDesc, valueMarkdown: t.shortDescription }] : []), { url: EXT.projectColor, valueString: COLORS.track },
       ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []),
       ...(leads[0] ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${leads[0]}` } }] : []),
-      { url: EXT.issueCounter, valueInteger: counter },
+      ...trackers.map((tr) => ({ url: EXT.spaceTracker, valueReference: { reference: `Basic/${tr}` } })),
       { url: CAT_EXT_GROUP.partOfEvent, valueReference: { reference: `Group/${eventId}` } }, src(s),
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("track"), name,
@@ -149,9 +149,9 @@ const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(can
 const sameContent = (a: any, b: any) => same({ t: a.title, s: a.section }, { t: b.title, s: b.section });
 
 /**
- * Keep what the app may have changed since the last import: a space's issue counter and its non-lead members;
- * a page published in the app (by anyone but the importer) and an issue last saved by someone else are left as
- * they are, unless --overwrite-edits is given.
+ * Keep what the app may have changed since the last import: a tracker's counter, a space's non-lead members and
+ * the trackers it uses; a page published in the app (by anyone but the importer) and an issue last saved by
+ * someone else are left as they are, unless --overwrite-edits is given.
  */
 function merge(r: any, cur: any) {
   if (!cur) return r;
@@ -160,12 +160,18 @@ function merge(r: any, cur: any) {
   if (r.resourceType === "Composition" && r.type?.coding?.[0]?.code === "wiki-template" && sameContent(cur, r)) return cur;
   const by = cur.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference;
   if (!OVERWRITE && r.resourceType === "Task" && by && by !== `Practitioner/${IMPORTER}`) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  if (r.resourceType === "Basic") {
+    const counter = (b: any) => b.extension?.find((e: any) => e.url === EXT.trackerCounter)?.valueInteger ?? 0;
+    const c = Math.max(counter(r), counter(cur));
+    return { ...r, extension: r.extension.map((e: any) => (e.url === EXT.trackerCounter ? { ...e, valueInteger: c } : e)) };
+  }
   if (r.resourceType !== "Group") return r;
-  const counter = (g: any) => g.extension?.find((e: any) => e.url === EXT.issueCounter)?.valueInteger ?? 0;
-  const c = Math.max(counter(r), counter(cur));
   const ours = new Set((r.member || []).map((m: any) => m.entity.reference));
   const others = (cur.member || []).filter((m: any) => !ours.has(m.entity?.reference) && !(m.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole));
-  return { ...r, extension: r.extension.map((e: any) => (e.url === EXT.issueCounter ? { ...e, valueInteger: c } : e)), member: [...(r.member || []), ...others] };
+  // Trackers added in the app stay, after the import's.
+  const trackers = new Set((r.extension || []).filter((e: any) => e.url === EXT.spaceTracker).map((e: any) => e.valueReference.reference));
+  const added = (cur.extension || []).filter((e: any) => e.url === EXT.spaceTracker && !trackers.has(e.valueReference?.reference));
+  return { ...r, extension: [...r.extension, ...added], member: [...(r.member || []), ...others] };
 }
 
 // --- pages ---
@@ -214,7 +220,7 @@ for (const x of tracksJson.tracks) {
   const src0 = { url: x.url, pageId: x.confluencePageId };
   const leads = t.leads.filter((l) => l.name.trim()).map((l) => practitionerFor(l, trackName(t.title), src0));
   const s0 = { url: x.url, pageId: x.confluencePageId, title: x.title, lastEditedBy: x.lastEditedBy, lastEdited: x.lastEditedAt };
-  groups.push(trackGroup(id, key, trackName(t.title), CAT, t, leads, 0, x.url, s0));
+  groups.push(trackGroup(id, key, trackName(t.title), CAT, t, leads, [], x.url, s0));
   const p = page(homePage(id, trackName(t.title), trackSections(t, { confluenceUrl: x.url }), { author: IMPORTER, date: pageDate(x.lastEditedAt), fromTemplate: catTemplate }), s0);
   perTrackForms.push(withSource(participationFromPage(id, { title: p.title, sections: trackSections(t) }), { ...s0, note: "Generated from the track page's roles and scenarios" }));
 }
@@ -231,17 +237,19 @@ const example = (q: Questionnaire, e: { id: string; author: string; authored: st
 for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
+// Their tracker: key prefix SIA, Stoke's workflow (an explicit tracker, separate from the space).
+const SIA_TRACKER = "tracker-sia";
 const issues: Issue[] = [];
-const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: IssueType; column: ColumnId; source?: string }): Issue => ({
-  id: `sia-${n}`, key: `SIA-${n}`, space: "SIA", priority: "urgent", labels: [], links: [], rank: n, created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`,
-  reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
+const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
+  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: n,
+  created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];
 const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
 (smart.decisionItems || []).forEach((d: any, i: number) => {
   const decided = /decided/i.test(d.status ?? "");
   issues.push(issue(i + 1, {
-    summary: d.decision, type: "decision", column: decided ? "review" : "todo",
+    summary: d.decision, type: "decision", status: decided ? "review" : "todo",
     labels: ["decision"],
     description: d.decision,
     links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
@@ -249,18 +257,20 @@ const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
 });
 gh.forEach((g: any, i: number) => {
   issues.push(issue(ghN(i), {
-    summary: `#${g.number} ${g.title}`, type: "task", column: "todo", labels: ["github"], source: g.url,
+    summary: `#${g.number} ${g.title}`, type: "task", status: "todo", labels: ["github"], source: g.url,
     description: [`GitHub issue [argonautproject/smart-imaging#${g.number}](${g.url}) (${g.state} on ${IMPORTED}).`, g.relatedPR ? `Related PR #${g.relatedPR.number}: ${g.relatedPR.title} (${g.relatedPR.state}).` : "", `Proposal for the Dec 17 call: SIA-${propN(i)}.`].filter(Boolean).join("\n\n"),
   }));
   const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
   issues.push(issue(propN(i), {
-    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", column: "review", labels: ["dec-17-proposal"], source: commit,
+    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", status: "review", labels: ["dec-17-proposal"], source: commit,
     description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17.`].join("\n\n"),
     links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
   }));
 });
-const tasks = issues.map((i) => withSource(issueToTask(i), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
-groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], issues.length, undefined, siaSrc));
+const siaTracker: Tracker = { id: SIA_TRACKER, key: "SIA", name: "SMART Imaging Access", counter: issues.length, readOnly: false, ...STOKE_WORKFLOW };
+const trackers = [trackerToBasic(siaTracker)];
+const tasks = issues.map((i) => withSource(issueToTask(i, siaTracker), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
+groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], [SIA_TRACKER], undefined, siaSrc));
 
 // Practitioners last-minute: source = first track page they lead; note lists their tracks.
 // Page blocks (src/blocks/stamp.ts): each page's properties (typed by its template's declarations),
@@ -299,7 +309,7 @@ const accounts = [
 const missingAccounts: any[] = [];
 for (const a of accounts) if (!(await req("GET", `Practitioner/${a.id}`)).ok) missingAccounts.push(a);
 
-const all = [...missingAccounts, ...practitioners, ...groups, ...pages, ...perTrackForms, ...responses, ...tasks].map(clean);
+const all = [...missingAccounts, ...practitioners, ...trackers, ...groups, ...pages, ...perTrackForms, ...responses, ...tasks].map(clean);
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
 const provenance = (target: string, activity: "CREATE" | "UPDATE") => ({

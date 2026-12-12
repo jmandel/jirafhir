@@ -27,27 +27,30 @@ export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: str
   const [cursor, setCursor] = useState(value.length);
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
-  const projects = useStore((s) => s.spaces);
+  const spaces = useStore((s) => s.spaces);
+  const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
+  const sprintNames = useStore((s) => s.sprintNames);
 
-  // Projects named in the query scope label / sprint / epic suggestions.
+  // Spaces named in the query scope label / sprint / epic suggestions (by Group id).
   const scope = useMemo(() => {
-    const keys = projects.map((p) => p.key);
-    const m = value.match(/(?:project|space)\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
-    const named = m ? m[1].split(/[\s,"']+/).map((x) => x.toUpperCase()).filter((x) => keys.includes(x)) : [];
-    return named.length ? named : keys;
-  }, [value, projects]);
+    const m = value.match(/space\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
+    const named = m ? m[1].split(/[\s,"']+/).map((x) => spaces.find((p) => p.key.toUpperCase() === x.toUpperCase())?.id).filter((x): x is string => Boolean(x)) : [];
+    return named.length ? named : spaces.map((p) => p.id);
+  }, [value, spaces]);
   const vocab: Vocab = useMemo(() => {
     const issues = Object.entries(data).filter(([k]) => scope.includes(k)).flatMap(([, d]) => [...d.issues.values()]);
+    const keyOf = (id: string) => spaces.find((p) => p.id === id)?.key ?? "";
     return {
-      projects: projects.map((p) => ({ key: p.key, name: p.name })),
+      spaces: spaces.map((p) => ({ key: p.key, name: p.name })),
+      trackers,
       users: [...users.values()].map((u) => ({ login: u.login ?? u.id, name: u.name })).sort((a, b) => a.name.localeCompare(b.name)),
       labels: [...new Set(issues.flatMap((i) => i.labels))].sort(),
-      sprints: Object.entries(data).filter(([k]) => scope.includes(k)).flatMap(([key, d]) => d.sprints.map((s) => ({ name: s.name, state: s.state, project: key }))),
+      sprints: sprintNames.filter((s) => scope.includes(s.space)).map((s) => ({ name: s.name, state: Object.values(data).flatMap((d) => d.sprints).find((x) => x.id === s.id)?.state ?? "", project: keyOf(s.space) })),
       epics: issues.filter((i) => i.type === "epic").map((i) => ({ key: i.key, summary: i.summary })),
     };
-  }, [projects, users, data, scope]);
+  }, [spaces, trackers, users, data, scope, sprintNames]);
 
   const sugg = useMemo(() => suggest(value, cursor, vocab), [value, cursor, vocab]);
   useEffect(() => setHi(0), [sugg.from, sugg.context, value]);

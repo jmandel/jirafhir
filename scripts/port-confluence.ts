@@ -104,7 +104,7 @@ const groups = spaceKeys.map((k) => {
     resourceType: "Group", id: groupId(k),
     extension: [
       { url: EXT.projectDesc, valueMarkdown: `${desc ? desc + "\n\n" : ""}Ported from the Confluence space [${s.name}](${CONFLUENCE}/display/${k}) on ${IMPORTED}.` },
-      { url: EXT.projectColor, valueString: "#5E6C84" }, { url: EXT.projectSource, valueUrl: `${CONFLUENCE}/display/${k}` }, { url: EXT.issueCounter, valueInteger: 0 },
+      { url: EXT.projectColor, valueString: "#5E6C84" }, { url: EXT.projectSource, valueUrl: `${CONFLUENCE}/display/${k}` },
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: stokeKey.get(k)! }], type: "practitioner", actual: true, name: s.name ?? k, member: [],
   }, { url: `${CONFLUENCE}/display/${k}`, title: s.name, note: "Confluence space" });

@@ -6,6 +6,8 @@ import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
 import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
+import { STOKE_WORKFLOW, type Tracker } from "../model";
+const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 4, readOnly: false, ...STOKE_WORKFLOW };
 
 const O = "https://jf.test";
 const form = (): Questionnaire => ({ ...issueReport(), id: "sia-issue" });
@@ -87,7 +89,7 @@ describe("form prompt", () => {
 
 describe("issue prompt", () => {
   const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, priority: "asap", groupIdentifier: { value: "SIA" }, businessStatus: { coding: [{ code: "todo" }] } };
-  const p = issuePrompt(withToken("issue:t42"), { task, key: "SIA-4", summary: "Fix the thing" });
+  const p = issuePrompt(withToken("issue:t42"), { task, key: "SIA-4", summary: "Fix the thing", tracker: TR, spaceKey: "SIA" });
   test("field updates are JSON Patch with a test of the value read", () => {
     expect(p).toContain(`PATCH ${O}/fhir/Task/t42`);
     expect(p).toContain("Content-Type: application/json-patch+json");
@@ -103,21 +105,21 @@ describe("issue prompt", () => {
     expect(c.resourceType).toBe("Communication");
     expect(c.partOf[0].reference).toBe("Task/t42");
   });
-  test("status mapping comes from the columns", () => expect(p).toContain("inprogress (In Progress) → status in-progress"));
+  test("status mapping comes from the tracker", () => expect(p).toContain("inprogress (In Progress) → status in-progress"));
   test("site and FHIR pointers", () => { expect(p).toContain(`${O}/browse/SIA-4`); expect(p).toContain(`${O}/fhir/Task/t42`); });
 });
 
 describe("other prompts", () => {
   test("space", () => {
     const p = spacePrompt(withToken("space:g1"), { group: { id: "g1" }, key: "SIA", name: "SMART Imaging Access" });
-    expect(p).toContain("Task?group-identifier=SIA");
+    expect(p).toContain("Task?space=Group/g1");
     expect(p).toContain(`${O}/s/SIA`);
   });
   test("search: one query, and OR branches", () => {
-    const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k };
+    const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k, trackers: [TR, { ...TR, id: "tr-b", key: "B" }], spaceIdByKey: (k: string) => k };
     const one = searchPrompt({ origin: O }, { query: "type = Bug", compiled: compileQuery("type = Bug", ctx) });
     expect(one).toContain(`GET ${O}/fhir/Task?`);
-    const q = "(project = A AND type = Bug) OR (project = B AND type = Story)";
+    const q = "(tracker = SIA AND type = Bug) OR (tracker = B AND type = Story)";
     const two = searchPrompt({ origin: O }, { query: q, compiled: compileQuery(q, ctx) });
     expect(two).toContain("Branch 1 of 2");
   });
@@ -224,13 +226,13 @@ describe("page prompt", () => {
 
 describe("onboarding prompt", () => {
   const task = { resourceType: "Task", id: "t42", meta: { versionId: "7" }, status: "ready", priority: "asap", groupIdentifier: { value: "SIA" }, businessStatus: { coding: [{ code: "todo" }] } };
-  const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIA-4", summary: "Fix it" });
+  const p = issuePrompt({ ...withToken("issue:t42"), token: "jft_x.secret", subscribe: "sse" }, { task, key: "SIA-4", summary: "Fix it", tracker: TR, spaceKey: "SIA" });
   test("says what Stoke is, links the guide and the section, and describes the page and its state", () => {
     expect(p).toContain("Stoke is a workspace");
     expect(p).toContain(`${O}/llms.txt`);
     expect(p).toContain(`${O}/llms-full.txt?section=issues`);
-    expect(p).toContain("The issue SIA-4, “Fix it” in the space SIA");
-    expect(p).toContain("Column todo (Task.status ready), priority High, version 7");
+    expect(p).toContain("The issue SIA-4, “Fix it” in the tracker SIA (SIA), owned by the space SIA");
+    expect(p).toContain("State todo (Task.status ready), priority High, version 7");
   });
   test("carries the token, its scope and what it can't do", () => {
     expect(p).toContain("Your token: jft_x.secret");

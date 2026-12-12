@@ -6,35 +6,21 @@ const searchPost = (type: string, params: string) => fhir("POST", `${type}/_sear
 import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
-import { COLUMNS, CS_KIND, EXT, ISSUE_TYPES, PRIORITIES, taskToIssue, type Issue } from "../model";
+import { CS_KIND, EXT, PRIORITIES, statusLabel, taskToIssue, typeName, type Issue } from "../model";
 import { Link, setQuery, useLocation } from "../router";
-import { attempt, canWrite, getState, loadSpace, toast, useStore } from "../store";
+import { attempt, canWrite, getState, queryContext, toast, trackerById, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { searchTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
 import { HIT_KINDS, HitRow, useSiteSearch } from "./SiteSearch";
 import { FhirOnly, useShowFhir } from "../settings";
 
-function queryContext() {
-  const s = getState();
-  const users = [...s.users.values()];
-  return {
-    me: s.me,
-    userByName: (v: string) => {
-      const n = v.toLowerCase().replace(/^@/, "");
-      return (users.find((u) => u.id.toLowerCase() === n || u.login?.toLowerCase() === n || u.name.toLowerCase() === n) ?? users.find((u) => u.name.toLowerCase().includes(n)))?.id;
-    },
-    sprintByName: (v: string) => Object.values(s.data).flatMap((d) => d.sprints).find((sp) => sp.name.toLowerCase() === v.toLowerCase() || sp.id === v)?.id,
-    issueIdByKey: (k: string) => Object.values(s.data).flatMap((d) => [...d.issues.values()]).find((i) => i.key === k)?.id,
-  };
-}
-
 interface SavedFilter { id: string; name: string; query: string; owner?: string; raw?: any }
 
 /** Search: every issue, by query. A space's own issues are its Issues tab (SpaceIssues). */
 export function SearchView() {
   const { query } = useLocation();
-  const defaultQuery = "status != Done ORDER BY updated DESC";
+  const defaultQuery = "done = false ORDER BY updated DESC";
   const q = query.get("q") ?? defaultQuery;
   const fhirOn = useShowFhir();
   const [draft, setDraft] = useState(q);
@@ -48,7 +34,7 @@ export function SearchView() {
   const [ran, setRan] = useState<{ ms: number; merged?: number; fellBack?: boolean } | null>(null);
   const [saved, setSaved] = useState<SavedFilter[]>([]);
   const spaces = useStore((s) => s.spaces);
-  const loadedSpaces = useStore((s) => Object.values(s.data).filter((d) => d.loaded).length);
+  const spacesLoaded = useStore((s) => s.spacesLoaded);
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const selection = useSelection(results?.map((i) => i.id) ?? []);
@@ -58,27 +44,20 @@ export function SearchView() {
   useListEntryKeys(".results-table tbody tr");
 
   useEffect(() => { setDraft(q); }, [q]);
-  // Sprints and epic keys resolve against loaded spaces.
-  useEffect(() => { spaces.forEach((p) => loadSpace(p.key)); }, [spaces]);
   useEffect(() => { loadSaved().then(setSaved).catch(() => {}); }, []);
 
   // Compile live as the user types so they can see the FHIR query.
   const preview = useMemo(() => {
     try { return { c: compileQuery(draft, queryContext()), e: null }; } catch (e: any) { return { c: null, e: e.message as string }; }
-  }, [draft, spaces, loadedSpaces]);
+  }, [draft, spaces, spacesLoaded]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     (async () => {
-      let c: Compiled;
-      try { c = compileQuery(q, queryContext()); } catch (e) {
-        // Sprint names resolve against project data, which a shared link can beat to the page.
-        if (!getState().spacesLoaded) return;
-        await Promise.all(getState().spaces.map((p) => loadSpace(p.key)));
-        if (cancelled) return;
-        c = compileQuery(q, queryContext());
-      }
+      // Trackers, spaces and sprint names come with the spaces, which a shared link can beat to the page.
+      if (!getState().spacesLoaded) return;
+      const c = compileQuery(q, queryContext());
       setError(null);
       setCompiled(c);
       const t0 = performance.now();
@@ -91,7 +70,7 @@ export function SearchView() {
       setRan({ ms: Math.round(performance.now() - t0), merged: r.merged, fellBack: r.fellBack });
     })().catch((e) => { if (!cancelled) { setError(e.message); setResults(null); } }).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
-  }, [q, spaces.length]);
+  }, [q, spacesLoaded]);
 
   const run = (q: string) => setQuery("q", q.trim(), false);
   const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("stoke.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
@@ -235,15 +214,20 @@ function CompiledQuery({ c }: { c: Compiled }) {
   );
 }
 
+function SpaceName({ id }: { id: string }) {
+  const s = useStore((st) => st.spaces.find((p) => p.id === id));
+  return <>{s?.key ?? ""}</>;
+}
 // Result table columns; `sort` is the query's ORDER BY field a header click writes.
 const COLS: Column<Issue>[] = [
-  { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => <td><TypeIcon type={i.type} /></td> },
-  { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => <td className="mono nowrap"><span className={i.column === "done" ? "struck" : ""}>{i.key}</span></td> },
+  { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => <td><TypeIcon type={i.type} tracker={i.tracker} /></td> },
+  { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => <td className="mono nowrap"><span className={i.done ? "struck" : ""}>{i.key}</span></td> },
   { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => <td className="summary-cell">{i.summary}</td> },
+  { id: "space", label: "Space", name: "Space", cell: (i) => <td className="nowrap muted small"><SpaceName id={i.space} /></td> },
   { id: "assignee", label: "Assignee", name: "Assignee", cell: (i) => <td className="nowrap"><span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span></td> },
   { id: "reporter", label: "Reporter", name: "Reporter", cell: (i) => <td className="nowrap muted"><UserName id={i.reporter} /></td> },
   { id: "priority", label: "P", name: "Priority", sort: "priority", cell: (i) => <td><PriorityIcon p={i.priority} /></td> },
-  { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => <td><StatusLozenge column={i.column} resolution={i.resolution} /></td> },
+  { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => <td><StatusLozenge issue={i} /></td> },
   { id: "labels", label: "Labels", name: "Labels", cell: (i) => <td><span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span></td> },
   { id: "due", label: "Due", name: "Due date", sort: "due", cell: (i) => <td className="nowrap muted small">{i.due ? fmtDate(i.due) : ""}</td> },
   { id: "created", label: "Created", name: "Created", sort: "created", cell: (i) => <td className="nowrap muted small">{fmtDate(i.created)}</td> },
@@ -297,7 +281,7 @@ function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
         const user = (id?: string) => (id ? users.get(id)?.name ?? id : "");
         const csv = (v: any) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
         const rows = tasks.map(taskToIssue).map((i: Issue) => [
-          i.key, i.summary, ISSUE_TYPES.find((t) => t.id === i.type)?.name, COLUMNS.find((c) => c.id === i.column)?.name, PRIORITIES.find((p) => p.id === i.priority)?.name,
+          i.key, i.summary, typeName(trackerById(i.tracker), i.type), statusLabel(trackerById(i.tracker), i), PRIORITIES.find((p) => p.id === i.priority)?.name,
           user(i.assignee), user(i.reporter), i.labels.join(" "), sprintName(i.sprint), i.points, i.created, i.updated, i.resolved, i.due, `${location.origin}/browse/${i.key}`,
         ]);
         const head = ["Key", "Summary", "Type", "Status", "Priority", "Assignee", "Reporter", "Labels", "Sprint", "Story points", "Created", "Updated", "Resolved", "Due", "URL"];
@@ -327,14 +311,19 @@ async function loadSaved(): Promise<SavedFilter[]> {
 // Basic mode: pickers that write a query, so both modes share one query language.
 function BasicBuilder({ q, onRun }: { q: string; onRun: (q: string) => void }) {
   const spaces = useStore((s) => s.spaces);
+  const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   const parsed = useMemo(() => parseBasic(q), [q]);
   const [text, setText] = useState(parsed.text);
   useEffect(() => setText(parsed.text), [parsed.text]);
+  // Types and statuses of the chosen trackers (all of them when none is chosen), by name.
+  const scope = parsed.tracker.length ? trackers.filter((t) => parsed.tracker.includes(t.key)) : trackers;
+  const typeNames = [...new Map(scope.flatMap((t) => t.types.filter((x) => x.pickable).map((x) => [x.name, { x, t }] as const))).values()];
+  const stateNames = [...new Map(scope.flatMap((t) => t.states.map((x) => [x.name, { x, t }] as const))).values()];
   const emit = (p: typeof parsed) => {
     const cl: string[] = [];
     const list = (f: string, vs: string[]) => vs.length && cl.push(vs.length === 1 ? `${f} = ${quote(vs[0])}` : `${f} in (${vs.map(quote).join(", ")})`);
-    list("project", p.project); list("type", p.type); list("status", p.status); list("assignee", p.assignee); list("priority", p.priority);
+    list("tracker", p.tracker); list("space", p.space); list("type", p.type); list("status", p.status); list("assignee", p.assignee); list("priority", p.priority);
     if (p.text) cl.push(`text ~ ${quote(p.text)}`);
     onRun(`${cl.join(" AND ")} ORDER BY updated DESC`.trim());
   };
@@ -345,9 +334,10 @@ function BasicBuilder({ q, onRun }: { q: string; onRun: (q: string) => void }) {
   const btn = (label: string, vals: string[]) => <>{label}{vals.length ? `: ${vals.length > 1 ? vals.length : vals[0]}` : ""} <Icon name="chevron" size={12} /></>;
   return (
     <div className="basic-builder">
-      <Picker options={spaces.map((p) => ({ value: p.key, label: p.name, hint: p.key }))} value={parsed.project} multi onPick={(v) => toggle("project", v)} className={`btn btn-toggle ${parsed.project.length ? "on" : ""}`}>{btn("Space", parsed.project)}</Picker>
-      <Picker options={ISSUE_TYPES.map((t) => ({ value: t.name, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={parsed.type} multi search={false} onPick={(v) => toggle("type", v)} className={`btn btn-toggle ${parsed.type.length ? "on" : ""}`}>{btn("Type", parsed.type)}</Picker>
-      <Picker options={COLUMNS.map((c) => ({ value: c.name, label: c.name, icon: <StatusLozenge column={c.id} /> }))} value={parsed.status} multi search={false} onPick={(v) => toggle("status", v)} className={`btn btn-toggle ${parsed.status.length ? "on" : ""}`}>{btn("Status", parsed.status)}</Picker>
+      <Picker options={trackers.map((t) => ({ value: t.key, label: t.name, hint: t.key }))} value={parsed.tracker} multi onPick={(v) => toggle("tracker", v)} className={`btn btn-toggle ${parsed.tracker.length ? "on" : ""}`}>{btn("Tracker", parsed.tracker)}</Picker>
+      <Picker options={spaces.map((p) => ({ value: p.key, label: p.name, hint: p.key }))} value={parsed.space} multi onPick={(v) => toggle("space", v)} className={`btn btn-toggle ${parsed.space.length ? "on" : ""}`}>{btn("Space", parsed.space)}</Picker>
+      <Picker options={typeNames.map(({ x, t }) => ({ value: x.name, label: x.name, icon: <TypeIcon type={x.code} tracker={t.id} /> }))} value={parsed.type} multi search={false} onPick={(v) => toggle("type", v)} className={`btn btn-toggle ${parsed.type.length ? "on" : ""}`}>{btn("Type", parsed.type)}</Picker>
+      <Picker options={stateNames.map(({ x, t }) => ({ value: x.name, label: x.name, icon: <StatusLozenge issue={{ tracker: t.id, status: x.code, done: x.category === "done" }} /> }))} value={parsed.status} multi search={stateNames.length > 12} onPick={(v) => toggle("status", v)} className={`btn btn-toggle ${parsed.status.length ? "on" : ""}`}>{btn("Status", parsed.status)}</Picker>
       <Picker options={[{ value: "currentUser()", label: "Current user" }, ...[...users.values()].sort((a, b) => a.name.localeCompare(b.name)).map((u) => ({ value: u.login ?? u.id, label: u.name, icon: <Avatar id={u.id} size={18} title={false} /> }))]} value={parsed.assignee} multi onPick={(v) => toggle("assignee", v)} width={300} className={`btn btn-toggle ${parsed.assignee.length ? "on" : ""}`}>{btn("Assignee", parsed.assignee)}</Picker>
       <Picker options={PRIORITIES.map((p) => ({ value: p.name, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={parsed.priority} multi search={false} onPick={(v) => toggle("priority", v)} className={`btn btn-toggle ${parsed.priority.length ? "on" : ""}`}>{btn("Priority", parsed.priority)}</Picker>
       <form className="search-box" onSubmit={(e) => { e.preventDefault(); emit({ ...parsed, text }); }}>
@@ -359,7 +349,7 @@ function BasicBuilder({ q, onRun }: { q: string; onRun: (q: string) => void }) {
 }
 const quote = (v: string) => (/^[\w.()@-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
 function parseBasic(q: string) {
-  const out = { project: [] as string[], type: [] as string[], status: [] as string[], assignee: [] as string[], priority: [] as string[], text: "", unsupported: false };
+  const out = { tracker: [] as string[], space: [] as string[], type: [] as string[], status: [] as string[], assignee: [] as string[], priority: [] as string[], text: "", unsupported: false };
   const body = q.replace(/\s+ORDER BY[\s\S]*$/i, "").trim();
   if (!body) return out;
   if (/\bOR\b/i.test(body)) return { ...out, unsupported: true };
@@ -369,7 +359,7 @@ function parseBasic(q: string) {
     if (!m) { out.unsupported = true; continue; }
     const f = m[1].toLowerCase();
     if (f === "text" && m[2] === "~") out.text = vals(m[3])[0] ?? "";
-    else if (["project", "type", "status", "assignee", "priority"].includes(f) && m[2] !== "~") (out as any)[f] = vals(m[3]);
+    else if (["tracker", "space", "type", "status", "assignee", "priority"].includes(f) && m[2] !== "~") (out as any)[f] = vals(m[3]);
     else out.unsupported = true;
   }
   return out;

@@ -2,6 +2,7 @@
 // that fit it (narrowest first), its main request as curl and its /llms-full.txt section.
 // Pure; pages build one of these and pass it to <AgentMenu target={…} />.
 import type { Compiled } from "../query";
+import type { Tracker } from "../model";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
 import type { LlmsSection } from "./llms-sections";
@@ -54,7 +55,7 @@ export function responseTarget(x: { response: QuestionnaireResponse; form?: Ques
 
 /** An issue (also a decision or a form request: pass goalExtra). `spaceId`: its space's Group id. */
 export function issueTarget(x: IssuePromptInput & { spaceId?: string; extraScopes?: TargetScope[] }): AgentTarget {
-  const space = x.task.groupIdentifier?.value;
+  const space = x.spaceKey;
   return {
     what: `issue ${x.key}`,
     title: x.key,
@@ -74,7 +75,7 @@ export function spaceTarget(x: SpacePromptInput): AgentTarget {
     title: x.name,
     scopes: [{ value: `space:${x.group.id}`, name: `the ${x.kindLabel ?? "space"} ${x.name}` }],
     prompt: (c) => spacePrompt(c, x),
-    curl: (o) => curlFor("GET", `${F(o)}/Task?group-identifier=${encodeURIComponent(x.key)}&status:not=completed,cancelled&_count=200`),
+    curl: (o) => curlFor("GET", `${F(o)}/Task?space=Group/${x.group.id}&status:not=completed,cancelled&_count=200`),
     section: cat ? "connectathon" : "spaces",
     subscribe: true,
   };
@@ -84,7 +85,7 @@ export function spaceTarget(x: SpacePromptInput): AgentTarget {
  * An issue as the page shows it, with the goal for its type: a form request asks for the form
  * to be filled (and offers that form's scope), a decision for the options to be weighed.
  */
-export function issueTargetFor(i: { task: any; key: string; summary: string; spaceId?: string; requestedForm?: string; formTitle?: string }): AgentTarget {
+export function issueTargetFor(i: { task: any; key: string; summary: string; spaceId?: string; spaceKey?: string; tracker?: Tracker; requestedForm?: string; formTitle?: string }): AgentTarget {
   const type = (i.task.code?.coding || []).map((c: any) => c.code);
   if (i.requestedForm) {
     const url = i.requestedForm.split("|")[0];

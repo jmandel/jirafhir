@@ -18,12 +18,27 @@
 //  - more than MAX_BRANCHES: one FHIR `_filter` expression. A few clause kinds (chained
 //    sprint state, `_has` commenter, IS EMPTY, key, updated, resolved, due) have no
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, CS_COLUMN, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION } from "./model";
+import { PRIORITIES, CS_STATE, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, fieldKey, fieldSystem, fieldToken, type FieldDef, type Tracker } from "./model";
 
 export interface QueryContext {
   me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
+  /** Every tracker: `tracker = FHIR`, and the names of states, resolutions, types and fields. */
+  trackers: Tracker[];
+  /** A space key -> its Group id (`space = FHIRI`). */
+  spaceIdByKey: (k: string) => string | undefined;
   /** In a page's live list (src/blocks): the page's space key, for `in this space`. */
   thisSpace?: string;
+}
+/** Every custom field of every tracker, by key (the same key in two trackers is one field in queries). */
+export function queryFields(trackers: Tracker[]): Map<string, FieldDef> {
+  const out = new Map<string, FieldDef>();
+  for (const t of trackers) for (const f of t.fields) if (!out.has(f.key)) out.set(f.key, f);
+  return out;
+}
+/** A custom field named in a query: by key (`workgroup`) or by its name ("Work Group"). */
+export function findField(trackers: Tracker[], name: string): FieldDef | undefined {
+  const k = fieldKey(name);
+  for (const t of trackers) for (const f of t.fields) if (f.key === k || fieldKey(f.name) === k) return f;
 }
 /**
  * `query` is the search that runs. With `branches`, each branch runs first and `query`
@@ -221,36 +236,62 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
     if (!x) throw new Error(`Unknown ${label} “${v}”; use ${xs.map((o) => (o.name.includes(" ") ? `"${o.name}"` : o.name)).join(", ")}`);
     return x.id;
   };
+  // A name of a state, resolution or type, in any tracker: every code it names (a name may mean
+  // the same code in several trackers, or different codes).
+  const named = (kind: "states" | "resolutions" | "types", label: string) => (v: string): string[] => {
+    const all = ctx.trackers.flatMap((t) => t[kind] as { code: string; name: string }[]);
+    const hits = [...new Set(all.filter((o) => norm(o.name) === norm(v) || o.code === v.toLowerCase()).map((o) => o.code))];
+    if (!hits.length) {
+      const names = [...new Set(all.map((o) => o.name))];
+      throw new Error(`Unknown ${label} “${v}”; use ${names.slice(0, 20).map((n) => (/\s/.test(n) ? `"${n}"` : n)).join(", ")}${names.length > 20 ? ", …" : ""}`);
+    }
+    return hits;
+  };
+  const tokens = (param: string, codes: string[], sys: string): Leaf => {
+    if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
+    if (!eqLike) throw new Error(`${c.field} supports =, !=, IN, NOT IN, IS EMPTY`);
+    const params: [string, string][] = neg ? codes.map((v) => [`${param}:not`, `${sys}${v}`] as [string, string]) : [[param, codes.map((v) => `${sys}${v}`).join(",")]];
+    return { params, filter: neg ? and(codes.map((v) => `${param} ne ${fq(v)}`)) : or(codes.map((v) => `${param} eq ${fq(v)}`)) };
+  };
   switch (c.field) {
-    case "project": // another name for a space
+    case "project":
+      throw new Error("“project” is gone: use tracker (the key prefix, tracker = FHIR) or space (the space that owns an issue, space = FHIRI)");
+    case "tracker": {
+      if (missing) throw new Error("Every issue is in a tracker");
+      return { ...leafFor("tracker", c.values.map((v) => {
+        const t = ctx.trackers.find((x) => x.key.toUpperCase() === v.toUpperCase() || norm(x.name) === norm(v));
+        if (!t) throw new Error(`No tracker “${v}”; trackers: ${ctx.trackers.map((x) => x.key).join(", ")}`);
+        return `Basic/${t.id}`;
+      })), filter: undefined, why: "tracker" };
+    }
     case "space":
       if (missing) throw new Error("Every issue is in a space");
-      return leafFor("group-identifier", c.values.map((v) => {
-        if (v !== "this space") return v.toUpperCase();
-        if (!ctx.thisSpace) throw new Error("“in this space” works on a page in a space");
-        return ctx.thisSpace.toUpperCase();
-      }));
+      return { ...leafFor("space", c.values.map((v) => {
+        const key = v === "this space" ? ctx.thisSpace : v;
+        if (!key) throw new Error("“in this space” works on a page in a space");
+        const id = ctx.spaceIdByKey(key);
+        if (!id) throw new Error(`No space with key “${key}”`);
+        return `Group/${id}`;
+      })), filter: undefined, why: "space" };
     case "under": case "template":
       throw new Error(`“${c.field === "under" ? "under this page" : "from template"}” selects pages; use it in a pages list`);
+    case "done": {
+      // Whatever the tracker's workflow: a done-category state is Task.status completed or cancelled.
+      if (c.op !== "=" && c.op !== "!=") throw new Error("Use done = true or done = false");
+      const v = c.values[0].toLowerCase();
+      if (v !== "true" && v !== "false") throw new Error("done is true or false");
+      const yes = (v === "true") !== (c.op === "!=");
+      return yes ? { params: [["status", "completed,cancelled"]], filter: "(status eq completed or status eq cancelled)" } : { params: [["status:not", "completed,cancelled"]], filter: "(status ne completed and status ne cancelled)" };
+    }
     case "status":
-      return leafFor("business-status", c.values.map(look(COLUMNS, "status")), `${CS_COLUMN}|`);
+      return tokens("business-status", [...new Set(c.values.flatMap(named("states", "status")))], `${CS_STATE}|`);
     case "resolution": {
-      // Done is Task.status = completed (older Tasks have no statusReason); the others are
-      // cancelled Tasks told apart by statusReason (the custom `resolution` parameter).
-      if (missing === "true") return { params: [["status:not", "completed,cancelled"]], filter: "(status ne completed and status ne cancelled)" };
-      if (missing === "false") return { params: [["status", "completed,cancelled"]], filter: "(status eq completed or status eq cancelled)" };
-      if (!eqLike) throw new Error("resolution supports =, !=, IN, NOT IN, IS EMPTY");
-      const ids = c.values.map(look(RESOLUTIONS, "resolution"));
-      const leaf = (id: string, not: boolean): Leaf => id === "done"
-        ? { params: [[not ? "status:not" : "status", "completed"]], filter: `status ${not ? "ne" : "eq"} completed` }
-        : { params: [[not ? "resolution:not" : "resolution", `${CS_RESOLUTION}|${id}`]], filter: `resolution ${not ? "ne" : "eq"} ${id}` };
-      if (neg) { const ls = ids.map((id) => leaf(id, true)); return { params: ls.flatMap((l) => l.params), filter: and(ls.map((l) => l.filter!)) }; }
-      if (ids.length === 1) return leaf(ids[0], false);
-      if (ids.includes("done")) throw new Error(`Done and the other resolutions are different FHIR parameters; write resolution = Done OR resolution in (…)`);
-      return { params: [["resolution", ids.map((id) => `${CS_RESOLUTION}|${id}`).join(",")]], filter: or(ids.map((id) => `resolution eq ${id}`)) };
+      // How an issue was resolved: Task.statusReason (the custom `resolution` parameter). IS EMPTY: not resolved.
+      if (missing) return { params: [["resolution:missing", missing]], why: "IS EMPTY" };
+      return tokens("resolution", [...new Set(c.values.flatMap(named("resolutions", "resolution")))], `${CS_RESOLUTION}|`);
     }
     case "type": case "issuetype":
-      return leafFor("code", c.values.map(look(ISSUE_TYPES, "issue type")), `${CS_ISSUE_TYPE}|`);
+      return tokens("code", [...new Set(c.values.flatMap(named("types", "issue type")))], `${CS_ISSUE_TYPE}|`);
     case "priority":
       return leafFor("priority", c.values.map(look(PRIORITIES, "priority")));
     case "labels": case "label":
@@ -298,8 +339,21 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const d = relDate(c.values[0]);
       return c.field === "created" ? { params: [[param, pre + d]], filter: `${param} ${pre} ${d}` } : { params: [[param, pre + d]], why: c.field };
     }
-    default:
-      throw new Error(`Unknown field “${c.field}”. Try project (or space), status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due.`);
+    default: {
+      // A tracker's custom field (workgroup, "Work Group"): the `field` parameter on its index token.
+      const f = findField(ctx.trackers, c.field);
+      if (!f) {
+        const custom = [...queryFields(ctx.trackers).keys()];
+        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
+      }
+      if (f.type === "markdown") throw new Error(`${f.name} is long text; search it with text ~ "words"`);
+      if (missing) throw new Error(`${f.name} IS EMPTY can't be searched (FHIR's :missing can't tell one field's values from another's)`);
+      if (!eqLike) throw new Error(`${f.name} supports =, !=, IN, NOT IN`);
+      const sys = `${fieldSystem(f.key)}|`;
+      const vals = c.values.map((v) => (f.type === "date" ? relDate(v) : fieldToken(v)));
+      const params: [string, string][] = neg ? vals.map((v) => ["field:not", `${sys}${v}`] as [string, string]) : [["field", vals.map((v) => `${sys}${v}`).join(",")]];
+      return { params, why: `${f.name} (a tracker field)` };
+    }
   }
 }
 
@@ -367,13 +421,13 @@ export async function runCompiled(c: Compiled, io: { get: (path: string) => Prom
 }
 
 export const QUERY_EXAMPLES: { name: string; query: string }[] = [
-  { name: "My open issues", query: `assignee = currentUser() AND status != Done ORDER BY priority` },
-  { name: "Open bugs, highest first", query: `type = Bug AND status != Done ORDER BY priority, updated DESC` },
+  { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },
+  { name: "Open bugs, highest first", query: `type = Bug AND done = false ORDER BY priority, updated DESC` },
   { name: "In flight", query: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
-  { name: "Unassigned in open sprints", query: `sprint in openSprints() AND assignee is EMPTY AND status != Done` },
-  { name: "Open SMART Imaging decisions", query: `project = SIA AND type = Decision AND status != Done ORDER BY key` },
-  { name: "SMART Imaging GitHub issues", query: `project = SIA AND labels = github` },
-  { name: "Proposals in review, or anything mentioning DICOMweb", query: `(project = SIA AND status = "In Review") OR text ~ "DICOMweb"` },
+  { name: "Unassigned in open sprints", query: `sprint in openSprints() AND assignee is EMPTY AND done = false` },
+  { name: "Open SMART Imaging decisions", query: `tracker = SIA AND type = Decision AND done = false ORDER BY key` },
+  { name: "SMART Imaging GitHub issues", query: `tracker = SIA AND labels = github` },
+  { name: "Proposals in review, or anything mentioning DICOMweb", query: `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"` },
   { name: "Mentions “accession”", query: `text ~ "accession" ORDER BY created DESC` },
   { name: "Issues lloydbot commented on", query: `commenter = lloydbot ORDER BY updated DESC` },
   { name: "Where I'm @-mentioned", query: `mentioned = currentUser() ORDER BY updated DESC` },

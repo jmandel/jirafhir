@@ -230,7 +230,7 @@ textarea.input { resize: vertical; line-height: 20px; }
 
 /* board */
 .board { overflow-x: auto; padding-bottom: 8px; }
-.board-cols { display: grid; grid-template-columns: repeat(4, minmax(216px, 1fr)); gap: 8px; min-width: 888px; }
+.board-cols { display: grid; grid-template-columns: repeat(var(--board-cols, 4), minmax(216px, 1fr)); gap: 8px; min-width: calc(var(--board-cols, 4) * 222px); }
 .board-heads { position: sticky; top: 0; z-index: 2; }
 .col-head { background: var(--bg-neutral); border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding: 12px 12px 6px; font-size: 12px; font-weight: 600; color: var(--text-subtle); text-transform: uppercase; letter-spacing: .02em; display: flex; align-items: center; gap: 2px; }
 .done-check { color: var(--green); margin-left: 6px; }
@@ -1295,3 +1295,15 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .help-label { font-size: 12px; font-weight: 600; color: var(--text-subtlest); margin: 0 0 4px; text-transform: uppercase; letter-spacing: .03em; }
 .help-fhir { color: var(--text-subtle); border-left: 2px solid var(--border-strong); padding-left: 8px; }
 @media (max-width: 720px) { .help-example { grid-template-columns: minmax(0, 1fr); } }
+
+/* Trackers (src/views/TrackerPage.tsx) and mirrored issues */
+.tracker-page .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 8px 0 16px; }
+.tracker-page .facts dt { color: var(--text-subtle); }
+.tracker-page .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.tracker-states { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 4px; }
+.plain-table { border-collapse: collapse; width: 100%; max-width: 720px; }
+.plain-table th, .plain-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.plain-table th { font-weight: 600; color: var(--text-subtle); }
+.mirror-note { margin: 0 0 12px; padding: 6px 10px; border-left: 3px solid var(--border-strong); color: var(--text-subtle); }
+.field-values { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.field-value { overflow-wrap: anywhere; }

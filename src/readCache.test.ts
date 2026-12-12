@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { affects, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
+import { EXT } from "./model";
 
 const ok = (body: string): Cached => ({ status: 200, headers: [["content-type", "application/fhir+json"]], body });
 /** A loader that counts calls and answers with the current "server" value. */
@@ -13,7 +14,8 @@ const deps = (p: string) => depsOf(p)!;
 const hit = (path: string, w: CacheWrite) => deps(path).some((d) => affects(d, w));
 
 const SPACE = "https://stoke.exe.xyz/fhir/sid/project-key";
-const task = (group: string, extra: any = {}) => ({ resourceType: "Task", groupIdentifier: { system: SPACE, value: group }, status: "requested", ...extra });
+const FIELD = "https://stoke.exe.xyz/fhir/field/workgroup";
+const task = (group: string, extra: any = {}) => ({ resourceType: "Task", status: "requested", extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/tr-x" } }, { url: EXT.issueSpace, valueReference: { reference: `Group/g-${group.toLowerCase()}` } }, { url: EXT.issueField, extension: [{ url: "key", valueCode: "workgroup" }, { url: "index", valueCoding: { system: FIELD, code: group.toLowerCase() } }] }], ...extra });
 
 describe("read cache: what an answer depends on", () => {
   test("shapes", () => {
@@ -43,28 +45,29 @@ describe("read cache: what an answer depends on", () => {
   });
 
   test("a space's issue list: writes of issues in that space, judged before and after", () => {
-    const sia = "Task?group-identifier=SIA&_count=1000";
+    const sia = "Task?space=Group/g-sia&_count=1000";
     expect(hit(sia, { type: "Task", id: "1", after: task("SIA") })).toBe(true); // created there
     expect(hit(sia, { type: "Task", id: "1", after: task("IPS") })).toBe(false); // elsewhere
     expect(hit(sia, { type: "Task", id: "1", before: task("SIA"), after: task("IPS") })).toBe(true); // moved out
     expect(hit(sia, { type: "Task", id: "1", before: task("SIA") })).toBe(true); // deleted
     expect(hit(sia, { type: "Task", id: "1", before: task("IPS"), unknownBefore: true, after: task("IPS") })).toBe(true); // before not known
-    expect(hit(`Task?group-identifier=${encodeURIComponent(SPACE + "|SIA")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(true);
-    expect(hit(`Task?group-identifier=${encodeURIComponent("https://other|SIA")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(false);
-    expect(hit("Task?group-identifier=SIA,IPS", { type: "Task", id: "1", after: task("IPS") })).toBe(true);
-    expect(hit("Task?group-identifier=SIA", { type: "Communication", id: "1", after: {} })).toBe(false);
+    expect(hit(`Task?field=${encodeURIComponent(FIELD + "|sia")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(true);
+    expect(hit("Task?tracker=Basic/tr-y", { type: "Task", id: "1", after: task("SIA") })).toBe(false);
+    expect(hit(`Task?field=${encodeURIComponent("https://other|sia")}`, { type: "Task", id: "1", after: task("SIA") })).toBe(false);
+    expect(hit("Task?space=Group/g-sia,Group/g-ips", { type: "Task", id: "1", after: task("IPS") })).toBe(true);
+    expect(hit("Task?space=Group/g-sia", { type: "Communication", id: "1", after: {} })).toBe(false);
   });
 
   test("filters it can't judge are left out: alone they match everything, beside known ones the known ones decide", () => {
     const w: CacheWrite = { type: "Task", id: "1", after: task("IPS") };
-    expect(hit("Task?group-identifier:not=SIA", w)).toBe(true);
+    expect(hit("Task?space:not=Group/g-sia", w)).toBe(true);
     expect(hit("Task?summary:contains=x", w)).toBe(true);
     expect(hit("Task?_text=token", w)).toBe(true);
     expect(hit("Task?owner=u1", w)).toBe(true); // not a Type/id reference
     // An issue in IPS can't be in a search for SIA issues, whatever else it asks.
-    expect(hit("Task?group-identifier=SIA&_text=token", w)).toBe(false);
-    expect(hit("Task?group-identifier=SIA&_lastUpdated=gt2026", w)).toBe(false);
-    expect(hit("Task?group-identifier=IPS&_text=token", w)).toBe(true);
+    expect(hit("Task?space=Group/g-sia&_text=token", w)).toBe(false);
+    expect(hit("Task?space=Group/g-sia&_lastUpdated=gt2026", w)).toBe(false);
+    expect(hit("Task?space=Group/g-ips&_text=token", w)).toBe(true);
     // Site search of pages: a draft's save (preliminary) does not touch it; a published page's does.
     const draft = { resourceType: "Composition", status: "preliminary", subject: { reference: "Group/a" } };
     expect(hit("Composition?_text=kickoff&status=final,amended&_count=5&_sort=-_lastUpdated", { type: "Composition", id: "p-draft", before: draft, after: draft })).toBe(false);
@@ -119,7 +122,7 @@ describe("read cache", () => {
   test("a hit until a write that may change it; then the next read sees the write (read-your-writes)", async () => {
     const c = readCache();
     const s = server("v1");
-    const k = "Task?group-identifier=SIA&_count=1000";
+    const k = "Task?space=Group/g-sia&_count=1000";
     expect((await c.get(k, deps(k), s.load)).how).toBe("miss");
     expect((await c.get(k, deps(k), s.load)).how).toBe("hit");
     s.set("v2");
@@ -137,11 +140,11 @@ describe("read cache", () => {
     const c = readCache();
     const s = server("x");
     await c.get("t", deps("Task/a"), s.load);
-    await c.get("l", deps("Task?group-identifier=SIA"), s.load);
+    await c.get("l", deps("Task?space=Group/g-sia"), s.load);
     await c.get("b", deps("Basic?subject=Group/g"), s.load);
     c.wrote(["Task"]);
     expect((await c.get("t", deps("Task/a"), s.load)).how).toBe("miss");
-    expect((await c.get("l", deps("Task?group-identifier=SIA"), s.load)).how).toBe("miss");
+    expect((await c.get("l", deps("Task?space=Group/g-sia"), s.load)).how).toBe("miss");
     expect((await c.get("b", deps("Basic?subject=Group/g"), s.load)).how).toBe("hit");
   });
 
@@ -169,7 +172,7 @@ describe("read cache", () => {
 
   test("a write while a read is in flight: later readers don't join it, and its answer is not kept", async () => {
     const c = readCache();
-    const k = "Task?group-identifier=SIA";
+    const k = "Task?space=Group/g-sia";
     let value = "old";
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
@@ -186,7 +189,7 @@ describe("read cache", () => {
 
   test("a write that can't change a read in flight neither stops others joining it nor its answer being kept", async () => {
     const c = readCache();
-    const k = "Task?group-identifier=SIA";
+    const k = "Task?space=Group/g-sia";
     let calls = 0;
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
@@ -202,7 +205,7 @@ describe("read cache", () => {
 
   test("a read in flight that a write affects, with other reads and writes around it", async () => {
     const c = readCache();
-    const a = "Task?group-identifier=SIA", b = "Task?group-identifier=IPS";
+    const a = "Task?space=Group/g-sia", b = "Task?space=Group/g-ips";
     const gates: (() => void)[] = [];
     const slow = (v: string) => () => new Promise<Cached>((r) => gates.push(() => r(ok(v))));
     const pa = c.get(a, deps(a), slow("a-old"));
@@ -217,11 +220,11 @@ describe("read cache", () => {
 
   test("warming: a hot answer a write drops is fetched again at once (fresh), a cold one is not", async () => {
     const c = readCache();
-    const k = "Task?group-identifier=SIA";
+    const k = "Task?space=Group/g-sia";
     const s = server("v1");
     await c.get(k, deps(k), s.load);
     for (let i = 0; i < 3; i++) expect((await c.get(k, deps(k), s.load)).how).toBe("hit");
-    const cold = "Task?group-identifier=SIA&_count=5";
+    const cold = "Task?space=Group/g-sia&_count=5";
     const sc = server("c1");
     await c.get(cold, deps(cold), sc.load);
     s.set("v2"); sc.set("c2");

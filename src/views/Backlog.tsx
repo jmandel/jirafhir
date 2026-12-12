@@ -1,12 +1,25 @@
 import React, { useRef, useState } from "react";
-import { COLUMNS, type ColumnId, type Issue, type Sprint } from "../model";
+import { backlogState, startState, stateOf, type Issue, type Sprint, type Tracker } from "../model";
 import { setQuery } from "../router";
-import { attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, useStore } from "../store";
+import { attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, spaceTrackers, trackerById, trackerOf, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate } from "../ui";
 import { CompleteSprint } from "./Board";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, BulkBar, SelectBox, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, useSelection, withAccount, type MenuAction } from "./IssueActions";
 import { FhirOnly } from "../settings";
+
+/**
+ * Planning into a sprint moves an issue from its tracker's backlog state to its start state; taking
+ * it out of sprints moves it back (only between those two states; other states are left alone).
+ */
+function plannedState(i: Issue, sprint: string | undefined): Partial<Issue> {
+  const tr = trackerOf(i);
+  const backlog = backlogState(tr), start = startState(tr);
+  if (!backlog) return {};
+  if (!sprint && i.status === start) return { status: backlog };
+  if (sprint && i.status === backlog) return { status: start };
+  return {};
+}
 
 export function Backlog({ spaceKey }: { spaceKey: string }) {
   const { space, data } = useSpaceData(spaceKey);
@@ -23,7 +36,10 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   const me = useStore((s) => s.me);
   useListEntryKeys(".backlog-sections .bl-row");
 
-  const all = data ? [...data.issues.values()] : [];
+  // The backlog and sprints plan the space's own work: issues of its writable trackers (a mirror's issues are planned where they live).
+  const trackers = useStore((s) => s.trackers);
+  const createIn = useStore((s) => spaceTrackers(space, s).find((t) => !t.readOnly));
+  const all = data ? [...data.issues.values()].filter((i) => trackers.some((t) => t.id === i.tracker && !t.readOnly)) : [];
   const epics = all.filter((i) => i.type === "epic").sort((a, b) => a.rank - b.rank);
   const epicMap = new Map(epics.map((e) => [e.id, e]));
   const match = (i: Issue) => i.type !== "epic" &&
@@ -33,7 +49,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   const hasActive = sprints.some((s) => s.state === "active");
   const sections: { id: string; sprint?: Sprint; issues: Issue[] }[] = [
     ...sprints.map((s) => ({ id: s.id, sprint: s, issues: all.filter((i) => i.sprint === s.id && match(i)) })),
-    { id: "backlog", issues: all.filter((i) => !i.sprint && i.column !== "done" && match(i)) },
+    { id: "backlog", issues: all.filter((i) => !i.sprint && !i.done && match(i)) },
   ].map((s) => ({ ...s, issues: s.issues.sort((a, b) => a.rank - b.rank) }));
   const order = sections.flatMap((s) => (collapsed[s.id] ? [] : s.issues.map((i) => i.id)));
   const selection = useSelection(order);
@@ -49,23 +65,19 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
     if (!issue) return;
     const rest = list.filter((i) => i.id !== issue.id);
     const sprint = sectionId === "backlog" ? undefined : sectionId;
-    const patch: Partial<Issue> = { rank: rankBetween(rest[index - 1], rest[index]), sprint };
-    if (!sprint && issue.column === "todo") patch.column = "backlog";
-    if (sprint && issue.column === "backlog") patch.column = "todo";
+    const patch: Partial<Issue> = { rank: rankBetween(rest[index - 1], rest[index]), ...plannedState(issue, sprint), sprint };
     if (issue.sprint === sprint && issue.rank === patch.rank) return;
     saveIssue(issue, patch);
   };
 
   // Keyboard and menu alternatives to drag and drop. Ranks come from the unfiltered section.
-  const sectionAll = (id: string) => all.filter((i) => i.type !== "epic" && (id === "backlog" ? !i.sprint && i.column !== "done" : i.sprint === id)).sort((a, b) => a.rank - b.rank);
+  const sectionAll = (id: string) => all.filter((i) => i.type !== "epic" && (id === "backlog" ? !i.sprint && !i.done : i.sprint === id)).sort((a, b) => a.rank - b.rank);
   const sectionName = (id: string) => (id === "backlog" ? "Backlog" : sprints.find((s) => s.id === id)?.name ?? "sprint");
   const act = (id: string, fn: () => unknown) => withAccount(() => { fn(); focusIssueSoon(id); });
   const place = (i: Issue, sectionId: string, where: "top" | "bottom") => {
     const rest = sectionAll(sectionId).filter((x) => x.id !== i.id);
     const sprint = sectionId === "backlog" ? undefined : sectionId;
-    const patch: Partial<Issue> = { sprint, rank: where === "top" ? rankBetween(undefined, rest[0]) : rankBetween(rest[rest.length - 1], undefined) };
-    if (!sprint && i.column === "todo") patch.column = "backlog";
-    if (sprint && i.column === "backlog") patch.column = "todo";
+    const patch: Partial<Issue> = { sprint, rank: where === "top" ? rankBetween(undefined, rest[0]) : rankBetween(rest[rest.length - 1], undefined), ...plannedState(i, sprint) };
     act(i.id, () => saveIssue(i, patch));
   };
   const actionsFor = (i: Issue, secId: string): MenuAction[] => {
@@ -74,7 +86,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
       ...sections.filter((s) => s.id !== secId).map((s) => ({ group: "Move to", label: sectionName(s.id), run: () => place(i, s.id, "bottom") })),
       { group: "Position", label: `Top of ${sectionName(secId)}`, disabled: !rest.length || rest[0].rank > i.rank, run: () => place(i, secId, "top") },
       { group: "Position", label: `Bottom of ${sectionName(secId)}`, disabled: !rest.length || rest[rest.length - 1].rank < i.rank, run: () => place(i, secId, "bottom") },
-      ...COLUMNS.filter((c) => c.id !== i.column).map((c) => ({ group: "Status", label: c.name, run: () => act(i.id, () => saveIssue(i, { column: c.id as ColumnId })) })),
+      ...trackerOf(i).states.filter((c) => c.code !== i.status).map((c) => ({ group: "Status", label: c.name, run: () => act(i.id, () => saveIssue(i, { status: c.code })) })),
       ...(me && i.assignee !== me ? [{ group: "Assignee", label: "Assign to me", hint: "a", run: () => act(i.id, () => saveIssue(i, { assignee: me })) }] : []),
       ...(i.assignee ? [{ group: "Assignee", label: "Unassign", run: () => act(i.id, () => saveIssue(i, { assignee: undefined })) }] : []),
       { group: "Issue", label: selection.sel.has(i.id) ? "Deselect" : "Select for bulk change", hint: "x", run: () => selection.toggle(i.id) },
@@ -111,7 +123,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
             <button className={`epic-item ${epicFilter === null ? "sel" : ""}`} onClick={() => setEpicFilter(null)}>All issues</button>
             {epics.map((e) => {
               const kids = all.filter((i) => i.parent === e.id);
-              const done = kids.filter((k) => k.column === "done").length;
+              const done = kids.filter((k) => k.done).length;
               return (
                 <button key={e.id} className={`epic-item ${epicFilter === e.id ? "sel" : ""}`} onClick={() => setEpicFilter(epicFilter === e.id ? null : e.id)}>
                   <span className="epic-dot" style={{ background: epicColor(e.id).color }} />
@@ -129,7 +141,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
         <div className="backlog-sections">
           {sections.map((sec) => {
             const pts = sec.issues.reduce((a, i) => a + (i.points ?? 0), 0);
-            const byCat = (c: string) => sec.issues.filter((i) => (c === "done" ? i.column === "done" : c === "ip" ? ["inprogress", "review"].includes(i.column) : ["todo", "backlog"].includes(i.column))).length;
+            const byCat = (c: "new" | "indeterminate" | "done") => sec.issues.filter((i) => (stateOf(trackerById(i.tracker), i.status)?.category ?? "new") === c).length;
             const over = drag?.over?.section === sec.id;
             const isCollapsed = collapsed[sec.id];
             return (
@@ -156,7 +168,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
                   <span className="muted small">({sec.issues.length} issue{sec.issues.length === 1 ? "" : "s"})</span>
                   <div className="grow" />
                   <span className="cat-counts" title="To do / in progress / done">
-                    <span className="cnt cnt-new">{byCat("new")}</span><span className="cnt cnt-ip">{byCat("ip")}</span><span className="cnt cnt-done">{byCat("done")}</span>
+                    <span className="cnt cnt-new">{byCat("new")}</span><span className="cnt cnt-ip">{byCat("indeterminate")}</span><span className="cnt cnt-done">{byCat("done")}</span>
                   </span>
                   {pts > 0 && <span className="points" title="Story points">{pts}</span>}
                   {writable && sec.sprint?.state === "future" && !hasActive && <button className="btn btn-primary btn-sm" onClick={() => setEditing({ ...sec.sprint!, state: "active" })} disabled={!sec.issues.length}>Start sprint</button>}
@@ -180,7 +192,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
                       return out;
                     })()}
                     {!sec.issues.length && <div className="bl-empty muted">{sec.sprint ? "Plan a sprint by dragging issues here." : "Your backlog is empty."}</div>}
-                    {writable && <InlineCreate spaceKey={spaceKey} sprint={sec.sprint?.id} />}
+                    {writable && <InlineCreate spaceKey={spaceKey} sprint={sec.sprint?.id} tracker={createIn} />}
                   </div>
                 )}
               </section>
@@ -211,14 +223,14 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd, sele
         setQuery("selectedIssue", i.key, false);
       }}
       onKeyDown={onKeyDown}>
-      <TypeIcon type={i.type} />
-      <span className={`bl-key ${i.column === "done" ? "struck" : ""}`}>{i.key}</span>
+      <TypeIcon type={i.type} tracker={i.tracker} />
+      <span className={`bl-key ${i.done ? "struck" : ""}`}>{i.key}</span>
       <span className="bl-summary ellipsis">{i.summary}</span>
       <span className="bl-tags">
         {i.labels.slice(0, 2).map((l) => <Label key={l} name={l} />)}
         {epic && <span className="epic-chip" style={epicColor(epic.id)}>{epic.summary}</span>}
       </span>
-      <StatusLozenge column={i.column} resolution={i.resolution} />
+      <StatusLozenge issue={i} />
       <span className="points-cell">{i.points != null ? <span className="points">{i.points}</span> : null}</span>
       <PriorityIcon p={i.priority} />
       <Avatar id={i.assignee} size={24} />
@@ -228,21 +240,23 @@ function Row({ issue: i, epic, dragging, draggable, onDragStart, onDragEnd, sele
   );
 }
 
-function InlineCreate({ spaceKey, sprint }: { spaceKey: string; sprint?: string }) {
+function InlineCreate({ spaceKey, sprint, tracker }: { spaceKey: string; sprint?: string; tracker?: Tracker }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
+  if (!tracker) return null;
   if (!open) return <button className="bl-create" onClick={() => setOpen(true)}><Icon name="plus" /> Create issue</button>;
+  const type = tracker.types.find((t) => t.pickable)?.code ?? tracker.types[0].code;
   return (
     <div className="bl-create-box">
-      <TypeIcon type="task" />
+      <TypeIcon type={type} tracker={tracker.id} />
       <input autoFocus placeholder="What needs to be done?" value={v} onChange={(e) => setV(e.target.value)} readOnly={busy}
         onKeyDown={async (e) => {
           if (e.key === "Escape") setOpen(false);
           if (e.key === "Enter" && v.trim() && !busy) {
             // Clear only once the issue exists, so a failed write keeps the text.
             setBusy(true);
-            const created = await createIssue(spaceKey, { summary: v.trim(), sprint, column: sprint ? "todo" : "backlog" });
+            const created = await createIssue(spaceKey, { summary: v.trim(), sprint, status: sprint ? startState(tracker) : backlogState(tracker) ?? startState(tracker) }, tracker.id);
             setBusy(false);
             if (created) setV("");
           }

@@ -139,12 +139,12 @@ function YourWork({ forms = true }: { forms?: boolean }) {
         <div className="work-list">
           {list.map((i) => (
             <div key={i.id} className="work-row" onClick={() => setQuery("selectedIssue", i.key, false)}>
-              <TypeIcon type={i.type} />
+              <TypeIcon type={i.type} tracker={i.tracker} />
               <div className="grow">
                 <div className="ellipsis">{i.summary}</div>
                 <div className="muted small">{i.key} · {spacePathText(spaces, i.space)}{viaOf(i.raw) && <> · updated by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
               </div>
-              <StatusLozenge column={i.column} resolution={i.resolution} />
+              <StatusLozenge issue={i} />
               <span className="muted small nowrap">{timeAgo(i.raw?.meta?.lastUpdated)}</span>
               <Avatar id={i.assignee} size={24} />
             </div>

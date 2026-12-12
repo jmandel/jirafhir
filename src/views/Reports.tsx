@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { fhir } from "../fhir";
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS, taskToIssue, type Issue, type Sprint } from "../model";
-import { useStore } from "../store";
+import { PRIORITIES, resolutionName, stateName, taskToIssue, typeName, type Issue, type Sprint } from "../model";
+import { trackerById, useStore } from "../store";
+
+/** Rows of a bar chart: issues counted by a name (the space's issues may come from several trackers), most first. */
+function counted(issues: Issue[], name: (i: Issue) => string, icon?: (i: Issue) => React.ReactNode) {
+  const m = new Map<string, { n: number; first: Issue }>();
+  for (const i of issues) { const k = name(i); const e = m.get(k); if (e) e.n++; else m.set(k, { n: 1, first: i }); }
+  return [...m].sort((a, b) => b[1].n - a[1].n).map(([k, e]) => ({ label: icon ? <>{icon(e.first)} {k}</> : k, value: e.n }));
+}
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
 import { SpaceHeader, useSpaceData } from "./common";
 import { FhirOnly, useShowFhir } from "../settings";
@@ -14,7 +21,7 @@ export function Reports({ spaceKey }: { spaceKey: string }) {
   const users = useStore((s) => s.users);
   if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
   const issues = [...data.issues.values()].filter((i) => i.type !== "epic");
-  const open = issues.filter((i) => i.column !== "done");
+  const open = issues.filter((i) => !i.done);
   const active = data.sprints.find((s) => s.state === "active");
 
   const byAssignee = [...open.reduce((m, i) => m.set(i.assignee ?? "", (m.get(i.assignee ?? "") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -34,15 +41,15 @@ export function Reports({ spaceKey }: { spaceKey: string }) {
         </div>
         <div className="report-card">
           <h3>Status</h3>
-          <Bars rows={COLUMNS.map((c) => ({ label: c.name, value: issues.filter((i) => i.column === c.id).length }))} />
+          <Bars rows={counted(issues, (i) => stateName(trackerById(i.tracker), i.status))} />
         </div>
         <div className="report-card">
-          <h3>Resolutions <span className="muted small">· Done issues<FhirOnly>, by Task.status and statusReason</FhirOnly></span></h3>
-          <Bars rows={RESOLUTIONS.map((r) => ({ label: r.name, value: issues.filter((i) => i.column === "done" && (i.resolution ?? "done") === r.id).length }))} />
+          <h3>Resolutions <span className="muted small">· resolved issues<FhirOnly>, by statusReason</FhirOnly></span></h3>
+          <Bars rows={counted(issues.filter((i) => i.resolution), (i) => resolutionName(trackerById(i.tracker), i.resolution)!)} />
         </div>
         <div className="report-card">
           <h3>Open issues by type</h3>
-          <Bars rows={ISSUE_TYPES.filter((t) => t.id !== "epic").map((t) => ({ label: <><TypeIcon type={t.id} /> {t.name}</>, value: open.filter((i) => i.type === t.id).length }))} />
+          <Bars rows={counted(open, (i) => typeName(trackerById(i.tracker), i.type), (i) => <TypeIcon type={i.type} tracker={i.tracker} />)} />
         </div>
         <div className="report-card">
           <h3>Open issues by priority</h3>
@@ -85,7 +92,7 @@ function CreatedResolved({ issues }: { issues: Issue[] }) {
   const created = Array(weeks).fill(0), resolved = Array(weeks).fill(0);
   for (const i of issues) {
     const c = bucket(i.created); if (c >= 0 && c < weeks) created[c]++;
-    if (i.column === "done") { const r = bucket(i.resolved); if (r >= 0 && r < weeks) resolved[r]++; }
+    if (i.done) { const r = bucket(i.resolved); if (r >= 0 && r < weeks) resolved[r]++; }
   }
   const W = 720, H = 200, pad = { l: 32, b: 28, t: 18, r: 8 };
   const max = Math.max(1, ...created, ...resolved);
@@ -157,7 +164,7 @@ function Burndown({ sprint, issues }: { sprint: Sprint; issues: Issue[] }) {
   for (let d = 0; d <= today; d++) {
     const t = start.getTime() + (d + 1) * 864e5 - 1;
     let r = 0;
-    for (const id of ids) { const s = stateAt(id, t); if (s && s.sprint === sprint.id && s.column !== "done" && s.type !== "epic") r += pts(s); }
+    for (const id of ids) { const s = stateAt(id, t); if (s && s.sprint === sprint.id && !s.done && s.type !== "epic") r += pts(s); }
     remaining.push(r);
   }
   const W = 720, H = 220, pad = { l: 36, b: 28, t: 14, r: 12 };

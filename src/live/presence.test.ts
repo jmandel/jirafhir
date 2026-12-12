@@ -8,13 +8,14 @@ import { subscriptions } from "./server/subscriptions";
 import { streams } from "./server/stream";
 import { presenceBundle, readPresence, CS_PRESENCE } from "./presence";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "./topics";
-import { SYS_SPACE_KEY } from "../model";
+import { EXT, SYS_SPACE_KEY } from "../model";
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 const DB: Record<string, any> = {
-  "Task/t1": { resourceType: "Task", id: "t1", groupIdentifier: { value: "SIA" } },
-  "Task/t2": { resourceType: "Task", id: "t2", groupIdentifier: { value: "PCT" } },
+  "Task/t1": { resourceType: "Task", id: "t1", extension: [{ url: EXT.issueSpace, valueReference: { reference: "Group/g-sia" } }] },
+  "Task/t2": { resourceType: "Task", id: "t2", extension: [{ url: EXT.issueSpace, valueReference: { reference: "Group/g-pct" } }] },
   "Group/g-sia": { resourceType: "Group", id: "g-sia", identifier: [{ system: SYS_SPACE_KEY, value: "SIA" }] },
+  "Group/g-pct": { resourceType: "Group", id: "g-pct", identifier: [{ system: SYS_SPACE_KEY, value: "PCT" }] },
   "Practitioner/u-a": { resourceType: "Practitioner", id: "u-a", name: [{ text: "Ada" }] },
   "Practitioner/u-b": { resourceType: "Practitioner", id: "u-b", name: [{ text: "Bob" }] },
 };

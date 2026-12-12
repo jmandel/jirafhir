@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ISSUE_KIND } from "../kinds";
-import { COLUMNS, ISSUE_TYPES, PICKABLE_TYPES, PRIORITIES, RESOLUTIONS, resolutionName, type ColumnId, type Issue, type IssueLink, type Resolution } from "../model";
+import { PRIORITIES, backlogState, resolutionName, startState, stateOf, statusLabel, typeName, type Issue, type IssueLink, type Tracker } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, setPageSpace, toast, useStore,
+  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, loadSpace, restoreVersion, saveIssue, setPageSpace, spaceById, toast, trackerById, useStore,
 } from "../store";
+import { spacesInOrder } from "./CreateMenu";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
 import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
@@ -32,7 +33,7 @@ function useIssue(issueKey: string) {
   useEffect(() => {
     setMissing(false);
     seen.current = false;
-    if (!findIssueByKey(issueKey)) fetchIssueByKey(issueKey).then((i) => { if (!i) setMissing(true); else loadSpace(i.space); }).catch(() => setMissing(true));
+    if (!findIssueByKey(issueKey)) fetchIssueByKey(issueKey).then((i) => { if (!i) setMissing(true); else { const k = spaceById(i.space)?.key; if (k) loadSpace(k); } }).catch(() => setMissing(true));
   }, [issueKey]);
   // Deleted while open (here or by someone else, via live updates).
   useEffect(() => { if (issue) seen.current = true; else if (seen.current) setMissing(true); }, [issue]);
@@ -52,7 +53,8 @@ export function IssueModal({ issueKey }: { issueKey: string }) {
 export function IssuePage({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
   // The sidebar shows the issue's space (for a track: its event's tracks).
-  useEffect(() => { setPageSpace(issue?.space); }, [issue?.space]);
+  const spaceKey = useStore((s) => s.spaces.find((p) => p.id === issue?.space)?.key);
+  useEffect(() => { setPageSpace(spaceKey); }, [spaceKey]);
   useEffect(() => () => setPageSpace(undefined), []);
   if (missing) return <div className="empty-state"><h2>{issueKey} does not exist</h2><p className="muted">It may have been deleted.</p><Link to="/">Go home</Link></div>;
   if (!issue) return <div className="center-fill"><Spinner /></div>;
@@ -60,10 +62,13 @@ export function IssuePage({ issueKey }: { issueKey: string }) {
 }
 
 function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void }) {
-  const space = useStore((s) => s.spaces.find((p) => p.key === i.space));
+  const space = useStore((s) => s.spaces.find((p) => p.id === i.space));
+  const spaces = useStore((s) => s.spaces);
+  const tr = useStore((s) => trackerById(i.tracker, s));
   const data = useStore((s) => s.data[i.space]);
   const me = useStore((s) => s.me);
-  const writable = useStore(canWrite);
+  // A mirrored tracker's issues are read-only here: no edits, no comments.
+  const writable = useStore(canWrite) && !tr?.readOnly;
   const userOptions = useUserOptions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fhirOn = useShowFhir();
@@ -77,8 +82,10 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const children = all.filter((x) => x.parent === i.id).sort((a, b) => a.rank - b.rank);
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed" || s.id === i.sprint);
-  const cancelled = i.column === "done" && i.resolution !== undefined && i.resolution !== "done";
-  const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
+  const cancelled = i.done && tr?.resolutions.find((r) => r.code === i.resolution)?.taskStatus === "cancelled";
+  const category = stateOf(tr, i.status)?.category ?? "new";
+  const doneState = tr?.states.find((s) => s.category === "done");
+  const save = (patch: Partial<Issue>) => tr?.readOnly ? Promise.resolve(undefined) : writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
   // Who last changed each field, and what others changed since this person last looked.
   const hb = useIssueBlame(i);
   const users = useStore((s) => s.users);
@@ -87,12 +94,13 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
 
   const crumbs = <>
     {space && <><SpacePath space={space} /><Link to={spaceUrl(space.key)} onClick={onClose}>Issues</Link><span className="crumb-sep" aria-hidden>›</span></>}
-    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
-    <span className="crumb-issue"><TypeIcon type={i.type} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
+    {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} tracker={p.tracker} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
+    <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   const main = <>
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
+          {tr?.readOnly && <p className="mirror-note small">Mirrored from {tr.source ? new URL(tr.source).host : "elsewhere"}; read-only here. {i.source && <a href={i.source} target="_blank" rel="noreferrer">Discuss in Jira <Icon name="external" size={12} /></a>}</p>}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
           <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={i.space} section="description" /></h3>
@@ -100,14 +108,14 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
 
           {(children.length > 0 || i.type === "epic") && (
             <>
-              <h3 className="section-h">{i.type === "epic" ? "Child issues" : "Sub-tasks"} <span className="muted small">{children.filter((c) => c.column === "done").length} of {children.length} done</span></h3>
-              {children.length > 0 && <div className="progress big"><div style={{ width: `${(children.filter((c) => c.column === "done").length / children.length) * 100}%` }} /></div>}
+              <h3 className="section-h">{i.type === "epic" ? "Child issues" : "Sub-tasks"} <span className="muted small">{children.filter((c) => c.done).length} of {children.length} done</span></h3>
+              {children.length > 0 && <div className="progress big"><div style={{ width: `${(children.filter((c) => c.done).length / children.length) * 100}%` }} /></div>}
               <div className="child-list">
                 {children.map((c) => (
                   <div key={c.id} className="child-row" onClick={() => setQuery("selectedIssue", c.key, false)}>
-                    <TypeIcon type={c.type} /> <span className={`mono small ${c.column === "done" ? "struck" : ""}`}>{c.key}</span>
+                    <TypeIcon type={c.type} tracker={c.tracker} /> <span className={`mono small ${c.done ? "struck" : ""}`}>{c.key}</span>
                     <span className="ellipsis grow">{c.summary}</span>
-                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge column={c.column} resolution={c.resolution} />
+                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge issue={c} />
                   </div>
                 ))}
               </div>
@@ -120,48 +128,62 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   </>;
   const side = <>
           <div className="row gap-sm side-status">
-            <Picker options={statusOptions} value={statusValue(i)} onPick={(v: string) => { const [column, resolution] = v.split(":") as [ColumnId, Resolution?]; save({ column, ...(column === "done" ? { resolution: resolution ?? "done" } : {}) }); }} search={false} className={`status-btn cat-${COLUMNS.find((c) => c.id === i.column)!.category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status">
-              {cancelled ? resolutionName(i.resolution) : COLUMNS.find((c) => c.id === i.column)!.name} <Icon name="chevron" size={12} />
-            </Picker>
-            {i.column !== "done" && writable && <button className="btn btn-sm" onClick={() => save({ column: "done" })}>✓ Done</button>}
+            {tr && !tr.readOnly ? <Picker options={statusOptions(tr)} value={statusValue(i, tr)} onPick={(v: string) => { const [status, resolution] = v.split(":"); save({ status, ...(resolution ? { resolution } : {}) }); }} search={false} className={`status-btn cat-${category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status">
+              {statusLabel(tr, i)} <Icon name="chevron" size={12} />
+            </Picker> : <StatusLozenge issue={i} />}
+            {!i.done && writable && doneState && <button className="btn btn-sm" onClick={() => save({ status: doneState.code })}>✓ {doneState.name}</button>}
           </div>
           <div className={`status-blame ${hb.changed.has("status") ? "changed" : ""}`}><BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} label="Status" /></div>
           <div className={`details ${phone && !detailsOpen ? "collapsed" : ""}`}>
             {phone
               ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>
               : <div className="details-head">Details</div>}
-            {i.column === "done" && (
+            <Field label="Tracker">
+              <span className="field-static">{tr ? <Link to={`/t/${tr.key}`} onClick={onClose}>{tr.name}</Link> : "—"} <span className="muted mono small">{i.key}</span></span>
+            </Field>
+            <Field label="Space" {...fb("space")}>
+              {writable ? <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="field-btn" width={320}>
+                {space?.name ?? i.space}
+              </Picker> : <span className="field-static">{space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : i.space}</span>}
+            </Field>
+            {(i.done || i.resolution) && tr && (
               <Field label="Resolution" {...fb("status")}>
-                <Picker options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.name, hint: fhirOn ? `Task.status ${r.taskStatus}` : undefined }))} value={i.resolution ?? "done"} onPick={(v: Resolution) => save({ resolution: v })} search={false} className="field-btn" width={260}>
-                  {resolutionName(i.resolution ?? "done")}
-                </Picker>
+                {writable ? <Picker options={tr.resolutions.map((r) => ({ value: r.code, label: r.name, hint: fhirOn ? `Task.status ${r.taskStatus}` : undefined }))} value={i.resolution} onPick={(v: string) => save({ resolution: v })} search={false} className="field-btn" width={260}>
+                  {resolutionName(tr, i.resolution) ?? "None"}
+                </Picker> : <span className="field-static">{resolutionName(tr, i.resolution) ?? "None"}</span>}
               </Field>
             )}
+            {tr?.fields.filter((f) => writable || i.fields[f.key]?.length).map((f) => (
+              <Field key={f.key} label={f.name}>
+                {writable ? <FieldInput def={f} values={i.fields[f.key] ?? []} onSave={(vs) => save({ fields: { ...i.fields, [f.key]: vs } })} />
+                  : <span className="field-static field-values">{(i.fields[f.key] ?? []).map((v, k) => <FieldValue key={k} type={f.type} value={v} />)}</span>}
+              </Field>
+            ))}
             <Field label="Assignee" {...fb("assignee")}>
-              <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
+              {tr?.readOnly ? <span className="field-static"><Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} /></span> : <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
                 <Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} />
-              </Picker>
+              </Picker>}
               {writable && i.assignee !== me && <button className="link-btn small" onClick={() => save({ assignee: me })}>Assign to me</button>}
             </Field>
             <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} /></span></Field>
             <Field label="Labels" {...fb("labels")}>
               <div className="row wrap gap-sm">
                 {i.labels.map((l) => <Label key={l} name={l} onRemove={writable ? () => save({ labels: i.labels.filter((x) => x !== l) }) : undefined} />)}
-                <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={i.labels} multi onPick={(l) => save({ labels: i.labels.includes(l) ? i.labels.filter((x) => x !== l) : [...i.labels, l] })} onCreate={(t) => save({ labels: [...i.labels, t.toLowerCase().replace(/\s+/g, "-")] })} className="field-btn subtle">{i.labels.length ? "+" : "Add labels"}</Picker>
+                {tr?.readOnly ? !i.labels.length && <span className="muted">None</span> : <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={i.labels} multi onPick={(l) => save({ labels: i.labels.includes(l) ? i.labels.filter((x) => x !== l) : [...i.labels, l] })} onCreate={(t) => save({ labels: [...i.labels, t.toLowerCase().replace(/\s+/g, "-")] })} className="field-btn subtle">{i.labels.length ? "+" : "Add labels"}</Picker>}
               </div>
             </Field>
-            {i.type !== "epic" && (
+            {i.type !== "epic" && !tr?.readOnly && (
               <Field label="Parent" {...fb("parent")}>
-                <Picker options={[{ value: undefined, label: "None" }, ...parentOptions.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} /> }))]} value={i.parent} onPick={(v) => save({ parent: v })} className="field-btn" width={340}>
+                <Picker options={[{ value: undefined, label: "None" }, ...parentOptions.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={i.parent} onPick={(v) => save({ parent: v })} className="field-btn" width={340}>
                   {!parent ? <span className="muted">None</span>
                     : parent.type === "epic" ? <span className="epic-chip" style={epicColor(parent.id)}>{parent.summary}</span>
-                    : <span className="parent-ref"><TypeIcon type={parent.type} /> <span className="mono small">{parent.key}</span> <span className="ellipsis">{parent.summary}</span></span>}
+                    : <span className="parent-ref"><TypeIcon type={parent.type} tracker={parent.tracker} /> <span className="mono small">{parent.key}</span> <span className="ellipsis">{parent.summary}</span></span>}
                 </Picker>
               </Field>
             )}
-            {i.type !== "epic" && <>
+            {i.type !== "epic" && tr && !tr.readOnly && <>
             <Field label="Sprint" {...fb("sprint")}>
-              <Picker options={[{ value: undefined, label: "None (backlog)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state }))]} value={i.sprint} onPick={(v) => save({ sprint: v, ...(v && i.column === "backlog" ? { column: "todo" as ColumnId } : {}) })} className="field-btn">
+              <Picker options={[{ value: undefined, label: "None (backlog)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state }))]} value={i.sprint} onPick={(v) => save({ sprint: v, ...(v && i.status === backlogState(tr) ? { status: startState(tr) } : {}) })} className="field-btn">
                 {sprints.find((s) => s.id === i.sprint)?.name ?? <span className="muted">None</span>}
               </Picker>
             </Field>
@@ -172,25 +194,25 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </Field>
             </>}
             <Field label="Priority" {...fb("priority")}>
-              <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
+              {tr?.readOnly ? <span className="field-static"><PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}</span> : <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
                 <PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}
-              </Picker>
-            </Field>
-            <Field label="Type" {...fb("type")}>
-              {i.type === "fill-form" ? <span className="field-static"><TypeIcon type={i.type} /> {ISSUE_TYPES.find((t) => t.id === i.type)?.name}</span> : <Picker options={PICKABLE_TYPES.map((t) => ({ value: t.id, label: t.name, icon: <TypeIcon type={t.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
-                <TypeIcon type={i.type} /> {ISSUE_TYPES.find((t) => t.id === i.type)?.name}
               </Picker>}
             </Field>
-            <Field label="Due date" {...fb("due")}>
-              {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
+            <Field label="Type" {...fb("type")}>
+              {!writable || !tr?.types.find((t) => t.code === i.type)?.pickable ? <span className="field-static"><TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}</span> : <Picker options={tr.types.filter((t) => t.pickable).map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
+                <TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}
+              </Picker>}
             </Field>
+            {(writable || i.due) && <Field label="Due date" {...fb("due")}>
+              {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
+            </Field>}
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
             <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
-            {i.resolved && i.column === "done" && <div>Resolved {fmtDate(i.resolved)}</div>}
+            {i.resolved && i.done && <div>Resolved {fmtDate(i.resolved)}</div>}
             {fhirOn ? <div className="mono">Task/{i.id} · version {i.versionId}</div> : <div>Version {i.versionId}</div>}
-            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : "Source"}</a>}
+            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : tr?.readOnly ? "Discuss in Jira" : "Source"}</a>}
           </div>
   </>;
 
@@ -198,7 +220,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
     <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
       actions={writable && <>{i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
       space={i.space} section={(s) => (s === "description" ? "the description" : s)}
-      agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
+      agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, spaceKey: space?.key, tracker: tr, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
           <div className="modal-head"><h2>Delete {i.key}?</h2></div>
@@ -207,7 +229,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             : <>This deletes {i.key} and its comments, and removes links other issues have to it.</>}</div>
           <div className="modal-foot"><div className="grow" />
             <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
-            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(spaceUrl(i.space, "backlog")); }}>Delete</button>
+            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(space ? spaceUrl(space.key) : "/"); }}>Delete</button>
           </div>
         </Modal>
       )}
@@ -215,12 +237,35 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   );
 }
 
-// Status menu: the columns, then Done with each other resolution (Task.status = cancelled).
-const statusOptions = [
-  ...COLUMNS.map((c) => ({ value: c.id as string, label: c.name, icon: <StatusLozenge column={c.id} /> })),
-  ...RESOLUTIONS.filter((r) => r.id !== "done").map((r) => ({ value: `done:${r.id}`, label: r.name, hint: "Done", icon: <StatusLozenge column="done" resolution={r.id} /> })),
-];
-const statusValue = (i: Issue) => (i.column === "done" && i.resolution && i.resolution !== "done" ? `done:${i.resolution}` : i.column);
+// Status menu: the tracker's states, then its first done state with each other resolution ("Won't do").
+function statusOptions(tr: Tracker) {
+  const done = tr.states.find((s) => s.category === "done");
+  const lozenge = (status: string, resolution?: string) => <StatusLozenge issue={{ tracker: tr.id, status, resolution, done: stateOf(tr, status)?.category === "done" }} />;
+  return [
+    ...tr.states.map((s) => ({ value: s.code, label: s.name, icon: lozenge(s.code, s.category === "done" ? tr.resolutions[0]?.code : undefined) })),
+    ...(done ? tr.resolutions.slice(1).map((r) => ({ value: `${done.code}:${r.code}`, label: r.name, hint: done.name, icon: lozenge(done.code, r.code) })) : []),
+  ];
+}
+const statusValue = (i: Issue, tr: Tracker) => (i.done && i.resolution && i.resolution !== tr.resolutions[0]?.code ? `${i.status}:${i.resolution}` : i.status);
+
+/** A custom field's value: a link opens, a date reads as a date, the rest as text. */
+function FieldValue({ type, value }: { type: string; value: string }) {
+  if (type === "link" && /^https?:\/\//.test(value)) return <a href={value} target="_blank" rel="noreferrer" className="field-value">{value.replace(/^https?:\/\//, "").slice(0, 60)}</a>;
+  if (type === "date") return <span className="field-value">{fmtDate(value)}</span>;
+  if (type === "markdown") return <div className="field-value"><Markdown text={value} /></div>;
+  return <span className="field-value">{value}</span>;
+}
+/** Edit a custom field: a choice picks from its options; anything else is text (several values: one per line). */
+function FieldInput({ def, values, onSave }: { def: Tracker["fields"][number]; values: string[]; onSave: (vs: string[]) => void }) {
+  if (def.type === "choice" && def.options?.length) {
+    return <Picker options={def.options.map((o) => ({ value: o, label: o }))} value={def.multiple ? values : values[0]} multi={def.multiple}
+      onPick={(o: string) => onSave(def.multiple ? (values.includes(o) ? values.filter((x) => x !== o) : [...values, o]) : [o])} className="field-btn">
+      {values.length ? values.join(", ") : <span className="muted">None</span>}
+    </Picker>;
+  }
+  return <InlineText className="field-text" value={values.join("\n")} multiline={def.multiple || def.type === "markdown"} placeholder="None"
+    onSave={(v) => onSave((def.multiple ? v.split("\n") : [v]).map((x) => x.trim()).filter(Boolean))} />;
+}
 
 /**
  * A date input fires change events while the year is still being typed (0002, 0020, 0202…),
@@ -279,17 +324,21 @@ function AddChild({ issue }: { issue: Issue }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
+  const tr = useStore((s) => trackerById(issue.tracker, s));
+  const spaceKey = useStore((s) => s.spaces.find((p) => p.id === issue.space)?.key);
   const epic = issue.type === "epic";
+  if (!tr || !spaceKey) return null;
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="plus" size={12} /> {epic ? "Add child issue" : "Create sub-task"}</button>;
-  const fields: Partial<Issue> = epic ? { parent: issue.id, column: "backlog" }
-    : { parent: issue.id, type: "subtask", sprint: issue.sprint, column: issue.sprint || issue.column !== "backlog" ? "todo" : "backlog" };
+  const backlog = backlogState(tr) ?? startState(tr);
+  const fields: Partial<Issue> = epic ? { parent: issue.id, status: backlog }
+    : { parent: issue.id, ...(tr.types.some((t) => t.code === "subtask") ? { type: "subtask" } : {}), sprint: issue.sprint, status: issue.sprint || issue.status !== backlog ? startState(tr) : backlog };
   return (
     <input autoFocus className="input" placeholder={`${epic ? "Child issue" : "Sub-task"} summary, ↵ to create`} value={v} readOnly={busy} onChange={(e) => setV(e.target.value)} onBlur={() => !v && setOpen(false)}
       onKeyDown={async (e) => {
         if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
         if (e.key === "Enter" && v.trim() && !busy) {
           setBusy(true);
-          const created = await createIssue(issue.space, { summary: v.trim(), ...fields });
+          const created = await createIssue(spaceKey, { summary: v.trim(), ...fields }, tr.id);
           setBusy(false);
           if (created) setV(""); // keep the text if the write failed
         }
@@ -301,7 +350,7 @@ function LinkIssue({ issue }: { issue: Issue }) {
   const data = useStore((s) => s.data[issue.space]);
   const [type, setType] = useState<IssueLink["type"]>("relates to");
   const [open, setOpen] = useState(false);
-  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} /> })) : [];
+  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];
   // The link type only shows once you start linking: "This issue [blocks ▾] [Choose an issue]".
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="link" size={12} /> Link issue</button>;
   return (

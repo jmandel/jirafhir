@@ -1,9 +1,12 @@
 // Context-aware query typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
-import { COLUMNS, ISSUE_TYPES, PRIORITIES, RESOLUTIONS } from "./model";
+import { PRIORITIES, type Tracker } from "./model";
+import { queryFields } from "./query";
 
 export interface Vocab {
-  projects: { key: string; name: string }[];
+  spaces: { key: string; name: string }[];
+  /** Trackers: their keys, and the names of their states, resolutions, types and fields. */
+  trackers: Tracker[];
   users: { login: string; name: string }[];
   labels: string[];
   sprints: { name: string; state: string; project: string }[];
@@ -14,10 +17,11 @@ export interface Suggestion { label: string; insert: string; hint?: string; kind
 export interface SuggestResult { from: number; to: number; items: Suggestion[]; context: string }
 
 const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
-  { name: "project", hint: "Space key (Task.groupIdentifier)", ops: ["=", "in", "!="] },
-  { name: "space", hint: "Same as project", ops: ["=", "in", "!="] },
-  { name: "status", hint: "Workflow column", ops: ["=", "!=", "in", "not in"] },
-  { name: "resolution", hint: "Done, Won't do… (Task.status + statusReason)", ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] },
+  { name: "tracker", hint: "Key prefix (issue-tracker)", ops: ["=", "in", "!="] },
+  { name: "space", hint: "The space that owns it (issue-space)", ops: ["=", "in", "!="] },
+  { name: "status", hint: "Workflow state", ops: ["=", "!=", "in", "not in"] },
+  { name: "done", hint: "In a done state (Task.status completed or cancelled)", ops: ["="] },
+  { name: "resolution", hint: "How it was resolved (statusReason)", ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] },
   { name: "type", hint: "Issue type", ops: ["=", "!=", "in", "not in"] },
   { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
   { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
@@ -36,6 +40,11 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "due", hint: "restriction.period.end", ops: ["<", "<=", ">", ">=", "is EMPTY", "is not EMPTY"] },
 ];
 export { ISSUE_FIELDS as FIELDS };
+/** The issue fields plus every tracker's custom fields (by key). */
+export function issueFields(trackers: Tracker[]): { name: string; hint: string; ops: string[] }[] {
+  return [...ISSUE_FIELDS, ...[...queryFields(trackers).values()].filter((f) => f.type !== "markdown").map((f) => ({ name: f.key, hint: `${f.name} (tracker field)`, ops: ["=", "!=", "in", "not in"] }))];
+}
+const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true))); };
 const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
 const OP_HINT: Record<string, string> = {
   "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
@@ -70,10 +79,12 @@ const up = (t?: Tok) => t?.v.toUpperCase();
 function issueValues(field: string, vocab: Vocab): Suggestion[] {
   const v = (label: string, hint?: string, kind: SuggestKind = "value"): Suggestion => ({ label, insert: quote(label), hint, kind });
   switch (field) {
-    case "project": case "space": return vocab.projects.map((p) => v(p.key, p.name));
-    case "status": return COLUMNS.map((c) => v(c.name, c.category === "done" ? "done category" : c.category === "new" ? "to-do category" : "in-progress category"));
-    case "resolution": return RESOLUTIONS.map((r) => v(r.name, `Task.status = ${r.taskStatus}`));
-    case "type": case "issuetype": return ISSUE_TYPES.map((t) => v(t.name));
+    case "space": return vocab.spaces.map((p) => v(p.key, p.name));
+    case "tracker": return vocab.trackers.map((t) => v(t.key, t.name));
+    case "done": return [v("false", "open"), v("true", "done or otherwise resolved")];
+    case "status": return uniq(vocab.trackers.flatMap((t) => t.states.map((s) => ({ s, t }))), (x) => x.s.name).map(({ s, t }) => v(s.name, `${s.category === "done" ? "done" : s.category === "new" ? "to do" : "in progress"} · ${t.key}`));
+    case "resolution": return uniq(vocab.trackers.flatMap((t) => t.resolutions.map((r) => ({ r, t }))), (x) => x.r.name).map(({ r, t }) => v(r.name, t.key));
+    case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types.filter((x) => x.pickable)), (x) => x.name).map((x) => v(x.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
     case "assignee": case "reporter": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
@@ -93,6 +104,8 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
         .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
     case "text": case "summary": return [{ label: '"…"', insert: '""', hint: "type words to search", kind: "value" }];
   }
+  const f = queryFields(vocab.trackers).get(field);
+  if (f?.options) return f.options.map((o) => v(o));
   return [];
 }
 
@@ -109,7 +122,7 @@ export interface SuggestOptions {
 }
 
 export function suggest(text: string, cursor: number, vocab: Vocab, opts: SuggestOptions = {}): SuggestResult {
-  const FIELDS = opts.fields ?? ISSUE_FIELDS;
+  const FIELDS = opts.fields ?? issueFields(vocab.trackers ?? []);
   const ORDER_FIELDS = opts.orderFields ?? ISSUE_ORDER_FIELDS;
   const values = (f: string, v: Vocab) => opts.values?.(f) ?? issueValues(f, v);
   const before = text.slice(0, cursor);

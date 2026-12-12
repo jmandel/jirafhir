@@ -9,15 +9,15 @@
 //  - Bulk edits overwrite the chosen fields on every selected issue (the user did not look at
 //    each value), as FHIRPath Patch entries in one transaction.
 // Pure apart from the model: used by the store and by the unit tests.
-import { CS_LABEL, EXT, issueToTask, linkRef, type Issue, type IssueLink } from "./model";
+import { CS_LABEL, EXT, fieldExtension, issueToTask, linkRef, stateOf, type Issue, type IssueLink, type Tracker } from "./model";
 import { deepEqual, extensionParts, fhirPathPatch, fpOp, fpString, ptr, type JsonPatchOp } from "./patch";
 
-export type IssueField = "status" | "summary" | "description" | "type" | "priority" | "assignee" | "parent" | "due" | "sprint" | "points" | "rank";
+export type IssueField = "status" | "summary" | "description" | "type" | "priority" | "assignee" | "parent" | "due" | "sprint" | "points" | "rank" | "space";
 
 /** Which intent an Issue property belongs to (labels and links are set operations, handled apart). */
 export const FIELD_OF: Partial<Record<keyof Issue, IssueField>> = {
-  column: "status", resolution: "status", resolved: "status", summary: "summary", description: "description", type: "type",
-  priority: "priority", assignee: "assignee", parent: "parent", due: "due", sprint: "sprint", points: "points", rank: "rank",
+  status: "status", done: "status", resolution: "status", resolved: "status", summary: "summary", description: "description", type: "type",
+  priority: "priority", assignee: "assignee", parent: "parent", due: "due", sprint: "sprint", points: "points", rank: "rank", space: "space",
 };
 /** Field -> the top-level Task elements it is stored in. */
 const TOP: Partial<Record<IssueField, string[]>> = {
@@ -25,11 +25,11 @@ const TOP: Partial<Record<IssueField, string[]>> = {
   priority: ["priority"], assignee: ["owner"], parent: ["partOf"], due: ["restriction"],
 };
 /** Field -> the single-valued extension it is stored in. */
-const EXT_OF: Partial<Record<IssueField, string>> = { sprint: EXT.sprint, points: EXT.points, rank: EXT.rank };
+const EXT_OF: Partial<Record<IssueField, string>> = { sprint: EXT.sprint, points: EXT.points, rank: EXT.rank, space: EXT.issueSpace };
 /** Display names, matching the History tab's ("Lloyd changed Status to Done"). */
 export const FIELD_LABEL: Record<IssueField, string> = {
   status: "Status", summary: "Summary", description: "Description", type: "Type", priority: "Priority", assignee: "Assignee",
-  parent: "Parent", due: "Due date", sprint: "Sprint", points: "Story points", rank: "Rank",
+  parent: "Parent", due: "Due date", sprint: "Sprint", points: "Story points", rank: "Rank", space: "Space",
 };
 /** FHIR datatype of each top-level element, for FHIRPath Patch values. */
 const TYPE_OF: Record<string, string> = {
@@ -39,7 +39,7 @@ const TYPE_OF: Record<string, string> = {
 
 /** What the user saw of a field, comparable across versions. */
 export function seenValue(f: IssueField, i: Issue): string {
-  if (f === "status") return `${i.column}:${i.column === "done" ? i.resolution ?? "done" : ""}`;
+  if (f === "status") return `${i.status}:${i.resolution ?? ""}`;
   const v = (i as any)[f];
   return JSON.stringify(v === "" ? null : v ?? null);
 }
@@ -50,11 +50,18 @@ export function changedFields(seen: Issue, next: Issue): IssueField[] {
   return all.filter((f) => seenValue(f, seen) !== seenValue(f, next));
 }
 
-/** Apply an edit to an issue the way the app always has (Done sets resolved and a resolution). */
-export function applyEdit(i: Issue, patch: Partial<Issue>, me: string, now: string): Issue {
+/**
+ * Apply an edit to an issue. Moving into a done state of its tracker sets resolved and a
+ * resolution (the one given, else the tracker's first); moving out of one clears both.
+ */
+export function applyEdit(i: Issue, patch: Partial<Issue>, me: string, now: string, tr: Tracker): Issue {
   const next: Issue = { ...i, ...patch, updated: now, modifiedBy: me };
-  if (patch.column === "done" && i.column !== "done") { next.resolved = now; next.resolution = patch.resolution ?? "done"; }
-  if (patch.column && patch.column !== "done") { next.resolved = undefined; next.resolution = undefined; }
+  if (patch.status) {
+    const done = stateOf(tr, patch.status)?.category === "done";
+    next.done = done;
+    if (done) { next.resolved = i.done ? i.resolved ?? now : now; next.resolution = patch.resolution ?? (i.done ? i.resolution : undefined) ?? tr.resolutions[0]?.code; }
+    else { next.resolved = undefined; next.resolution = undefined; }
+  }
   return next;
 }
 
@@ -64,8 +71,8 @@ export function applyEdit(i: Issue, patch: Partial<Issue>, me: string, now: stri
  * fields are addressed by index, guarded by a test of the whole element. lastModified is set
  * without a test (every write changes it).
  */
-export function fieldPatch(raw: any, next: Issue, fields: IssueField[], now: string): JsonPatchOp[] {
-  const t = issueToTask({ ...next, raw });
+export function fieldPatch(raw: any, next: Issue, fields: IssueField[], now: string, tr: Tracker): JsonPatchOp[] {
+  const t = issueToTask({ ...next, raw }, tr);
   const tests: JsonPatchOp[] = [], sets: JsonPatchOp[] = [], removes: number[] = [], appends: any[] = [];
   const exts: any[] = raw.extension || [];
   for (const f of fields) {
@@ -104,20 +111,35 @@ const labelPath = (code: string) => `Task.extension.where(url = ${fpString(EXT.l
 const linkPath = (l: IssueLink) => `Task.extension.where(url = ${fpString(EXT.link)} and extension.where(url = 'type').value = ${fpString(l.type)} and extension.where(url = 'target').value.reference = ${fpString(linkRef(l.target))})`;
 const sameLink = (a: IssueLink, b: IssueLink) => a.type === b.type && linkRef(a.target) === linkRef(b.target);
 
-export interface SetChange { addLabels: string[]; removeLabels: string[]; addLinks: IssueLink[]; removeLinks: IssueLink[] }
+/** `fields`: the custom fields whose values changed, with their new values (a field is replaced whole). */
+export interface SetChange { addLabels: string[]; removeLabels: string[]; addLinks: IssueLink[]; removeLinks: IssueLink[]; fields?: Record<string, string[]> }
 export function setChanges(seen: Issue, next: Issue): SetChange {
+  const fields: Record<string, string[]> = {};
+  for (const k of new Set([...Object.keys(seen.fields ?? {}), ...Object.keys(next.fields ?? {})])) {
+    if (JSON.stringify(seen.fields?.[k] ?? []) !== JSON.stringify(next.fields?.[k] ?? [])) fields[k] = next.fields?.[k] ?? [];
+  }
   return {
+    fields,
     addLabels: next.labels.filter((l) => !seen.labels.includes(l)),
     removeLabels: seen.labels.filter((l) => !next.labels.includes(l)),
     addLinks: next.links.filter((l) => !seen.links.some((x) => sameLink(x, l))),
     removeLinks: seen.links.filter((l) => !next.links.some((x) => sameLink(x, l))),
   };
 }
-export const hasSetChanges = (c: SetChange) => Boolean(c.addLabels.length || c.removeLabels.length || c.addLinks.length || c.removeLinks.length);
+export const hasSetChanges = (c: SetChange) => Boolean(c.addLabels.length || c.removeLabels.length || c.addLinks.length || c.removeLinks.length || Object.keys(c.fields ?? {}).length);
+const fieldPath = (key: string) => `Task.extension.where(url = ${fpString(EXT.issueField)} and extension.where(url = 'key').value = ${fpString(key)})`;
 
-/** FHIRPath Patch operations for label and link changes (by value, so they never conflict). */
-export function setOps(c: SetChange): any[] {
+/**
+ * FHIRPath Patch operations for label and link changes (by value, so they never conflict) and for
+ * custom fields (each changed field replaced whole: the last writer wins).
+ */
+export function setOps(c: SetChange, tr?: Tracker): any[] {
+  const fieldOps = Object.entries(c.fields ?? {}).flatMap(([k, vs]) => {
+    const def = tr?.fields.find((f) => f.key === k) ?? { key: k, type: "text" as const };
+    return [fpOp("delete", fieldPath(k)), ...vs.filter((v) => v.trim()).map((v) => fpOp("add", "Task", { name: "extension", parts: extensionParts(fieldExtension(def, v)) }))];
+  });
   return [
+    ...fieldOps,
     ...c.removeLabels.map((l) => fpOp("delete", labelPath(l))),
     ...c.removeLinks.map((l) => fpOp("delete", linkPath(l))),
     ...c.addLabels.map((l) => fpOp("add", "Task", { name: "extension", parts: extensionParts(labelExt(l)) })),
@@ -126,8 +148,8 @@ export function setOps(c: SetChange): any[] {
 }
 
 /** FHIRPath Patch operations that overwrite single-value fields with their values in `next` (no preconditions). */
-export function overwriteOps(next: Issue, fields: IssueField[]): any[] {
-  const t = issueToTask(next);
+export function overwriteOps(next: Issue, fields: IssueField[], tr: Tracker): any[] {
+  const t = issueToTask(next, tr);
   const ops: any[] = [];
   for (const f of fields) {
     for (const k of TOP[f] ?? []) {
@@ -151,8 +173,8 @@ export function overwriteOps(next: Issue, fields: IssueField[]): any[] {
 export const touchOps = (now: string) => [fpOp("delete", "Task.lastModified"), fpOp("add", "Task", { name: "lastModified", value: ["DateTime", now] })];
 
 /** A FHIRPath Patch for one issue: overwrite `fields`, apply label/link changes, touch lastModified. */
-export function bulkPatch(seen: Issue, next: Issue, fields: IssueField[], now: string) {
-  return fhirPathPatch([...overwriteOps(next, fields), ...setOps(setChanges(seen, next)), ...touchOps(now)]);
+export function bulkPatch(seen: Issue, next: Issue, fields: IssueField[], now: string, tr: Tracker) {
+  return fhirPathPatch([...overwriteOps(next, fields, tr), ...setOps(setChanges(seen, next), tr), ...touchOps(now)]);
 }
 
 /** Remove every link that points at `target` (a deleted issue), by value. */

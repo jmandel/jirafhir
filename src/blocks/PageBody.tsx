@@ -23,14 +23,16 @@ import { personLookup } from "./resolve";
 const io: IO = { get: (path: string) => fhir("GET", path) };
 export function useResolveCtx(page?: { id: string; space?: string; raw?: any }): ResolveCtx {
   const spaces = useStore((s) => s.spaces);
+  const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   const me = useStore((s) => s.me);
   return useMemo(() => ({
     page: page ? { id: page.id, space: page.space, links: pageLinksStored(page.raw, EXT.link) } : undefined,
     spaces: spaces.map((s) => ({ id: s.id, key: s.key, name: s.name, raw: s.raw })),
+    trackers,
     users: [...users.values()].map((u) => ({ id: u.id, name: u.name, login: u.login })),
     me,
-  }), [spaces, users, me, page?.id, page?.space, page?.raw]);
+  }), [spaces, trackers, users, me, page?.id, page?.space, page?.raw]);
 }
 
 /** What a list kind's rows are stored as, for the live-update filter (src/live/topics.ts kinds). */

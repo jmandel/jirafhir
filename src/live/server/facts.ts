@@ -1,7 +1,7 @@
 // What a committed change is about (topics.ts `Facts`): its kind, space, the resources it concerns,
 // and the fields topics filter on, computed from the new version and the previous one. Lookups
 // (a Task's space for a comment, a form's space for a response) go through `read` with a short cache.
-import { CS_ISSUE_TYPE, CS_KIND, CS_COLUMN, SYS_SPACE_KEY } from "../../model";
+import { CS_ISSUE_TYPE, CS_KIND, CS_STATE, SYS_SPACE_KEY, taskSpaceId } from "../../model";
 import { spaceOf } from "../../forms/model";
 import { CAT_EXT_GROUP, spaceKindOf } from "../../connectathon/model";
 import { EXT_PAGE } from "../../wiki/model";
@@ -51,7 +51,7 @@ export function factsBuilder(read: Read) {
     try {
       switch (type) {
         case "Task": {
-          x.space = cur.groupIdentifier?.value;
+          x.space = await groupKey(taskSpaceId(cur));
           x.issueType = cur.code?.coding?.find((c: any) => c.system === CS_ISSUE_TYPE)?.code;
           x.assignee = cur.owner?.reference?.replace("Practitioner/", "");
           x.owner = x.assignee;
@@ -130,7 +130,7 @@ export function factsBuilder(read: Read) {
   return { build, invalidate, groupKey, cached };
 }
 
-const columnOf = (t: any) => t?.businessStatus?.coding?.find((c: any) => c.system === CS_COLUMN)?.code ?? t?.businessStatus?.coding?.[0]?.code;
+const columnOf = (t: any) => t?.businessStatus?.coding?.find((c: any) => c.system === CS_STATE)?.code ?? t?.businessStatus?.coding?.[0]?.code;
 
 export function kindOf(type: string, r: any): Kind {
   switch (type) {
