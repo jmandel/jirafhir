@@ -11,7 +11,10 @@ Measured from a data-centre load generator (stoke-loadgen) against a 2 vCPU / 4 
 | Co-editing: typing every 100 ms, cursor 250 ms; saves at most every 5 s, only on change, at once on leave/publish | done (Josh: 5 s gap is fine for implicit saves) |
 | Draft history expunged on publish, in batches of 500 (one call of 8,572 versions ran HAPI out of heap) | done; test-proxy checks |
 | Live bus replay buffer bounded by bytes (32 MB): Bun RSS grew to 1.4 GB with full drafts in it | done; RSS ~150 MB over a day |
-| Count columns: one page of 1000 lean resources (was 5 sequential pages); one page-title request per space for all prose blocks (was 7) | done |
+| Count columns: one page of 1000 lean resources (was 5 sequential pages), split into searches of 8 rows' values (a sign-up re-reads one chunk); one page-title request per space for all prose blocks (was 7); titles with commas percent-encoded in `![[…]]` and stamping (were refused by HAPI) | done |
+| Read cache re-fetches hot answers a write drops (`READ_CACHE_WARM=0` off) | done |
+| Acceptance (final build, one clone loaded at a time): day all page types p95 <= 142 ms, browser p95 174 ms; 300 at once p95 <= 444 ms, 0 failed; kickoff spike cold load p95 184 ms, 0 failed; soak 24 min memory levelling off; 500 at once degrades (p95 1-7 s) with 0.02% failed under 39% CPU steal | done; numbers in `~/hobby/.agent-scratch/load/PROGRESS2.md` |
+| Open: publish of a block page and \$tick at 300 users (median 466 ms / p95 0.9 s, n=6; tick p95 0.8 s): 3-4 HAPI calls each, not yet profiled | open |
 | A write or publish that can't reach HAPI: 503 with Retry-After (was 500) | done |
 | Open: two clones on the same host steal each other's CPU (runs with both loaded are not valid); the event page in a real browser is three sequential stages (page, lists, count) | open |
 
