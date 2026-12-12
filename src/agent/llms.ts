@@ -288,7 +288,7 @@ Rules (the proxy's, for Subscriptions):
 - Created, changed and deleted only one at a time: POST ${f}/Subscription, PUT or DELETE ${f}/Subscription/<id>. Not in transactions, no conditional URLs.
 - The server stamps the owner (${EXT_SUB.owner}); a body naming someone else is refused. Only the owner may change, delete or stream it, or ask $status / $events.
 - With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>); account → anything. It stops when the token is revoked or expires.
-- At most 40 live Subscriptions per account. Without an account: sse only, at most 9 per client address, and they end after 15 minutes unless a stream keeps them alive.
+- At most 40 live Subscriptions per account. Without an account: sse only, at most 1,500 per client address (3,000 on the server), and they end after 15 minutes unless a stream keeps them alive.
 - end (optional) is when it stops; the server deletes ended Subscriptions.
 - Who listens to what is public: GET ${f}/Subscription?status=active
 

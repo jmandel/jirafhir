@@ -3,7 +3,7 @@
 // small in-memory stand-in, so these run without HAPI.
 import { afterAll, describe, expect, test } from "bun:test";
 import { Bus, type ChangeEvent } from "./server/bus";
-import { subscriptions } from "./server/subscriptions";
+import { MAX_ANON, subscriptions } from "./server/subscriptions";
 import { MAX_QUEUED, streams } from "./server/stream";
 import { factsBuilder } from "./server/facts";
 import { BP, CS_CHANNEL_TYPE, filtersAccept, parseFilters, topicUrl, triggers, type Facts } from "./topics";
@@ -329,12 +329,12 @@ describe("browser-tab Subscriptions are held in memory", () => {
     const live = mkLive();
     const ids: string[] = [];
     let status = 0;
-    for (let i = 0; i < 12 && status !== 429; i++) {
+    for (let i = 0; i < MAX_ANON + 3 && status !== 429; i++) {
       const r = await route(live, "POST", "Subscription", {}, sseSub("space=SIA"));
       status = r!.status;
       if (status === 201) ids.push((await r!.json()).id);
     }
-    expect(ids.length).toBe(9); // MAX_ANON
+    expect(ids.length).toBe(MAX_ANON);
     expect(status).toBe(429);
     expect(ids.every((id) => live.subs.get(id)?.memory && !store.has(id))).toBe(true);
     const tok = { practitioner: "u-you", method: "token", tokenId: "at-1", scope: "account" };
