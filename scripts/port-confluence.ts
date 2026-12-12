@@ -1,0 +1,412 @@
+// Port a Confluence export (HL7 confluence.hl7.org, REST JSON with storage-format bodies) into Stoke
+// (docs/confluence-port.md), straight to HAPI with the same stamping as the proxy, like
+// scripts/import-connectathon.ts.
+//
+//   bun scripts/port-confluence.ts <fhir-base> --export <dir> [--dry-run] [--report <file.json>]
+//        [--overwrite-edits] [--imported YYYY-MM-DD] [--yes]
+//
+// <dir> holds what the export step fetched: pages/<id>.json (content with body.storage, version,
+// ancestors, metadata.labels, space, children.attachment, history), templates/<SPACE>.json,
+// users/<userKey>.json, comments/<pageId>.json, binaries/index.json (+ the cached files), spaces.json.
+//
+// Writes, with stable ids and PUT:
+//   Group/cf-<space>            one space per Confluence space (key = the Confluence key, "CF" + key if taken)
+//   Practitioner/cf-<username>  page authors, editors, commenters and mentioned people (an existing
+//                               account with the same name is reused instead), marked as imported
+//   Composition/cf-<pageId>     each page: the converted Markdown, its place in the tree, the
+//                               space home page as home; authors = creator and last editor, date = last edit
+//   Composition/cf-tpl-<id>     each space template, as a wiki template
+//   Binary/cf-att-<id>          images the pages show (png, jpeg, gif, webp; at most 5 MB)
+//   Communication/cf-c-<id>     page comments (replies flattened, "In reply to …")
+// Every resource carries import-source (Confluence URL, page id, last editor and date, the port grade
+// and notes). A resource is written only if it differs from what the server has, in transactions with
+// a Provenance by u-importer, so a second run writes nothing. A page published in Stoke since (its
+// attester is not the importer) or with an open draft is left alone unless --overwrite-edits.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { join, resolve } from "path";
+import { EXT, SYS_SPACE_KEY } from "../src/model";
+import { importSourceExt, CAT_EXT_GROUP } from "../src/connectathon/model";
+import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
+import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
+import { convertStorage, labelsToProperties, pageGrade, votesFromView, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
+import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
+
+// ---------- arguments ----------
+const args = process.argv.slice(2);
+const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const BASE = (args.find((a, i) => !a.startsWith("--") && !["--export", "--report", "--imported", "--dump"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
+const EXPORT = opt("--export") ? resolve(opt("--export")!) : "";
+const REPORT = opt("--report");
+/** Write each page's Markdown to <dir>/<page id>.md (for review). */
+const DUMP = opt("--dump") ? resolve(opt("--dump")!) : undefined;
+if (DUMP) mkdirSync(DUMP, { recursive: true });
+if (!BASE || !EXPORT) { console.error("usage: bun scripts/port-confluence.ts <fhir-base> --export <dir> [--dry-run] [--report <file>] [--overwrite-edits] [--imported YYYY-MM-DD] [--yes]"); process.exit(2); }
+if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(BASE) && !args.includes("--yes")) { console.error(`${BASE} is not on localhost; pass --yes to write to it.`); process.exit(2); }
+const meta = existsSync(join(EXPORT, "meta.json")) ? JSON.parse(readFileSync(join(EXPORT, "meta.json"), "utf8")) : {};
+const IMPORTED: string = opt("--imported") ?? meta.exportedAt ?? new Date().toISOString().slice(0, 10);
+const IMPORTER = "u-importer";
+const CONFLUENCE = "https://confluence.hl7.org";
+
+// ---------- HTTP ----------
+async function req(method: string, path: string, body?: any) {
+  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text();
+  const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
+  return { status: r.status, ok: r.ok, json };
+}
+async function searchAll(path: string) {
+  const out: any[] = [];
+  let b = (await req("GET", path)).json;
+  for (;;) {
+    for (const e of b?.entry || []) out.push(e.resource);
+    const next = b?.link?.find((l: any) => l.relation === "next")?.url;
+    if (!next) break;
+    b = (await req("GET", next.replace(/^.*?\/fhir\/?/, ""))).json;
+  }
+  return out;
+}
+
+// ---------- the export ----------
+const readDir = (d: string) => (existsSync(join(EXPORT, d)) ? readdirSync(join(EXPORT, d)).filter((f) => f.endsWith(".json")) : []);
+const load = (p: string) => JSON.parse(readFileSync(join(EXPORT, p), "utf8"));
+const cPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sort((a, b) => (a.ancestors?.length ?? 0) - (b.ancestors?.length ?? 0) || a.id.localeCompare(b.id));
+const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? load("spaces.json") : {};
+const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
+const cComments = new Map<string, any[]>(readDir("comments").map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
+const cTemplates: { space: string; t: any }[] = readDir("templates").flatMap((f) => (load(`templates/${f}`) as any[]).map((t) => ({ space: f.replace(/\.json$/, ""), t })));
+const binIndex: any[] = existsSync(join(EXPORT, "binaries/index.json")) ? load("binaries/index.json") : [];
+const votes = new Map<string, Map<string, VoteResult>>(
+  (existsSync(join(EXPORT, "views")) ? readdirSync(join(EXPORT, "views")).filter((f) => f.endsWith(".html")) : [])
+    .map((f) => [f.replace(/\.html$/, ""), votesFromView(readFileSync(join(EXPORT, "views", f), "utf8"))]));
+
+// ---------- spaces ----------
+const existingGroups = await searchAll("Group?_count=500&_elements=id,identifier");
+const takenKeys = new Map<string, string>();
+for (const g of existingGroups) for (const i of g.identifier || []) if (i.system === SYS_SPACE_KEY) takenKeys.set(i.value, g.id);
+const spaceKeys = [...new Set([...cPages.map((p) => p.space.key), ...cTemplates.map((t) => t.space)])].filter((k) => cPages.some((p) => p.space.key === k));
+const stokeKey = new Map<string, string>();
+const groupId = (k: string) => `cf-${k.toLowerCase()}`;
+// Every ported space key gets a CF prefix: Stoke links any <SPACE KEY>-<n> in text to an issue, and
+// HL7's Confluence space keys are often HL7 Jira project keys too (FHIR), so "FHIR-53368" in minutes
+// would become a link to a Stoke issue that does not exist. A key still taken gets a number.
+for (const k of spaceKeys) {
+  let key = `CF${k.toUpperCase().replace(/[^A-Z0-9]/g, "")}`, n = 2;
+  while (takenKeys.has(key) && takenKeys.get(key) !== groupId(k)) key = `CF${k.toUpperCase()}${n++}`;
+  stokeKey.set(k, key);
+}
+const src = (s: Parameters<typeof importSourceExt>[0]) => importSourceExt(s);
+const withSource = (r: any, s: Omit<Parameters<typeof importSourceExt>[0], "imported">) => ({ ...r, extension: [...(r.extension || []).filter((e: any) => e.url !== CAT_EXT_GROUP.importSource), src({ imported: IMPORTED, ...s })] });
+const groups = spaceKeys.map((k) => {
+  const s = cSpaces[k] ?? cPages.find((p) => p.space.key === k)?.space ?? { key: k, name: k };
+  const desc = (s.description?.plain?.value ?? "").trim();
+  return withSource({
+    resourceType: "Group", id: groupId(k),
+    extension: [
+      { url: EXT.projectDesc, valueMarkdown: `${desc ? desc + "\n\n" : ""}Ported from the Confluence space [${s.name}](${CONFLUENCE}/display/${k}) on ${IMPORTED}.` },
+      { url: EXT.projectColor, valueString: "#5E6C84" }, { url: EXT.projectSource, valueUrl: `${CONFLUENCE}/display/${k}` }, { url: EXT.issueCounter, valueInteger: 0 },
+    ],
+    identifier: [{ system: SYS_SPACE_KEY, value: stokeKey.get(k)! }], type: "practitioner", actual: true, name: s.name ?? k, member: [],
+  }, { url: `${CONFLUENCE}/display/${k}`, title: s.name, note: "Confluence space" });
+});
+
+// ---------- people ----------
+const slug = (s: string, max = 50) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+const existingPeople = await searchAll("Practitioner?_count=1000&_elements=id,name,extension");
+const byName = new Map<string, any>();
+for (const p of existingPeople) { const n = p.name?.[0]?.text?.trim(); if (n && !p.id.startsWith("cf-")) byName.set(n.toLowerCase(), p); }
+const people = new Map<string, any>();
+const personIdByKey = new Map<string, { id: string; handle: string; name: string }>();
+function person(u: any): { id: string; handle: string; name: string } | undefined {
+  if (!u?.userKey && !u?.username) return undefined;
+  const known = u.userKey ? cUsers.get(u.userKey) : [...cUsers.values()].find((x) => x.username === u.username);
+  const key = known?.userKey ?? u.userKey ?? u.username;
+  const hit = personIdByKey.get(key);
+  if (hit) return hit;
+  const full = known ?? u;
+  const name = (full.displayName ?? full.username ?? "Unknown").trim();
+  if (full.missing) return undefined;
+  const reuse = byName.get(name.toLowerCase());
+  if (reuse) {
+    const login = (reuse.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
+    const r = { id: reuse.id, handle: login ?? reuse.id, name };
+    personIdByKey.set(key, r);
+    return r;
+  }
+  let id = `cf-${slug(full.username ?? name) || slug(key)}`;
+  if ([...people.values()].some((p) => p.id === id && p.identifier[0].value !== key)) id = `${id}-${key.slice(-6)}`;
+  if (!people.has(id)) people.set(id, withSource({
+    resourceType: "Practitioner", id, active: false, name: [{ text: name }],
+    identifier: [{ system: `${CONFLUENCE}/user-key`, value: key }, ...(full.username ? [{ system: `${CONFLUENCE}/username`, value: full.username }] : [])],
+  }, { url: `${CONFLUENCE}/display/~${encodeURIComponent(full.username ?? key)}`, note: "Imported Confluence account (no sign-in; mentions and authorship only)" }));
+  const r = { id, handle: id, name };
+  personIdByKey.set(key, r);
+  return r;
+}
+
+// ---------- pages: titles, tree, attachments ----------
+const pageIds = new Set(cPages.map((p) => p.id));
+const byTitle = new Map<string, any>(); // `${space}|${title}` -> page
+for (const p of cPages) byTitle.set(`${p.space.key}|${p.title}`, p);
+const titleCount = new Map<string, number>();
+for (const p of cPages) titleCount.set(p.title, (titleCount.get(p.title) ?? 0) + 1);
+const homeIds = new Set(Object.values(cSpaces).map((s: any) => s?.homepage?.id).filter(Boolean));
+const binaries = new Map<string, any>(); // `${pageId}|${filename}` -> index entry
+for (const b of binIndex) if (b.file) binaries.set(`${b.page}|${b.name}`, b);
+const attachmentsOf = (p: any): any[] => p.children?.attachment?.results ?? [];
+const downloadUrl = (a: any) => `${CONFLUENCE}${(a._links?.download ?? "").replace(/\?.*$/, "")}`;
+const binaryId = (attId: string) => `cf-att-${attId}`;
+const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(new Uint8Array(readFileSync(b.file).subarray(0, 32))); } catch { return undefined; } };
+
+function contextFor(p: any, template = false): ConvertContext {
+  return {
+    pageId: p.id, spaceKey: p.space?.key, title: p.title, template,
+    page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit?.title; },
+    pageById: (id) => (pageIds.has(id) ? cPages.find((x) => x.id === id)?.title : undefined),
+    // A bare username nobody exported (a voter) is shown as written, without making an account.
+    user: (u) => (!u.userKey && u.username && ![...cUsers.values()].some((x) => x.username === u.username) ? { name: u.username } : person(u)),
+    vote: (title) => votes.get(p.id)?.get(title),
+    attachment: (a) => {
+      const owner = a.page ? byTitle.get(`${a.page.spaceKey ?? p.space.key}|${a.page.title}`) : p;
+      if (!owner) return undefined;
+      const att = attachmentsOf(owner).find((x) => x.title === a.filename);
+      const bin = binaries.get(`${owner.id}|${a.filename}`);
+      if (bin && att && imageTypeOf(bin) && bin.size <= MAX_IMAGE_BYTES) return { url: `/fhir/Binary/${binaryId(att.id)}`, image: true, size: bin.size };
+      if (att) return { url: downloadUrl(att), image: false, size: att.extensions?.fileSize };
+      return undefined;
+    },
+    attachments: () => attachmentsOf(p).map((a) => ({ filename: a.title, url: downloadUrl(a), size: a.extensions?.fileSize })),
+    space: (k) => stokeKey.get(k),
+  };
+}
+
+// ---------- convert ----------
+interface PageReport { id: string; title: string; space: string; url: string; grade: Grade; notes: PortNote[]; bytes: number; mdBytes: number; labels: string[]; attachments: number; comments: number }
+const reports: PageReport[] = [];
+const compositions: any[] = [];
+const summarize = (notes: PortNote[]) => {
+  const m = new Map<string, { grade: Grade; n: number }>();
+  for (const n of notes) if (n.grade !== "exact") { const k = `${n.what}|${n.grade}`; m.set(k, { grade: n.grade, n: (m.get(k)?.n ?? 0) + 1 }); }
+  return [...m].map(([k, v]) => `${k.split("|")[0]}${v.n > 1 ? ` ×${v.n}` : ""} (${v.grade})`).join("; ");
+};
+/** Navigation and chrome Stoke provides itself: dropping these loses no content, so they don't make a page lossy. */
+const BENIGN_DROPS = new Set(["macro:create-from-template", "macro:pagetreesearch", "macro:livesearch", "macro:contributors", "macro:contributors-summary", "macro:page-info", "macro:listlabels", "macro:popular-labels", "macro:anchor", "macro:change-history", "macro:search", "macro:recently-used-labels", "macro:related-labels", "macro:space-details", "macro:index"]);
+const pageLevelGrade = (notes: PortNote[]) => pageGrade(notes.map((n) => (n.grade === "dropped" && BENIGN_DROPS.has(n.what) ? { ...n, grade: "approximate" as Grade } : n.grade === "dropped" ? { ...n, grade: "lossy" as Grade } : n)));
+
+const pageOrder = (p: any) => {
+  const pos = p.extensions?.position;
+  return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
+};
+for (const p of cPages) {
+  const ctx = contextFor(p);
+  const out = convertStorage(p.body?.storage?.value ?? "", ctx);
+  const labels: string[] = (p.metadata?.labels?.results ?? []).map((l: any) => l.name);
+  const lp = labelsToProperties(labels);
+  const notes = [...out.notes];
+  if (lp.properties.length) notes.push({ what: "label:state-to-property", grade: "exact", detail: lp.properties.map((x) => `${x.key}: ${x.value}`).join(", ") });
+  if (lp.conflicts.length) notes.push({ what: "label:conflicting-state", grade: "approximate", detail: lp.conflicts.join("; ") });
+  if (lp.rest.length) notes.push({ what: "label:kept-as-property", grade: "approximate" });
+  const grade = pageLevelGrade(notes);
+  const url = `${CONFLUENCE}/spaces/${p.space.key}/pages/${p.id}`;
+  const editor = person(p.version?.by), creator = person(p.history?.createdBy);
+  const lastEdited = p.version?.when;
+  const props = [...out.properties];
+  for (const x of lp.properties) if (!props.some((y) => y.key.toLowerCase() === x.key.toLowerCase())) props.push(x);
+  if (lp.rest.length) props.push({ key: "Labels", value: lp.rest.join(", ") });
+  props.push({ key: "Port", value: grade });
+  const summary = summarize(notes);
+  const hint = `<!-- Ported from Confluence ${url} (version ${p.version?.number ?? "?"}, last edited by ${(p.version?.by?.displayName ?? "unknown").replace(/--/g, "–")} on ${(lastEdited ?? "").slice(0, 10)}). Port: ${grade}${summary ? `: ${summary.replace(/--/g, "–").slice(0, 900)}` : ""} -->`;
+  const md = [hint, out.markdown.trim(), "## Properties", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  // Tree: the nearest ancestor that is imported (Confluence lists ancestors root first).
+  const parent = [...(p.ancestors ?? [])].reverse().find((a: any) => pageIds.has(a.id))?.id;
+  const authors = [...new Set([creator?.id, editor?.id].filter(Boolean))] as string[];
+  const c = pageComposition({
+    id: `cf-${p.id}`, title: p.title, space: groupId(p.space.key), home: homeIds.has(p.id), sections: markdownToSections(md),
+    parent: parent ? `cf-${parent}` : undefined, order: pageOrder(p), author: IMPORTER, date: lastEdited ?? `${IMPORTED}T00:00:00Z`,
+  });
+  c.author = [...authors.map((id) => ({ reference: `Practitioner/${id}` })), { reference: `Practitioner/${IMPORTER}` }];
+  c.attester = [{ mode: "official", time: `${IMPORTED}T00:00:00Z`, party: { reference: `Practitioner/${IMPORTER}` } }];
+  compositions.push(withSource(c, { url, pageId: p.id, title: p.title, lastEditedBy: p.version?.by?.displayName, lastEdited, note: `Port ${grade}${summary ? `: ${summary}` : ""}`.slice(0, 2000) }));
+  if (DUMP) writeFileSync(join(DUMP, `${p.id}.md`), `# ${p.title}\n\n${md}`);
+  reports.push({ id: p.id, title: p.title, space: p.space.key, url, grade, notes, bytes: (p.body?.storage?.value ?? "").length, mdBytes: md.length, labels, attachments: attachmentsOf(p).length, comments: (cComments.get(p.id) ?? []).length });
+}
+
+// ---------- templates ----------
+const templateReports: { id: string; name: string; space: string; grade: Grade; notes: PortNote[] }[] = [];
+for (const { space, t } of cTemplates) {
+  if (!spaceKeys.includes(space)) continue;
+  const body = t.body?.storage?.value ?? "";
+  const ctx = contextFor({ id: `tpl-${t.templateId}`, title: t.name, space: { key: space } }, true);
+  const out = convertStorage(body, ctx);
+  const props = out.properties;
+  const md = [`<!-- Ported from the Confluence template "${t.name.replace(/--/g, "–")}" (${t.templateId}) in ${space}${t.originalTemplate?.moduleKey ? `, from the blueprint ${t.originalTemplate.moduleKey}` : ""}. -->`, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  const grade = pageLevelGrade(out.notes);
+  templateReports.push({ id: t.templateId, name: t.name, space, grade, notes: out.notes });
+  compositions.push(withSource(pageComposition({ id: `cf-tpl-${t.templateId}`, title: t.name, space: groupId(space), type: "wiki-template", sections: markdownToSections(md), author: IMPORTER, date: `${IMPORTED}T00:00:00Z` }), { url: `${CONFLUENCE}/display/${space}`, title: t.name, note: `Confluence template ${t.templateId}; port ${grade}` }));
+}
+
+// ---------- comments ----------
+const comms: any[] = [];
+for (const [pageId, list] of cComments) {
+  if (!pageIds.has(pageId)) continue;
+  const p = cPages.find((x) => x.id === pageId)!;
+  for (const cm of list) {
+    const who = person(cm.version?.by);
+    const out = convertStorage(cm.body?.storage?.value ?? "", contextFor(p));
+    const parentC = (cm.ancestors ?? []).filter((a: any) => a.type === "comment").pop();
+    const parentWho = parentC ? list.find((x: any) => x.id === parentC.id)?.version?.by?.displayName : undefined;
+    const body = `${parentC ? `*In reply to ${parentWho ?? "a comment"}:*\n\n` : ""}${out.markdown.trim() || "(empty)"}`;
+    // import-source is not allowed on Communication (scripts/conformance.ts); the comment id says where it came from.
+    comms.push({
+      resourceType: "Communication", id: `cf-c-${cm.id}`, status: "completed",
+      identifier: [{ system: `${CONFLUENCE}/comment-id`, value: cm.id }],
+      partOf: [{ reference: `Composition/cf-${pageId}` }], sent: cm.version?.when ?? cm.history?.createdDate,
+      ...(who ? { sender: { reference: `Practitioner/${who.id}` } } : {}),
+      payload: [{ contentString: body }],
+    });
+  }
+}
+
+// ---------- images ----------
+const bins: any[] = [];
+const usedBinary = new Set(compositions.flatMap((c) => [...JSON.stringify(c).matchAll(/\/fhir\/Binary\/(cf-att-\d+)/g)].map((m) => m[1])));
+for (const p of cPages) for (const a of attachmentsOf(p)) {
+  const id = binaryId(a.id);
+  if (!usedBinary.has(id)) continue;
+  const b = binaries.get(`${p.id}|${a.title}`);
+  const type = b && imageTypeOf(b);
+  if (!b || !type) continue;
+  bins.push({ resourceType: "Binary", id, contentType: type, securityContext: { reference: `Composition/cf-${p.id}` }, data: readFileSync(b.file).toString("base64") });
+}
+
+// ---------- stamping (as the proxy would) ----------
+const accounts = [...existingPeople, ...people.values()];
+const handleMap = new Map<string, string>();
+for (const a of accounts) {
+  handleMap.set(a.id.toLowerCase(), a.id);
+  const login = (a.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
+  if (login) handleMap.set(login.toLowerCase(), a.id);
+  const n = a.name?.[0]?.text?.trim();
+  if (n && !/\s/.test(n)) handleMap.set(n.toLowerCase(), a.id);
+}
+const handle = (h: string) => handleMap.get(h.trim().replace(/^@/, "").toLowerCase());
+const serverPages = await searchAll("Composition?_count=1000&_elements=id,title,subject,type,extension");
+const allPages = [...compositions, ...serverPages.filter((s) => !compositions.some((c) => c.id === s.id))];
+function linksFor(c: any, known?: Set<string>) {
+  return referencesOf(c).flatMap((r) => {
+    const cands = allPages.filter((x) => !x.extension?.some((e: any) => e.url.endsWith("/draft-of")) && (r.kind === "template" ? isTemplate(x) && x.title === r.text : r.page ? !isTemplate(x) && (x.title ?? "").toLowerCase() === r.page.toLowerCase() : false));
+    const hit = cands.find((x) => x.subject?.reference === c.subject?.reference) ?? cands[0];
+    if (!hit || (known && !known.has(hit.id))) return [];
+    return [{ type: r.type, target: `Composition/${hit.id}`, text: r.text }];
+  });
+}
+const newId = (it: { text: string }) => new Bun.CryptoHasher("sha256").update(it.text).digest("hex").slice(0, 8);
+const stamp = (c: any, known?: Set<string>) => stampPage(c, { person: handle, links: linksFor(c, known), newId });
+
+// ---------- writing ----------
+function clean(v: any): any {
+  if (Array.isArray(v)) { const a = v.map(clean).filter((x) => x !== undefined); return a.length ? a : undefined; }
+  if (v && typeof v === "object") { const o: any = {}; for (const [k, x] of Object.entries(v)) { const w = clean(x); if (w !== undefined) o[k] = w; } return Object.keys(o).length ? o : undefined; }
+  return v === "" || v === null ? undefined : v;
+}
+const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "meta" && k !== "text").sort().map((k) => [k, canon(v[k])])) : v);
+const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+const editedInApp = (c: any) => (c?.attester || []).some((a: any) => a.party?.reference && a.party.reference !== `Practitioner/${IMPORTER}`);
+const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
+const provenance = (target: string, activity: "CREATE" | "UPDATE") => ({
+  resourceType: "Provenance", meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
+  target: [{ reference: target }], recorded: new Date().toISOString(),
+  activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+  agent: [{ type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: `Practitioner/${IMPORTER}` } }],
+  reason: [{ text: "Confluence port (scripts/port-confluence.ts)" }],
+});
+const tally: Record<string, { created: number; updated: number; unchanged: number; kept: number }> = {};
+const kept: string[] = [];
+const t0 = Date.now();
+
+async function current(r: any) { const cur = await req("GET", `${r.resourceType}/${r.id}`); return cur.ok ? cur.json : undefined; }
+/** Decide what to write for these resources; returns the pending writes. */
+async function plan(rs: any[]) {
+  const out: { r: any; activity: "CREATE" | "UPDATE" }[] = [];
+  for (const r0 of rs) {
+    const r = clean(r0);
+    const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
+    const cur = await current(r);
+    if (cur && r.resourceType === "Composition" && !OVERWRITE) {
+      const draft = await req("GET", `Composition/${draftIdOf(r.id)}`);
+      if (editedInApp(cur) || draft.ok) { t.kept++; kept.push(`${r.resourceType}/${r.id}${draft.ok ? " (open draft)" : ""}`); continue; }
+    }
+    if (cur && r.resourceType === "Binary") { t.unchanged++; continue; } // images are immutable
+    if (cur && same(cur, r)) { t.unchanged++; continue; }
+    if (cur) t.updated++; else t.created++;
+    out.push({ r, activity: cur ? "UPDATE" : "CREATE" });
+  }
+  return out;
+}
+async function write(pending: { r: any; activity: "CREATE" | "UPDATE" }[], size = 50) {
+  if (DRY) return;
+  for (let i = 0; i < pending.length; i += size) {
+    const chunk = pending.slice(i, i + size);
+    const res = await req("POST", "", {
+      resourceType: "Bundle", type: "transaction",
+      entry: chunk.flatMap(({ r, activity }) => [
+        { resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}` } },
+        { resource: provenance(`${r.resourceType}/${r.id}`, activity), request: { method: "POST", url: "Provenance" } },
+      ]),
+    });
+    if (!res.ok) throw new Error(`transaction failed (HTTP ${res.status}): ${JSON.stringify(res.json?.issue ?? res.json).slice(0, 1500)}`);
+  }
+}
+
+// People and spaces first; then pages parents-first (links to pages not written yet are added in a
+// second pass); then images, comments.
+await write(await plan([...people.values()]));
+await write(await plan(groups));
+const existing = new Set(serverPages.map((p) => p.id));
+const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? compositions.find((y) => y.id === pid) : undefined; d++; if (d > 50) break; } return d; };
+const ordered = [...compositions].sort((a, b) => Number(isTemplate(b)) - Number(isTemplate(a)) || depthOf(a) - depthOf(b));
+const deferred: any[] = [];
+for (let i = 0; i < ordered.length; i += 50) {
+  const chunk = ordered.slice(i, i + 50);
+  const known = new Set([...existing, ...chunk.map((c) => c.id)]);
+  const stamped = chunk.map((c) => { const full = stamp(c); const now = stamp(c, known); if (JSON.stringify(full) !== JSON.stringify(now)) deferred.push(full); return DRY ? full : now; });
+  const pend = await plan(stamped);
+  await write(pend);
+  for (const c of chunk) existing.add(c.id);
+}
+if (!DRY && deferred.length) {
+  // Second pass: every page now exists, so the full links can be stored.
+  await write(await plan(deferred));
+}
+await write(await plan(bins), 10);
+await write(await plan(comms));
+
+// ---------- report ----------
+const byWhat = new Map<string, { what: string; grade: Grade; count: number; pages: Set<string>; details: Map<string, number> }>();
+for (const r of reports) for (const n of r.notes) {
+  const k = `${n.what}|${n.grade}`;
+  const x = byWhat.get(k) ?? { what: n.what, grade: n.grade, count: 0, pages: new Set(), details: new Map() };
+  x.count++; x.pages.add(r.id);
+  if (n.detail) x.details.set(n.detail, (x.details.get(n.detail) ?? 0) + 1);
+  byWhat.set(k, x);
+}
+const gradeShare = Object.fromEntries(GRADES.map((g) => [g, reports.filter((r) => r.grade === g).length]));
+const report = {
+  imported: IMPORTED, base: BASE, dryRun: DRY, seconds: Math.round((Date.now() - t0) / 1000),
+  pages: reports.length, templates: templateReports.length, comments: comms.length, images: bins.length, people: people.size,
+  reusedPeople: [...personIdByKey.values()].filter((p) => !p.id.startsWith("cf-")).map((p) => p.id),
+  spaces: Object.fromEntries([...stokeKey]),
+  pageGrades: gradeShare,
+  elements: [...byWhat.values()].sort((a, b) => b.pages.size - a.pages.size).map((x) => ({ what: x.what, grade: x.grade, count: x.count, pages: x.pages.size, details: [...x.details].sort((a, b) => b[1] - a[1]).slice(0, 8) })),
+  writes: tally, kept,
+  worst: [...reports].sort((a, b) => b.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped").length - a.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped").length).slice(0, 25).map((r) => ({ id: r.id, title: r.title, space: r.space, grade: r.grade, losses: summarize(r.notes.filter((n) => n.grade === "lossy" || n.grade === "dropped")) })),
+  templateGrades: templateReports.map((t) => ({ id: t.id, name: t.name, space: t.space, grade: t.grade, losses: summarize(t.notes) })),
+  perPage: reports.map((r) => ({ id: r.id, title: r.title, space: r.space, grade: r.grade, bytes: r.bytes, mdBytes: r.mdBytes, labels: r.labels, attachments: r.attachments, comments: r.comments, notes: summarize(r.notes) })),
+};
+if (REPORT) writeFileSync(REPORT, JSON.stringify(report, null, 1));
+console.log(`Confluence port (${DRY ? "dry run, nothing written" : "written"}) into ${BASE}, import date ${IMPORTED}:
+  spaces ${groups.length} (${[...stokeKey].map(([a, b]) => (a === b ? a : `${a}->${b}`)).join(", ")}), people ${people.size} new + ${report.reusedPeople.length} existing reused
+  pages ${reports.length} (exact ${gradeShare.exact}, approximate ${gradeShare.approximate}, lossy ${gradeShare.lossy}), templates ${templateReports.length}, images ${bins.length}, comments ${comms.length}
+  writes (created/updated/unchanged/kept): ${Object.entries(tally).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}/${v.kept}`).join(", ")}
+  ${kept.length ? `kept as edited in Stoke (--overwrite-edits to replace): ${kept.join(", ")}` : "nothing edited in Stoke since the last port"}
+  ${Math.round((Date.now() - t0) / 1000)} s${REPORT ? `; report: ${REPORT}` : ""}`);

@@ -1,3 +1,14 @@
+# Confluence port prototype (Dec 2026)
+
+Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.org is ported into stoke-port.exe.xyz (private clone).
+
+| Thread | Status |
+|---|---|
+| Converter (`src/port/confluence.ts`, tests) and importer (`scripts/port-confluence.ts`): stable `cf-` ids, proxy-equivalent stamping, Provenance, a re-run writes nothing, pages edited in Stoke kept | done |
+| `@<account id>` mentions render as links (imported accounts have no login) | done |
+| Gaps, ranked in the doc §7: Jira chips and lists; attachments (DocumentReference + storage); tables Markdown can't express; labels as a multi-valued property; page-tree `_elements` for large spaces; old-URL redirects; account claim and names in mentions; read restrictions on export; `[[Page|label]]`; template inference; form plugins; comment threads; blog posts | open |
+| Before any real cut-over: an export from HL7's side (the WAF challenges browser traffic) with `restrictions.read`; decide what restricted pages become | open |
+
 # Page building blocks (Dec 2026)
 
 Design: docs/macros-proposal.md (Phases 1 and 2, decided Dec 2026), as adjusted after Josh's review of a mockup (general primitives; page properties instead of "facts"; action items are page lines, not issues). Built: docs/page-blocks.md.
