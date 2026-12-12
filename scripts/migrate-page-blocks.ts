@@ -12,7 +12,9 @@
 //    for a Kickoff property ("2026-12-09 3:00 pm CST"); the join link stays in Links as "Join the
 //    kickoff call"; the track's leads (its Group's lead members) become a Leads property;
 //  - event pages get a "## Tracks" section after Key dates: a live list of the pages made from the
-//    track template, with the columns Leads and Kickoff (the old hard-coded track list is gone);
+//    track template, with the columns Leads, Kickoff and Sign-ups (a count of the responses whose
+//    subject is the track's space); an event page that has the earlier list (Leads and Kickoff
+//    only, as written by the first run) gets the Sign-ups column;
 //  - then every page and draft is stamped as the proxy stamps a write (src/blocks/stamp.ts):
 //    page-property, action-item, issue-link (references) and page-mention extensions.
 // Each changed resource is a PUT with If-Match and a Provenance, in one transaction per resource.
@@ -102,9 +104,15 @@ function migrateMarkdown(c: any): string {
   } else if (!isTpl(c) && isHome(page) && spaceKindOf(g) === "event" && !secs.some((s) => /```pages/.test(s.markdown))) {
     const at = secs.findIndex((s) => s.code === "key-dates");
     secs.splice(at >= 0 ? at + 1 : secs.length, 0, { title: "Tracks", markdown: TRACK_LIST });
+  } else if (!isTpl(c) && isHome(page) && spaceKindOf(g) === "event") {
+    // The first track list had no sign-up counts: give it the Sign-ups column (only when untouched).
+    for (const s of secs) if (s.markdown.includes(TRACK_LIST_V1)) s.markdown = s.markdown.replace(TRACK_LIST_V1, TRACK_LIST);
   }
   return sectionsToMarkdown(secs);
 }
+
+/** The event page's track list as the first migration wrote it (before its Sign-ups count column). */
+const TRACK_LIST_V1 = "```pages\nfrom template \"Track page\"\nshow title, Leads, Kickoff\n```";
 
 const stamp = pageStamper(read);
 const ordered = [...comps.filter(isTpl), ...comps.filter((c) => !isTpl(c))];

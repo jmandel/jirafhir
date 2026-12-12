@@ -8,8 +8,8 @@ import { autocompletion, type Completion, type CompletionContext, type Completio
 import type { Extension } from "@codemirror/state";
 import { parseQuery } from "../query";
 import { suggest, FIELDS as ISSUE_FIELDS, type Suggestion, type Vocab } from "../querySuggest";
-import { EMBED_KINDS, isEmbedKind, splitBlocks, pageLinksOf, type Embed } from "./model";
-import { LIST_KINDS } from "./resolve";
+import { EMBED_KINDS, countSpec, isEmbedKind, splitBlocks, splitTop, pageLinksOf, type Embed, type EmbedKind } from "./model";
+import { LIST_KINDS, planCount } from "./resolve";
 import { PROP_TYPES, didYouMean, propKey, propLines, propSchema, typeProp, type PropDef } from "./properties";
 
 /** What the editor knows about the workspace (loaded once per editor; src/blocks/useEditorVocab). */
@@ -27,7 +27,7 @@ export interface EditorVocab {
   helpHref: string;
 }
 
-const HELP = { lists: "#lists", properties: "#properties", reuse: "#reuse", actions: "#actions", prose: "#prose" };
+const HELP = { lists: "#lists", counts: "#lists-counts", properties: "#properties", reuse: "#reuse", actions: "#actions", prose: "#prose" };
 
 // ---------- finding things in the text ----------
 /** The Properties section's lines in the whole page text: [from, to) of the section body. */
@@ -110,6 +110,11 @@ export function checkPage(md: string, v: EditorVocab): Diagnostic[] {
     }
     for (const s of e.showSpans ?? []) {
       const n = s.name.toLowerCase();
+      const count = countSpec(s.name);
+      if (count) {
+        try { planCount(e.kind, count); } catch (err: any) { add(s.from, s.to, String(err?.message ?? err), "error"); }
+        continue;
+      }
       if (def.columns.some((c) => c.id === n || c.label.toLowerCase() === n)) continue;
       if (def.free === "property") {
         if (tpl && !tpl.schema.some((d) => d.key === propKey(s.name))) add(s.from, s.to, `“${s.name}” is not a property of ${tpl.title}${didYouMean(s.name, tpl.schema.map((d) => d.label)) ? `; did you mean ${didYouMean(s.name, tpl.schema.map((d) => d.label))}?` : ""} (columns are ${def.columns.map((c) => c.id).join(", ")} or a property)`);
@@ -164,8 +169,11 @@ function listCompletion(e: Embed, ctx: CompletionContext, v: EditorVocab): Compl
   // The show line: columns (kind columns, then the template's properties).
   const sm = /^\s*show\b\s*(.*)$/i.exec(before);
   if (sm) {
-    const word = /[^,]*$/.exec(sm[1])![0].trimStart();
+    const word = splitTop(sm[1]).at(-1)!.trimStart();
+    // Inside count(…): kinds, then `where`, then the counted kind's fields and values, `row` among them.
+    if (/^count\s*\(/i.test(word)) return countCompletion(e, word, ctx, v);
     const cols: Completion[] = [
+      { label: "count(", detail: "how many point at each row", type: "function", info: helpInfo(v, HELP.counts), apply: "count(" },
       ...def.columns.map((c) => ({ label: c.id, detail: c.hint, type: "property", info })),
       ...(def.free === "property" ? (tpl ? tpl.schema : uniqueProps(v)).map((d) => ({ label: d.label, detail: `property (${d.type})`, type: "variable", info })) : []),
       ...(def.free === "answer" ? v.forms.flatMap((f) => f.questions).map((q) => ({ label: q, detail: "question", type: "variable", info })) : []),
@@ -195,6 +203,45 @@ function listCompletion(e: Embed, ctx: CompletionContext, v: EditorVocab): Compl
   if (!r.items.length) return null;
   return { from: line.from + r.from, to: line.from + Math.max(r.to, before.length), options: r.items.map((i) => ({ label: i.label, apply: i.insert, detail: i.hint, type: i.kind === "field" ? "property" : i.kind === "keyword" ? "keyword" : "constant", info })) };
 }
+/** Inside `count(` on a show line: the kinds, `where`, then the counted kind's query with `row` and `row.<field>` as values. */
+function countCompletion(e: Embed, word: string, ctx: CompletionContext, v: EditorVocab): CompletionResult | null {
+  const info = helpInfo(v, HELP.counts);
+  const inner = word.replace(/^count\s*\(\s*/i, "");
+  const km = /^(\w*)$/.exec(inner);
+  if (km) return { from: ctx.pos - km[1].length, options: EMBED_KINDS.map((k) => ({ label: k, apply: `${k} where `, detail: `count ${LIST_KINDS[k].plural}`, type: "keyword", info })) };
+  const wm = /^(\w+)\s+(\w*)$/.exec(inner);
+  if (wm) return { from: ctx.pos - wm[2].length, options: [{ label: "where", apply: "where ", type: "keyword", info }] };
+  const spec = countSpec(word);
+  if (spec && !spec.problem?.includes("not closed")) {
+    const after = /\)\s*(\w*)$/.exec(word);
+    return after ? { from: ctx.pos - after[1].length, options: [{ label: "as", apply: "as ", detail: "name the column", type: "keyword", info }] } : null;
+  }
+  const qm = /^(\w+)\s+where\s+([\s\S]*)$/i.exec(inner);
+  if (!qm || !isEmbedKind(qm[1].toLowerCase())) return null;
+  const kind = qm[1].toLowerCase() as EmbedKind, q = qm[2];
+  const def = LIST_KINDS[kind], outer = LIST_KINDS[e.kind];
+  const tpl = templateOf(e, v);
+  // What the row names, by type (a people property of the listed pages' template is a person too).
+  const rowRefs: { label: string; type: string; hint: string }[] = [
+    { label: "row", type: outer.row.self, hint: `the ${outer.noun} itself` },
+    ...outer.row.refs.filter((r) => !r.name.startsWith("<")).map((r) => ({ label: `row.${r.name}`, type: r.type, hint: r.hint })),
+    ...(e.kind === "pages" && tpl ? tpl.schema.filter((d) => d.type === "people" && !/\s/.test(d.label)).map((d) => ({ label: `row.${d.label}`, type: "person", hint: "people property" })) : []),
+  ];
+  const accepts = (f: string) => (kind === "issues" ? ({ space: "space", project: "space", assignee: "person", reporter: "person" } as Record<string, string>)[f]
+    : ({ space: "space", person: "person", page: "page", template: "page", form: "form" } as Record<string, string>)[def.fields.find((x) => x.name === f)?.resolve ?? ""]);
+  const values = (f: string): Suggestion[] | undefined => {
+    const rows = rowRefs.filter((r) => r.type === accepts(f)).map((r) => ({ label: r.label, insert: r.label, hint: r.hint, kind: "function" as const }));
+    if (f === "space") return [...rows, ...v.spaces.map((x) => ({ label: x.key, insert: x.key, hint: x.name, kind: "value" as const }))];
+    if (["owner", "author", "assignee", "reporter"].includes(f)) return [...rows, ...v.users.map((u) => ({ label: u.login ?? u.id, insert: u.login ?? u.id, hint: u.name, kind: "value" as const }))];
+    if (f === "form") return [...rows, ...v.forms.map((x) => ({ label: x.title, insert: quote(x.title), kind: "value" as const }))];
+    if (f === "done") return [{ label: "false", insert: "false", hint: "open", kind: "value" }, { label: "true", insert: "true", hint: "done", kind: "value" }];
+    return rows.length ? rows : kind === "issues" ? undefined : [];
+  };
+  const r = suggest(q, q.length, vocabFor(v), { fields: kind === "issues" ? undefined : def.fields, values, scopes: [], orderFields: [] });
+  if (!r.items.length) return null;
+  return { from: ctx.pos - (q.length - r.from), options: r.items.map((i) => ({ label: i.label, apply: i.insert, detail: i.hint, type: i.kind === "field" ? "property" : i.kind === "function" ? "variable" : "constant", info })) };
+}
+
 function uniqueProps(v: EditorVocab): PropDef[] {
   const seen = new Map<string, PropDef>();
   for (const t of v.templates) for (const d of t.schema) if (!seen.has(d.key)) seen.set(d.key, d);

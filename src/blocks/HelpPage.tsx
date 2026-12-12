@@ -46,11 +46,17 @@ const TASKS = [
   businessStatus: { coding: [{ system: CS_COLUMN, code: t.col }] }, code: { coding: [{ system: CS_ISSUE_TYPE, code: "decision" }] },
   ...(t.owner ? { owner: { reference: `Practitioner/${t.owner}` } } : {}),
 }));
+/** Sign-ups: responses whose subject is a track's space. */
+const SIGNUPS = [["sample-sia", "sample-anne"], ["sample-sia", "sample-bob"], ["sample-sia", "sample-jm"], ["sample-ev", "sample-bob"]].map(([space, who], n) => ({
+  resourceType: "QuestionnaireResponse", id: `sample-qr${n}`, status: "completed", questionnaire: `https://example.org/Questionnaire/${space}-participation`,
+  subject: { reference: `Group/${space}` }, author: { reference: `Practitioner/${who}` }, authored: "2026-12-10",
+}));
 /** Serves the sample data for any search (the lists re-check every condition on each row). */
 const sampleIO: IO = {
   async get(path: string) {
     const bundle = (xs: any[]) => ({ resourceType: "Bundle", type: "searchset", total: xs.length, entry: xs.map((resource) => ({ resource })) });
     if (path.startsWith("Task?")) return bundle(TASKS);
+    if (path.startsWith("QuestionnaireResponse?")) return bundle(SIGNUPS);
     if (path.startsWith("Composition?")) {
       const q = new URLSearchParams(path.split("?")[1]);
       const title = q.get("title:exact");

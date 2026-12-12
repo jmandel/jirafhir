@@ -1233,6 +1233,7 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .embed-table { font-size: 14px; }
 .embed-table th { position: static; }
 .embed-table td { line-height: 20px; }
+.embed-table td.num, .embed-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .embed-loading { padding: 8px 0; }
 .embed-error { color: var(--text); background: var(--orange-subtle); border-left: 3px solid var(--orange-strong); padding: 4px 8px; margin: 4px 0; font-size: 13px; }
 .embed-empty { padding: 6px 0; margin: 0; }
@@ -1242,6 +1243,7 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .embed-row-title { font-weight: 600; font-size: 15px; line-height: 21px; }
 .embed-row-meta { color: var(--text-subtle); font-size: 14px; line-height: 20px; margin-top: 2px; }
 .embed-meta-item { overflow-wrap: anywhere; }
+.embed-meta-count { white-space: nowrap; }
 .embed-row-meta .nowrap { white-space: normal; }
 .embed-people .avatar, .embed-people img { vertical-align: -4px; }
 .embed-done, .embed-done-row .embed-row-title { text-decoration: line-through; color: var(--text-subtle); }
