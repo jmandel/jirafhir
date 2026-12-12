@@ -517,6 +517,17 @@ console.log("# Wiki pages");
   assert("…the draft stays, untouched (it is the shared working copy; publishing is a snapshot)", kept?.meta?.versionId === dr.meta.versionId, `${kept?.meta?.versionId} vs ${dr.meta.versionId}`);
   const pp = (await provFor(`Composition/${pg.id}`)).find((p: any) => p.target[0].reference.endsWith("/_history/2"));
   assert("…one Provenance names the publisher and each contributor", pp && pp.agent.map((x: any) => x.who.reference).join() === [C, B, A].map((x) => `Practitioner/${x}`).join(), JSON.stringify(pp?.agent?.map((x: any) => x.who.reference)));
+  // The draft's earlier versions are expunged on publish; its current version stays (and stays readable).
+  // (It runs just after the publish is answered.)
+  let draftHistory: any;
+  for (let i = 0; i < 50; i++) {
+    draftHistory = (await req(null, "GET", `Composition/${draftId}/_history?_since=1970-01-01T00:00:00Z`, undefined, { "cache-control": "no-cache" })).json;
+    if ((draftHistory.entry || []).length <= 1) break;
+    await new Promise((res) => setTimeout(res, 200));
+  }
+  assert("…the draft keeps only its current version", (draftHistory.entry || []).length === 1 && draftHistory.entry[0].resource?.meta?.versionId === dr.meta.versionId, `${(draftHistory.entry || []).map((e: any) => e.resource?.meta?.versionId).join(",")} (current ${dr.meta.versionId})`);
+  expect("…an earlier draft version is gone", (await req(null, "GET", `Composition/${draftId}/_history/1`, undefined, { "cache-control": "no-cache" })).status, 404);
+  expect("…the draft is still readable", (await req(null, "GET", `Composition/${draftId}`)).status, 200);
   await new Promise((res) => setTimeout(res, 1100)); // Provenance.recorded is to the millisecond; keep the next save clearly after the publish
   r = await req(B, "PATCH", `Composition/${draftId}`, [{ op: "replace", path: "/title", value: "Edited again by B" }], { "content-type": "application/json-patch+json", "if-match": `W/"${dr.meta.versionId}"` });
   expect("keep editing the same draft after publishing", r.status, 200, r.json);

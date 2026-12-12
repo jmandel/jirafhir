@@ -262,8 +262,22 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     }
   }
 
+  /**
+   * Keep `value` as the answer for `key` now: for an answer the caller knows is current at this moment
+   * (the version a write just made, as HAPI returned it). Any later write that may change it drops it.
+   */
+  function put(key: string, deps: Dep[], value: Cached) {
+    const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
+    drop(key);
+    if (size > maxEntryBytes) return;
+    entries.set(key, { value, bytes: size, at: Date.now(), deps });
+    bytes += size;
+    stats.stored++;
+    for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
+  }
+
   return {
-    get, wrote, wroteResources,
+    get, wrote, wroteResources, put,
     stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, inflight: inflight.size, log: log.length, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
     clear: () => { entries.clear(); bytes = 0; },
   };

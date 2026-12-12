@@ -215,6 +215,14 @@ describe("read cache", () => {
     expect((await c.get(b, deps(b), async () => ok("b-new"))).value.body).toBe("b-new"); // not kept
   });
 
+  test("put: an answer known to be current is kept, until a write that may change it", async () => {
+    const c = readCache();
+    c.put("d", deps("Composition/p-draft"), ok("v7"));
+    expect((await c.get("d", deps("Composition/p-draft"), async () => ok("from HAPI"))).value.body).toBe("v7");
+    c.wroteResources([{ type: "Composition", id: "p-draft", after: {} }]);
+    expect((await c.get("d", deps("Composition/p-draft"), async () => ok("v8"))).value.body).toBe("v8");
+  });
+
   test("bounded: least recently used answers go first; big answers and errors are not kept", async () => {
     const c = readCache({ maxBytes: 5000, maxEntryBytes: 3000 });
     const body = "x".repeat(1000); // ~2.2 kB counted

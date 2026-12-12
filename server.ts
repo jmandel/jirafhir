@@ -222,10 +222,38 @@ function parseUrl(method: string, url: string): Pick<Write, "type" | "id"> {
   return { type: m[1], id: m[2] };
 }
 
-async function current(w: Write) {
+/**
+ * A resource read for the proxy's own checks, through the read cache (src/readCache.ts): as current
+ * as HAPI for everything written through the proxy (writes drop what they may change before they are
+ * answered), and within the backstop's few seconds for writes made around it. The text is kept as
+ * HAPI sent it and parsed on each use, so callers get their own copy. `fresh` goes to HAPI.
+ */
+async function readCached(path: string, fresh = false): Promise<any> {
+  const deps = cacheOn && !fresh ? depsOf(path) : undefined;
+  const load = async () => {
+    const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+    return { status: r.status, headers: [] as [string, string][], body: await r.text() };
+  };
+  const value = deps ? (await cache.get(`internal\n${path}`, deps, load)).value : await load();
+  return value.status === 200 && value.body ? JSON.parse(value.body) : undefined;
+}
+/** The newest version of each resource the proxy has written (so a late answer can't put back an older one). */
+const primed = new Map<string, number>();
+/** After a write: what HAPI answered with is the current version, for the next write's checks (a co-edited draft saved every few seconds). */
+function primeCurrent(resource: any) {
+  if (!cacheOn || !resource?.resourceType || !resource.id) return;
+  const ref = `${resource.resourceType}/${resource.id}`, v = Number(resource.meta?.versionId);
+  if (!(v > (primed.get(ref) ?? 0))) return;
+  primed.set(ref, v);
+  if (primed.size > 20_000) primed.delete(primed.keys().next().value!);
+  const deps = depsOf(ref);
+  if (deps) cache.put(`internal\n${ref}`, deps, { status: 200, headers: [], body: JSON.stringify(resource) });
+}
+
+/** The version a PUT or DELETE replaces (`fresh`: from HAPI itself, after a conflict). */
+async function current(w: Write, fresh = false) {
   if (w.method === "POST") return undefined;
-  const r = await fetch(`${UPSTREAM}/${w.type}/${w.id}`, { headers: { accept: "application/fhir+json" } });
-  return r.ok ? r.json() : undefined;
+  return readCached(`${w.type}/${w.id}`, fresh);
 }
 
 /** A space Group minus its issue counter and members, with keys sorted, so two versions can be compared. */
@@ -435,7 +463,7 @@ const RULES: Record<string, Rule> = {
     // The space: an existing space Group, never changed.
     const subject = r.subject?.reference ?? "";
     if (cur && subject !== cur.subject?.reference) throw new Denied(403, `A page's space (subject) cannot change (${cur.subject?.reference})`);
-    const g = /^Group\/[A-Za-z0-9.-]{1,64}$/.test(subject) ? await read(subject) : undefined;
+    const g = /^Group\/[A-Za-z0-9.-]{1,64}$/.test(subject) ? await readCached(subject) : undefined;
     if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `A page's subject must be a space Group (got ${subject || "none"})`, "invalid");
     const category = (c: any) => JSON.stringify((c?.category || []).flatMap((cc: any) => (cc.coding || []).map((x: any) => `${x.system}|${x.code}`)).sort());
     const draft = isDraft(r);
@@ -451,7 +479,7 @@ const RULES: Record<string, Rule> = {
       const pageRef = r.extension.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference ?? "";
       if (cur && pageRef !== cur.extension?.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference) throw new Denied(403, "A draft's draft-of cannot change");
       const pageId = refId(pageRef, "Composition");
-      page = pageId ? await read(`Composition/${pageId}`) : undefined;
+      page = pageId ? await readCached(`Composition/${pageId}`) : undefined;
       if (!page || isDraft(page)) throw new Denied(422, `draft-of must point at a page (got ${pageRef || "nothing"})`, "invalid");
       if (w.id !== draftIdOf(page.id)) throw new Denied(422, `The draft of Composition/${page.id} is Composition/${draftIdOf(page.id)}; write it with PUT`, "invalid");
       if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(page) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
@@ -476,7 +504,7 @@ const RULES: Record<string, Rule> = {
       let at = refId(parentRef, "Composition");
       for (let depth = 0; at; depth++) {
         if (at === self || depth > 50) throw new Denied(422, `parent-page ${parentRef} would make a cycle`, "invalid");
-        const p = await read(`Composition/${at}`);
+        const p = await readCached(`Composition/${at}`);
         if (!p || isDraft(p) || p.subject?.reference !== subject) throw new Denied(422, `parent-page must be another page in the same space (got ${parentRef})`, "invalid");
         at = refId(p.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference, "Composition");
       }
@@ -675,9 +703,9 @@ const agents = agentAuth({
 });
 
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
-async function buildTransaction(writes: Write[], p: Principal) {
+async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   const who = p.practitioner, agent = p.agent;
-  await Promise.all(writes.map(async (w) => { w.current = await current(w); }));
+  await Promise.all(writes.map(async (w) => { w.current = await current(w, fresh); }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
@@ -773,7 +801,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // else took that number first (409), build the transaction again from fresh reads.
   let r: Response, res: any, sent: any, checked: Write[] = [];
   for (let tries = 0; ; tries++) {
-    const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p);
+    const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
     sent = tx; checked = c;
     r = await fetch(UPSTREAM, {
       method: "POST",
@@ -795,6 +823,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
   cache.wroteResources(cacheWrites(sent, res, checked));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
+  if (single) primeCurrent(res.entry?.[0]?.resource);
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -857,13 +886,55 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   if (v && v !== draft.meta?.versionId) throw new Denied(409, `The draft has changed: version ${draft.meta?.versionId} is current, not ${v}`, "conflict");
   // Who wrote the draft since the page's last version: the agents of the draft's Provenance since then.
   const since = new Date(page.meta?.lastUpdated ?? 0).toISOString();
-  const provs = await read(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_count=1000`);
-  const contributors = [...new Set((provs?.entry || []).flatMap((e: any) => (e.resource?.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
+  // Every page of them: a long co-editing session saves the draft thousands of times.
+  const provs = await readAll(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_elements=agent&_count=1000`);
+  const contributors = [...new Set(provs.flatMap((r: any) => (r.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
   const res = await send([
     { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
   ], p, true);
-  if (res.ok) live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
+  if (res.ok) {
+    live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
+    void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
+  }
   return res;
+}
+
+/** Every resource a search finds, following HAPI's next links. */
+async function readAll(path: string): Promise<any[]> {
+  const out: any[] = [];
+  let b = await read(path);
+  for (let pages = 0; b && pages < 200; pages++) {
+    for (const e of b.entry || []) if (e.search?.mode !== "include" && e.resource) out.push(e.resource);
+    const next = b.link?.find((l: any) => l.relation === "next")?.url;
+    b = next ? await read(next.replace(/^.*?\/fhir\/?/, "")) : undefined;
+  }
+  return out;
+}
+
+/**
+ * After a publish: the draft's earlier versions are dropped from HAPI ($expunge with
+ * expungePreviousVersions), keeping its current version, which the page now copies. A co-edited page
+ * saves its draft every few seconds, so without this each session leaves thousands of versions. The
+ * publish's Provenance has already named everyone who wrote the draft since the last publish; the
+ * draft's own Provenance records stay. It runs after the publish is answered (340 versions took
+ * ~0.5 s on the 2 vCPU clone); a failure is logged, never the publisher's problem.
+ */
+async function pruneDraftHistory(draft: any) {
+  const t0 = performance.now();
+  try {
+    const r = await fetch(`${UPSTREAM}/Composition/${draft.id}/$expunge`, {
+      method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
+      body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungePreviousVersions", valueBoolean: true }, { name: "limit", valueInteger: 100_000 }] }),
+    });
+    const out: any = await r.json().catch(() => undefined);
+    // Its _history (and anything else about this draft) changes; the current version does not.
+    cache.wroteResources([{ type: "Composition", id: draft.id, before: draft, after: draft }]);
+    const n = out?.parameter?.find((x: any) => x.name === "count")?.valueInteger;
+    if (!r.ok) console.error(`publish: expunging the history of Composition/${draft.id} failed: HTTP ${r.status} ${JSON.stringify(out?.issue?.[0]?.diagnostics ?? "").slice(0, 200)}`);
+    else console.log(`publish: expunged ${n ?? "?"} earlier versions of Composition/${draft.id} in ${Math.round(performance.now() - t0)} ms`);
+  } catch (e) {
+    console.error(`publish: expunging the history of Composition/${draft.id} failed: ${(e as Error)?.message}`);
+  }
 }
 
 /** Send a FHIR response to the browser, with server URLs rewritten to point back through this proxy. */
@@ -1174,11 +1245,11 @@ const live = liveEvents({
  */
 async function mayWriteDoc(p: Principal, doc: string): Promise<string | undefined> {
   const id = doc.replace(/^Composition\//, "");
-  const draft = await read(`Composition/${id}`);
+  const draft = await readCached(`Composition/${id}`);
   let resource: any;
   if (draft) { const { meta: _m, ...rest } = draft; resource = rest; }
   else {
-    const page = await read(`Composition/${id.replace(/-draft$/, "")}`);
+    const page = await readCached(`Composition/${id.replace(/-draft$/, "")}`);
     if (!page || !isPageResource(page) || isDraft(page) || draftIdOf(page.id) !== id) return `${doc} is not the draft of a wiki page`;
     resource = draftComposition(page, contentOf(compositionToPage(page)));
   }

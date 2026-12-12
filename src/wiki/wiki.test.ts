@@ -112,6 +112,10 @@ describe("Composition", () => {
     expect(d.status).toBe("preliminary");
     expect(d.attester).toBeUndefined();
     expect(compositionToPage(d).parent).toBeUndefined();
+    // The draft's own narrative is one line (search shows published pages only); its sections keep theirs.
+    expect(d.text.div).not.toContain("New text");
+    expect(d.text.div).toContain("Unpublished draft");
+    expect(JSON.stringify(d.section)).toContain("New text");
     const stored = { ...d, author: [{ reference: "Practitioner/u-b" }, { reference: "Practitioner/u-c" }], meta: { versionId: "2" } };
     const next = publishedFrom(page, stored, "u-c", "2026-12-11T10:00:00Z");
     expect(next.id).toBe("p1");
@@ -123,6 +127,8 @@ describe("Composition", () => {
     expect(sectionsToMarkdown(compositionToPage(next).sections)).toBe("New text\n\n## Roles\n\n### Only\n");
     expect(next.extension.find((e: any) => e.url === EXT_PAGE.fromTemplate)).toBeTruthy();
     expect(next.meta).toBeUndefined();
+    // The published page gets the whole-page narrative again (for full-text search).
+    expect(withNarrative(next).text.div).toContain("New text");
   });
   test("withNarrative regenerates every section's text from its Markdown", () => {
     const tampered = { ...c, section: [{ ...c.section[0], text: { status: "generated", div: "<div>bad</div>" } }] };
