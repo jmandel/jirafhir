@@ -17,7 +17,7 @@
 //   - text before the first `## ` heading is the intro section (code summary, no title);
 //   - each `## Heading` starts a section titled Heading; its code comes from the heading text
 //     (case-insensitive): Links -> links, Description -> description, Roles -> roles,
-//     Scenarios -> scenarios, Key dates -> key-dates, Facts -> facts;
+//     Scenarios -> scenarios, Key dates -> key-dates, Properties -> properties;
 //   - inside Roles and Scenarios, each `### Name` is a sub-section (code role / scenario, title =
 //     the name, body = its Markdown); text before the first `###` stays the section's own text.
 //     Elsewhere `###` headings are ordinary Markdown inside the section;
@@ -49,7 +49,7 @@ export const EXT_PAGE = {
 };
 
 export type PageType = "wiki-page" | "wiki-template";
-export type SectionCode = "summary" | "links" | "description" | "roles" | "role" | "scenarios" | "scenario" | "key-dates" | "facts";
+export type SectionCode = "summary" | "links" | "description" | "roles" | "role" | "scenarios" | "scenario" | "key-dates" | "properties";
 export const SECTION_CODES: Record<SectionCode, string> = {
   summary: "Summary (the text before the first heading)",
   links: "Links",
@@ -59,12 +59,12 @@ export const SECTION_CODES: Record<SectionCode, string> = {
   scenarios: "Scenarios (each ### is a scenario)",
   scenario: "A scenario",
   "key-dates": "Key dates",
-  facts: "Facts",
+  properties: "Properties (\"- Key: value\" lines, shown in the header)",
 };
 /** Heading text (lower case) -> section code. */
 const HEADING_CODES: Record<string, SectionCode> = {
   links: "links", description: "description", roles: "roles", scenarios: "scenarios", "key dates": "key-dates",
-  facts: "facts",
+  properties: "properties",
 };
 const LIST_SECTIONS: Partial<Record<SectionCode, SectionCode>> = { roles: "role", scenarios: "scenario" };
 

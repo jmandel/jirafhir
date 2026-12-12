@@ -1,0 +1,142 @@
+// The page language, documented once (docs/page-blocks.md): the in-app help page (/help/pages,
+// src/blocks/HelpPage.tsx) and the agents' /llms-full.txt?section=pages-syntax are both generated
+// from this registry, and the list kinds, fields, columns and property types come from the code
+// that parses and runs them (LIST_KINDS, PROP_TYPES), so the docs cannot drift from the parser.
+// syntax.test.ts checks that every list kind and property type appears in both.
+import { LIST_KINDS } from "./resolve";
+import { PROP_TYPES, type PropType } from "./properties";
+import { EMBED_KINDS, MAX_EMBEDS, MAX_ROWS, MAX_TRANSCLUSIONS, type EmbedKind } from "./model";
+import { FIELDS as ISSUE_FIELDS } from "../querySuggest";
+
+export interface SyntaxItem {
+  /** Anchor on the help page (also the editor hints' link target). */
+  id: string;
+  title: string;
+  /** Plain-language explanation (readers and writers). */
+  text: string;
+  /** "You type": Markdown, rendered by the real renderer as "readers see". */
+  example?: string;
+  /** How it is stored and searched in FHIR (shown with FHIR details on, and always to agents). */
+  fhir?: string;
+}
+export interface SyntaxSection { id: string; title: string; items: SyntaxItem[] }
+
+export const PROP_TYPE_TEXT: Record<PropType, string> = {
+  text: "any text (the default: a key without a declaration is text)",
+  choice: "one of the listed options: `choice: A | B | C`",
+  status: "like choice, shown as a status label: `status: Proposed | Scheduled`",
+  date: "a day: 2027-01-05 (or Jan 5, 2027)",
+  "date-time": "a day and a time with its zone: 2027-01-05 11:00 ET; `; within 2026-12-08 – 2026-12-18` adds a window",
+  people: "@logins or names of accounts, separated by commas",
+  link: "a URL, or [label](URL)",
+  number: "a number",
+};
+
+export const KIND_TEXT: Record<EmbedKind, string> = {
+  issues: "issues (the issue query language, as in Search)",
+  pages: "published wiki pages; any other field or column is a page property",
+  actions: "action items: the checklist lines that name a person, on published pages",
+  responses: "form responses; any other field or column is a question's text",
+  forms: "forms",
+  people: "accounts",
+};
+
+const fieldList = (k: EmbedKind) => (k === "issues" ? ISSUE_FIELDS.map((f) => f.name) : LIST_KINDS[k].fields.map((f) => f.name)).join(", ");
+const columnList = (k: EmbedKind) => LIST_KINDS[k].columns.map((c) => c.id).join(", ");
+
+export const SYNTAX: SyntaxSection[] = [
+  {
+    id: "lists", title: "Live lists",
+    items: [
+      {
+        id: "lists-block", title: "A list block",
+        text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, and an optional \`show\` line naming the columns. Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV. It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each at most ${MAX_ROWS} rows.`,
+        example: "```issues\nspace = SIA AND status != Done\nORDER BY key\nshow key, summary, assignee, status\n```",
+        fhir: "Each list is compiled to one FHIR search (the header shows it): clauses joined by AND at the top level that have a search parameter narrow the search; the whole query is then checked on each row. Issues compile to Task searches as in Search.",
+      },
+      {
+        id: "lists-kinds", title: "Kinds, fields and columns",
+        text: EMBED_KINDS.map((k) => `\`${k}\`: ${KIND_TEXT[k]}. Fields: ${fieldList(k)}. Columns: ${columnList(k)}.`).join("\n"),
+      },
+      {
+        id: "lists-scopes", title: "Page-relative scopes",
+        text: "`under this page` (its child pages), `in this space` (the page's space), `from template \"Name\"` (pages made from a template). Forms and templates are named by title; the page remembers which one you meant, so a rename does not break the list. `me` is whoever is looking.",
+        example: "```pages\nfrom template \"Track page\"\nshow title, Leads, Kickoff\n```",
+        fhir: "pages: Composition?type=…|wiki-page&status=final,amended plus subject=Group/<space>, parent-page=Composition/<id>, from-template:below=Composition/<template>/_history/, property=<base>/property/<key>|<value>.",
+      },
+      {
+        id: "lists-actions", title: "Action items across pages",
+        text: "An `actions` list gathers checklist lines that name a person, from every published page it selects: open items for someone, everything in a space, or what is still open from earlier minutes.",
+        example: "```actions\nowner = me AND done = false\nORDER BY due\n```",
+        fhir: "Composition?action-owner-done=<base>/Practitioner/<id>|false (owner and state of the same item), action-owner, action-done; rows are the matching action-item extensions of each page.",
+      },
+    ],
+  },
+  {
+    id: "properties", title: "Page properties",
+    items: [
+      {
+        id: "properties-lines", title: "Key: value lines",
+        text: "Any page can have a `## Properties` section of `- Key: value` lines, with any keys. They show as labelled rows at the top of the page, and any `pages` list can use them as columns or in its query (`Status = Scheduled`). Without a declaration a property is plain text.",
+        example: "## Properties\n\n- Status: Scheduled\n- Kickoff: 2027-01-05 11:00 ET\n- Leads: @jmandel",
+        fhir: "Each line is stamped by the proxy as a page-property extension on the Composition (key, label, type, text, typed value, index); Composition?property=<base>/property/status|scheduled finds pages by one (values lower case, words joined by hyphens; people by Practitioner id; dates as YYYY-MM-DD).",
+      },
+      {
+        id: "properties-declare", title: "Declaring keys in a template",
+        text: `A template may declare the keys its pages should have, with a type in the hint after each key. The editor then completes the keys and their values on pages made from it, says "did you mean Kickoff?" for a misspelt key, and marks a value that does not fit (it is kept as written, never dropped). Types: ${PROP_TYPES.join(", ")}.\n${PROP_TYPES.map((t) => `\`${t}\`: ${PROP_TYPE_TEXT[t]}`).join("\n")}`,
+        example: "## Properties\n\n- Type: <!-- choice: Test an IG | Education -->\n- Kickoff: <!-- date-time; within 2026-12-08 – 2026-12-18 -->\n- Leads: <!-- people -->",
+      },
+    ],
+  },
+  {
+    id: "reuse", title: "Reusing text",
+    items: [
+      {
+        id: "reuse-transclude", title: "Show a section of another page",
+        text: `\`![[Page]]\` or \`![[Page#Section]]\` on a line of its own shows that page's published text (or one of its \`##\` sections) inline, with a "From …" link; it changes when that page is published. \`[[Page]]\` is a link. Typing \`[[\` suggests page titles, and \`#\` their sections. A missing page or section shows as "Missing: …". Renaming a page offers to rewrite the references to it. At most ${MAX_TRANSCLUSIONS} per page.`,
+        example: "![[Antitrust statement]]\n\nSee [[Antitrust statement#Scope]].",
+        fhir: "On write the proxy records each reference as an issue-link extension (type transcludes or links to, target Composition/<id>, text = the reference as written), so the id wins over the title after a rename; Composition?link-target=Composition/<id> finds the pages that refer to a page.",
+      },
+    ],
+  },
+  {
+    id: "actions", title: "Action items",
+    items: [
+      {
+        id: "actions-lines", title: "Checklist lines that name a person",
+        text: "A checklist line that names someone is an action item: the first @person is the owner, \"by <date>\" the due date. It shows in that person's Inbox (\"Action items\", grouped by page, oldest due first) and in `actions` lists. The line in the page is the only record: tick the box in the editor, or in the page itself (one click: it edits that line of the page, in its history). Lines without a person stay plain checkboxes.",
+        example: "- [ ] @anne Draft the new charter by 2027-01-07\n- [x] @bob Book the room\n- [ ] Bring snacks",
+        fhir: "The proxy derives an action-item extension per line on every write (id, text, owner, due, done; the id stays the same when the line is edited). Search: Composition?action-owner-done=<base>/Practitioner/<id>|false. To change one, change the line: POST Composition/<id>/$tick {item, done} edits it for you.",
+      },
+    ],
+  },
+  {
+    id: "prose", title: "Prose",
+    items: [
+      { id: "prose-callouts", title: "Callouts", text: "A quote starting with [!NOTE] or [!WARNING] is a callout. NOTE, TIP and IMPORTANT look plain; WARNING and CAUTION are marked ⚠.", example: "> [!NOTE]\n> Track leads: post your kickoff call here.\n\n> [!WARNING]\n> Never put credentials on a page." },
+      { id: "prose-outline", title: "Outline", text: "A page with three or more `##` sections gets an outline in the right margin on wide screens. Nothing to type." },
+      { id: "prose-mentions", title: "Mentions", text: "@login names a person; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
+      { id: "prose-templates", title: "Templates and hints", text: "A template is a page that new pages start from (a copy). `<!-- … -->` is a hint: kept in the text, never shown to readers. In a template's Properties section the hint after a key is its type." },
+    ],
+  },
+];
+
+/** The agents' section (/llms-full.txt?section=pages-syntax): the same registry, in agent terms. */
+export function llmsPagesSyntax(f: string): string {
+  const items = SYNTAX.flatMap((s) => [`## ${s.title}`, ...s.items.flatMap((i) => [
+    `### ${i.title}`, i.text, ...(i.example ? ["Markdown:", i.example.split("\n").map((l) => `    ${l}`).join("\n")] : []), ...(i.fhir ? [`FHIR: ${i.fhir}`] : []),
+  ])]);
+  return [
+    "Wiki pages are Markdown (one text per page, sections at ##). Everything below is plain text in a section's Markdown; the proxy derives what is searchable on each write. Never write the derived extensions yourself: they are replaced on every write. Below, <base> is the canonical base https://stoke.exe.xyz/fhir (search tokens use absolute systems, as Coding.system must be absolute).",
+    ...items,
+    "## Rendering and editing as an agent",
+    `- Resolved content without reimplementing the language: GET or POST ${f}/Composition/<id>/$render (add ?draft=true for the draft). Answers a Parameters: one \`embed\` per list (kind, query, each FHIR search run, total, truncated, columns, rows with cells) and one \`transclusion\` per ![[…]] (ref, target, markdown, or missing).`,
+    `- Properties, action items and mentions are also on the Composition as extensions (page-property, action-item, page-mention) and searchable: Composition?property=<base>/property/<key>|<value>, Composition?action-owner-done=<base>/Practitioner/<id>|false, Composition?mentioned=Practitioner/<id>.`,
+    `- To change a page, edit its draft (Composition/<page id>-draft) with a JSON Patch that tests the old text, or a PUT with If-Match, then publish after the person confirms (section pages). To tick one action item without touching anything else: POST ${f}/Composition/<id>/$tick with {"resourceType":"Parameters","parameter":[{"name":"item","valueString":"<action-item id>"},{"name":"done","valueBoolean":true}]}.`,
+    `- Renames: POST ${f}/Composition/<template id>/$rename with property and to renames a declared key on the template and every page made from it; POST ${f}/Composition/<page id>/$rename with title (the old title) rewrites [[…]] references to the page's current title. One transaction each.`,
+    "## Worked example",
+    "A minutes page that rolls up open decisions, carries forward open action items and reuses the antitrust statement:",
+    ["## Properties", "", "- Date: 2027-01-12", "- Chair: @jmandel", "", "![[Antitrust statement]]", "", "## Open decisions", "", "```issues", "space = SIA AND type = Decision AND status != Done", "show key, summary, assignee", "```", "", "## Carried forward", "", "```actions", "space = this space AND done = false", "ORDER BY due", "```", "", "## Actions", "", "- [ ] @lloydbot Post the test data by 2027-01-15"].map((l) => `    ${l}`).join("\n"),
+    `Then GET ${f}/Composition/<id>/$render shows each list's rows; the new action item is on the page as an action-item extension and in lloydbot's Inbox.`,
+  ].join("\n");
+}
